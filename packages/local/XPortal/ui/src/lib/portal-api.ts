@@ -181,15 +181,37 @@ export type XIdentity = z.infer<typeof zXIdentity>;
 
 export const xIdentityQueryKey = ["x-identity"] as const;
 
-/** The signed-in X user, or `null` when no one is signed in. */
-export const getXIdentity = async (): Promise<XIdentity | null> => {
-    const res = await fetch("/me");
+/** JSON for a signed-in caller, or `null` on 401. */
+const fetchSignedIn = async <T>(
+    url: string,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+): Promise<T | null> => {
+    const res = await fetch(url);
     if (res.status === 401) return null;
     if (!res.ok) {
         throw new PortalError(res.status, (await res.text()).trim());
     }
-    return zXIdentity.parse(await res.json());
+    return schema.parse(await res.json());
 };
+
+/** The signed-in X user, or `null` when no one is signed in. */
+export const getXIdentity = (): Promise<XIdentity | null> =>
+    fetchSignedIn("/me", zXIdentity);
+
+const zAccountMe = z.object({
+    account: z.string(),
+    x_handle: z.string().nullable(),
+    psi_resources: z.string(),
+});
+
+/** The signed-in psibase account. `x_handle` is null when the account was created elsewhere. */
+export type AccountMe = z.infer<typeof zAccountMe>;
+
+export const accountQueryKey = ["account"] as const;
+
+/** The signed-in psibase account, or `null` when no one is signed in. */
+export const getAccount = (): Promise<AccountMe | null> =>
+    fetchSignedIn("/account/me", zAccountMe);
 
 export const signOutOfX = async (): Promise<void> => {
     const res = await fetch("/auth/logout", { method: "POST" });

@@ -7,6 +7,7 @@ import { Label } from "@shared/shadcn/ui/label";
 import { RadioGroup, RadioGroupItem } from "@shared/shadcn/ui/radio-group";
 
 import { Loader } from "./loader";
+import { SignInAccountButton } from "./sign-in-account";
 import {
     formatTokenAmount,
     formatUsdCents,
@@ -151,7 +152,8 @@ export const SignUpStep = ({
                     This X account already has a free account.
                 </p>
             )}
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-3">
+                <SignInAccountButton variant="outline" />
                 <Button
                     type="button"
                     disabled={isPending || !selected}

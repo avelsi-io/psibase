@@ -804,3 +804,25 @@ TEST_CASE("a sandbox webhook still completes its signup after the mode switches"
    CHECK(XPortal{}.open<SignupTable>().get(sandboxId)->state == "queued");
    CHECK(XPortal{}.open<SignupTable>().get(productionId)->state == "pending");
 }
+
+TEST_CASE("account me returns the signed-in account, its X handle, and resource balance")
+{
+   DefaultTestChain t{portalPackages};
+   installPortal(t);
+   auto alice = AccountNumber{"alice"};
+
+   Signup signup{};
+   signup.id[0]   = 1;
+   signup.state   = "redeemed";
+   signup.account = alice;
+   signup.x_id    = "alice-x";
+   XPortal{}.open<XUserTable>().put(XUser{.x_id = "alice-x", .handle = "aliceonx"});
+   XPortal{}.open<SignupTable>().put(signup);
+
+   auto me = t.http<AccountView>(
+       forwarded("GET", "/account/me", t.login(alice, XPortal::service)));
+   CHECK(me.account == alice);
+   REQUIRE(me.x_handle.has_value());
+   CHECK(*me.x_handle == "aliceonx");
+   CHECK(me.psi_resources == "0");
+}

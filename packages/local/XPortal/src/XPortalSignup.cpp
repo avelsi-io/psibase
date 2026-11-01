@@ -435,6 +435,50 @@ namespace xportal
           redirect("/", {sessionCookieHeader(session.session_id, sessionTtl, pending.secure)}));
    }
 
+   std::optional<std::string> xHandle(AccountNumber account)
+   {
+      std::optional<std::string> handle;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         auto users = XPortal{}.open<XUserTable>();
+         for (auto row : XPortal{}.open<SignupTable>().getIndex<0>())
+         {
+            if (!row.account || *row.account != account || !row.x_id)
+               continue;
+            auto user = users.get(*row.x_id);
+            if (!user)
+               continue;
+            handle = user->handle;
+            break;
+         }
+      }
+      return handle;
+   }
+
+   // Resources are not tracked until billing is on.
+   std::string psiResources(AccountNumber account)
+   {
+      if (!to<VirtualServer>().is_billing_enabled())
+         return "0";
+      auto token = to<Tokens>().getSysToken();
+      check(token.has_value(), "system token is not set");
+      return Decimal{resourceBuffer(account), token->precision}.str();
+   }
+
+   HttpReply serveAccountMe(const HttpRequest& req)
+   {
+      if (req.method == "OPTIONS")
+         return HttpReply{.headers = cors(req)};
+      if (req.method != "GET")
+         return HttpReply::methodNotAllowed(req);
+      auto user = to<RTransact>().getUser(req);
+      if (!user)
+         return textError(req, HttpStatus::unauthorized, "not signed in\n");
+      return jsonBody(req, AccountView{.account       = *user,
+                                       .x_handle      = xHandle(*user),
+                                       .psi_resources = psiResources(*user)});
+   }
+
    HttpReply serveMe(const HttpRequest& req)
    {
       if (req.method == "OPTIONS")

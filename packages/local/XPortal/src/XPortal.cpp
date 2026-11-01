@@ -813,6 +813,8 @@ std::optional<HttpReply> XPortal::serveSys(HttpRequest                 request,
       return serveLogout(request, socket);
    if (target == "/me")
       return serveMe(request);
+   if (target == "/account/me")
+      return serveAccountMe(request);
    return std::nullopt;
 }
 

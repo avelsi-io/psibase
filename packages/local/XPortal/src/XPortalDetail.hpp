@@ -153,6 +153,7 @@ namespace xportal
    std::optional<HttpReply> serveXCallback(const HttpRequest&          req,
                                            std::optional<std::int32_t> socket);
    HttpReply serveMe(const HttpRequest& req);
+   HttpReply serveAccountMe(const HttpRequest& req);
    HttpReply serveLogout(const HttpRequest& req, std::optional<std::int32_t> socket);
    void failCheckout(const PendingStripeRequest& pending, const std::string& error);
    bool verifyStripeSignature(const HttpRequest& req, std::string_view secret);

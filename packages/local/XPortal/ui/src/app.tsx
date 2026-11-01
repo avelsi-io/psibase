@@ -10,11 +10,17 @@ import { AdminPage } from "./components/admin-page";
 import { DoneStep } from "./components/done-step";
 import { FailedStep } from "./components/failed-step";
 import { Loader } from "./components/loader";
+import { MyAccount } from "./components/my-account";
 import { NotOpen } from "./components/not-open";
 import { RequestWizard } from "./components/request-wizard";
 import { XAccount } from "./components/x-account";
 import { hasReturnedFromImport } from "./lib/import-return";
-import { isRequestsOpen, markRedeemed } from "./lib/portal-api";
+import {
+    accountQueryKey,
+    getAccount,
+    isRequestsOpen,
+    markRedeemed,
+} from "./lib/portal-api";
 import { forgetSignup, storedSignupId } from "./lib/signup-request";
 
 const STATUS_QUERY_KEY = ["status"];
@@ -54,6 +60,15 @@ const Visitor = () => {
         enabled: returnedFromImport,
     });
     const account = returnedFromImport ? currentUser : null;
+    const {
+        data: me,
+        isPending: accountPending,
+        isError: accountError,
+    } = useQuery({
+        queryKey: accountQueryKey,
+        queryFn: getAccount,
+        enabled: !returnedFromImport,
+    });
 
     useEffect(() => {
         if (!returnedFromImport) return;
@@ -65,6 +80,9 @@ const Visitor = () => {
 
     if (returnedFromImport && isPending) return <Loader />;
     if (account) return <DoneStep account={account} />;
+    if (!returnedFromImport && accountPending) return <Loader />;
+    if (!returnedFromImport && accountError) return <FailedStep />;
+    if (!returnedFromImport && me) return <MyAccount account={me} />;
     // With no one logged in (e.g. a revisited `?imported` link after logout), start a new request.
     return <Requests />;
 };

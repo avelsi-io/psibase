@@ -428,6 +428,17 @@ namespace LocalService
       PSIO_REFLECT(XIdentity, x_id, handle)
    };
 
+   /// `GET /account/me`. `x_handle` is the X name from this account's signup
+   /// when one is stored, otherwise unset. `psi_resources` is the vserver
+   /// `userResources` balance.
+   struct AccountView
+   {
+      psibase::AccountNumber     account;
+      std::optional<std::string> x_handle;
+      std::string                psi_resources;
+      PSIO_REFLECT(AccountView, account, x_handle, psi_resources)
+   };
+
    /// Node-local account requests.
    ///
    /// `GET /status` and `GET /tiers` are anonymous. `GET` and
@@ -525,6 +536,12 @@ namespace LocalService
    /// `XPORTAL_SESSION` cookie for 7 days, and redirects to `/`. A failed X
    /// call is a 502. `GET /me` returns `XIdentity` or 401;
    /// `POST /auth/logout` ends the session.
+   ///
+   /// `GET /account/me` returns `AccountView` for the account in a Bearer
+   /// token or `__Host-SESSION` cookie, or 401 when neither identifies one.
+   /// `x_handle` is the X name stored for that account's signup, or null when
+   /// the account was created elsewhere. `psi_resources` is the vserver
+   /// `userResources` balance. Until billing is on, that balance is `"0"`.
    struct XPortal : psibase::Service
    {
       static constexpr auto service        = psibase::AccountNumber{"x-portal"};
