@@ -1,6 +1,7 @@
 import { PageContainer } from "@shared/components/page-container";
 
 import type { AccountMe } from "../lib/portal-api";
+import { BuyResources } from "./buy-resources";
 
 const Field = ({ label, value }: { label: string; value: string }) => (
     <div>
@@ -20,5 +21,6 @@ export const MyAccount = ({ account }: { account: AccountMe }) => (
             />
             <Field label="Resources" value={account.psi_resources} />
         </div>
+        <BuyResources />
     </PageContainer>
 );

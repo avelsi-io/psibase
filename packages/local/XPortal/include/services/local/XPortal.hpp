@@ -7,6 +7,7 @@
 #include <psibase/time.hpp>
 #include <services/system/AuthScope.hpp>
 #include <services/system/Spki.hpp>
+#include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
 #include <services/user/Tokens.hpp>
 #include <services/user/tokenTypes.hpp>
@@ -99,6 +100,8 @@ namespace LocalService
    /// `stripe_event_ids` are the webhook events already applied. A repeated
    /// event id is ignored. `account` is set when the signup becomes
    /// `redeemed`, from the account `invite::getNewAccts` reports.
+   /// `kind` is unset for a signup and `refill` when an existing account
+   /// buys a tier. A refill stores `account` when the record is created.
    struct Signup
    {
       psibase::Checksum256       id;
@@ -118,6 +121,7 @@ namespace LocalService
       std::vector<std::string>              stripe_event_ids;
       std::string                           mode = "sandbox";
       std::optional<psibase::AccountNumber> account;
+      std::optional<std::string>            kind;
       PSIO_REFLECT(Signup,
                    id,
                    invite_id,
@@ -135,7 +139,8 @@ namespace LocalService
                    stripe_session_id,
                    stripe_event_ids,
                    mode,
-                   account)
+                   account,
+                   kind)
    };
    using SignupTable = psibase::Table<Signup, &Signup::id>;
    PSIO_REFLECT_TYPENAME(SignupTable)
@@ -343,6 +348,26 @@ namespace LocalService
       PSIO_REFLECT(CheckoutReceipt, signup_id, client_secret, publishable_key)
    };
 
+   /// `POST /refill` body. `tier` selects a paid tier. Omitting it is a 400.
+   struct RefillBody
+   {
+      std::optional<uint32_t> tier;
+      PSIO_REFLECT(RefillBody, tier)
+   };
+
+   /// `GET /refill/:id`. `tokens` is the tier grant fixed when the refill was stored.
+   struct RefillView
+   {
+      std::string            id;
+      std::string            kind;
+      psibase::AccountNumber account;
+      uint32_t               tier      = 0;
+      uint64_t               usd_cents = 0;
+      UserService::Quantity  tokens;
+      std::string            state;
+      PSIO_REFLECT(RefillView, id, kind, account, tier, usd_cents, tokens, state)
+   };
+
    /// What a signup for this tier is charged and granted. `buffer_multiple`
    /// counts whole standard buffers in `tokens`.
    struct TierOffer
@@ -381,12 +406,14 @@ namespace LocalService
       PSIO_REFLECT(SignupView, state, token)
    };
 
-   /// One row of `GET /admin/signups?state=invited|redeemed|failed`.
-   /// `tier` is unset for the free tier. `handle` is that X user's name.
-   /// Rows are the active Stripe mode, newest first.
+   /// One row of `GET /admin/signups?state=invited|redeemed|failed|funded`.
+   /// `kind` is `signup` or `refill`. `tier` is unset for the free tier.
+   /// `handle` is that X user's name. Rows are the active Stripe mode,
+   /// newest first.
    struct AdminSignup
    {
       std::string                           id;
+      std::string                           kind;
       std::string                           handle;
       std::optional<psibase::AccountNumber> account;
       std::optional<uint32_t>               tier;
@@ -397,6 +424,7 @@ namespace LocalService
       psibase::TimePointUSec                created;
       PSIO_REFLECT(AdminSignup,
                    id,
+                   kind,
                    handle,
                    account,
                    tier,
@@ -519,8 +547,24 @@ namespace LocalService
    ///
    /// `GET /signup/:id` returns `SignupView` to the owning X session. No
    /// session is 401; anything else that is not that session's signup is 404.
-   /// `GET /admin/signups?state=invited|redeemed|failed` returns `AdminSignup`
-   /// rows of the active mode for an administrator, newest first.
+   /// `GET /admin/signups?state=invited|redeemed|failed|funded` returns
+   /// `AdminSignup` rows of the active mode for an administrator, newest
+   /// first. Each row's `kind` is `signup` or `refill`.
+   ///
+   /// `POST /refill` `{tier}` requires the account in a Bearer token or
+   /// `__Host-SESSION` cookie and returns 401 when there is none. `tier`
+   /// must be a paid tier index; omitting it or sending any other index is
+   /// 400. The record is signup-shaped with `kind` `refill`, that `account`,
+   /// and the tier's `usd_cents` and `tokens` fixed at creation. It is stored
+   /// `pending`, and a Checkout Session is created the same way as a paid
+   /// signup. The reply is `CheckoutReceipt`. The webhook moves a paid refill
+   /// to `queued`. Provisioning uses the same attempts, delays, and in-flight
+   /// push rules. The push is
+   /// `tokens::credit(sys, vserver, tokens, "x-portal refill")` and
+   /// `vserver::buy_res_for(tokens, account, "x-portal refill")`. Success
+   /// sets `funded`. `GET /refill/:id` returns `RefillView` to the account
+   /// that created it; no account is 401, and any other account or id is 404.
+   ///
    /// `POST /admin/signups/:id/retry` requeues an interrupted `queued` signup
    /// after a node restart, preserving its invite and attempt count, and
    /// reruns provisioning for a `failed` signup from attempt zero. A failed
@@ -555,6 +599,7 @@ namespace LocalService
              {UserService::InviteNs::Invite::service, psibase::MethodNumber{"createInvite"}},
              {UserService::InviteNs::Invite::service, psibase::MethodNumber{"delInvite"}},
              {UserService::Tokens::service, psibase::MethodNumber{"credit"}},
+             {SystemService::VirtualServer::service, psibase::MethodNumber{"buy_res_for"}},
          };
       }
 

@@ -418,8 +418,8 @@ TEST_CASE("admin recovery cannot replay a completed invite or an unpaid signup")
 {
    DefaultTestChain t{portalPackages};
    installPortal(t);
-   auto id   = storePendingSignup(23, "42");
-   auto path = "/admin/signups/" + signupIdText(id) + "/retry";
+   auto id    = storePendingSignup(23, "42");
+   auto path  = "/admin/signups/" + signupIdText(id) + "/retry";
    auto retry = [&]
    { return t.http(HttpRequestBuilder{}.post(XPortal::service, path, EmptyBody{})); };
    CHECK(retry().status == HttpStatus::conflict);
@@ -819,10 +819,50 @@ TEST_CASE("account me returns the signed-in account, its X handle, and resource 
    XPortal{}.open<XUserTable>().put(XUser{.x_id = "alice-x", .handle = "aliceonx"});
    XPortal{}.open<SignupTable>().put(signup);
 
-   auto me = t.http<AccountView>(
-       forwarded("GET", "/account/me", t.login(alice, XPortal::service)));
+   auto me = t.http<AccountView>(forwarded("GET", "/account/me", t.login(alice, XPortal::service)));
    CHECK(me.account == alice);
    REQUIRE(me.x_handle.has_value());
    CHECK(*me.x_handle == "aliceonx");
    CHECK(me.psi_resources == "0");
+}
+
+TEST_CASE("a successful refill push sets funded")
+{
+   DefaultTestChain t{portalPackages};
+   installPortal(t);
+   openBilledPortal(t);
+   auto        alice = AccountNumber{"alice"};
+   auto        offers = t.get<TierOffers>(XPortal::service, "/tiers");
+   REQUIRE(!offers.tiers.empty());
+   auto        now = std::chrono::time_point_cast<MicroSeconds>(std::chrono::system_clock::now());
+   Checksum256 id{};
+   id[0] = 9;
+   XPortal{}.open<SignupTable>().put(Signup{.id        = id,
+                                            .usd_cents = offers.tiers[0].usd_cents,
+                                            .tokens    = offers.tiers[0].tokens,
+                                            .state     = "pending",
+                                            .created   = now,
+                                            .updated   = now,
+                                            .tier      = 0,
+                                            .mode      = "sandbox",
+                                            .account   = alice,
+                                            .kind      = std::string{xportal::kindRefill}});
+
+   auto paid = paidCheckoutEvent(signupIdText(id), "evt_refill");
+   REQUIRE(postWebhook(t, paid, stripeSignature(*testStripe.webhook_secret, paid)).status ==
+           HttpStatus::ok);
+   REQUIRE(XPortal{}.open<SignupTable>().get(id)->state == xportal::stateQueued);
+
+   auto fired =
+       runAs(t, XTimer::service, XPortal::service, "provision", std::tuple{std::uint64_t{0}});
+   REQUIRE(fired.error.has_value());
+   REQUIRE(fired.error->find("Failed to sign transaction") == std::string::npos);
+
+   XPortal{}.open<PendingPushTable>().put(PendingPush{.socket = 21, .signup = id});
+   auto pushed = runAs(
+       t, XHttp::service, XPortal::service, "onPushReply",
+       std::tuple{std::int32_t{21},
+                  HttpReply{.status = HttpStatus::ok, .body = psio::to_frac(TransactionTrace{})}});
+   REQUIRE(!pushed.error.has_value());
+   CHECK(XPortal{}.open<SignupTable>().get(id)->state == xportal::stateFunded);
 }

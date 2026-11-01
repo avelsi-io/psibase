@@ -26,6 +26,13 @@ const zSignupReceipt = z.union([
 /** A paid tier's receipt carries what Stripe Embedded Checkout needs. */
 export type SignupReceipt = z.infer<typeof zSignupReceipt>;
 
+export const isPaidSignupReceipt = (
+    receipt: SignupReceipt,
+): receipt is SignupReceipt & {
+    client_secret: string;
+    publishable_key: string;
+} => "client_secret" in receipt;
+
 // The node sends u64 as a JSON string. A number is accepted so a small
 // value that arrives unquoted still parses.
 export const zU64 = z
@@ -143,6 +150,33 @@ export const isRequestsOpen = async (): Promise<boolean> => {
 };
 
 export const getTiers = () => parseReply(fetch("/tiers"), zTiers);
+
+/** Starts Embedded Checkout for a paid tier on the signed-in account. */
+export const requestRefill = (tier: number): Promise<SignupReceipt> =>
+    parseReply(
+        fetch("/refill", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tier }),
+        }),
+        zSignupReceipt,
+    );
+
+const zRefill = z.object({
+    id: z.string(),
+    kind: z.literal("refill"),
+    account: z.string(),
+    tier: z.number(),
+    usd_cents: z.coerce.number(),
+    tokens: zQuantity,
+    state: z.enum(["pending", "queued", "funded", "failed"]),
+});
+
+export type Refill = z.infer<typeof zRefill>;
+
+/** The signed-in account's refill. 401 when the session is gone. */
+export const getRefill = (id: string) =>
+    parseReply(fetch(`/refill/${encodeURIComponent(id)}`), zRefill);
 
 /** Asks the node to create a prepared invite. `tier` is unset for the free tier. */
 export const requestSignup = (

@@ -76,6 +76,7 @@ const zPortalStatus = z.object({
 
 const zAdminSignup = z.object({
     id: z.string(),
+    kind: z.enum(["signup", "refill"]),
     handle: z.string(),
     account: z.string().nullish(),
     /** Unset for the free tier. */
@@ -155,9 +156,9 @@ export const adminConfigKey = ["admin-config"] as const;
 export const portalStatusKey = ["portal-status"] as const;
 export const agentsKey = ["admin-agents"] as const;
 
-export type SignupListState = "invited" | "redeemed" | "failed";
+export type SignupListState = "invited" | "redeemed" | "failed" | "funded";
 
-/** Active-mode signups in `state`, newest first. */
+/** Active-mode signups and refills in `state`, newest first. */
 export const getAdminSignups = (state: SignupListState) =>
     parseReply(
         fetch(`/admin/signups?state=${state}`),

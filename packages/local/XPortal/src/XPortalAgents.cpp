@@ -192,9 +192,10 @@ namespace xportal
       if (req.method != "GET")
          return HttpReply::methodNotAllowed(req);
       auto state = req.query<SignupQuery>().state;
-      if (state != stateInvited && state != stateRedeemed && state != stateFailed)
+      if (state != stateInvited && state != stateRedeemed && state != stateFailed &&
+          state != stateFunded)
          return textError(req, HttpStatus::badRequest,
-                          "state must be invited, redeemed, or failed\n");
+                          "state must be invited, redeemed, failed, or funded\n");
 
       auto                     mode = readConfig().mode;
       std::vector<AdminSignup> rows;
@@ -213,6 +214,7 @@ namespace xportal
                   handle = user->handle;
             }
             rows.push_back(AdminSignup{.id                = signupId(row.id),
+                                       .kind              = recordKind(row),
                                        .handle            = std::move(handle),
                                        .account           = row.account,
                                        .tier              = row.tier,

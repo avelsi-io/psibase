@@ -35,10 +35,24 @@ namespace xportal
    inline constexpr std::string_view stateInvited   = "invited";
    inline constexpr std::string_view stateRedeemed  = "redeemed";
    inline constexpr std::string_view stateFailed    = "failed";
+   inline constexpr std::string_view stateFunded    = "funded";
+   inline constexpr std::string_view kindSignup     = "signup";
+   inline constexpr std::string_view kindRefill     = "refill";
    inline constexpr std::string_view modeSandbox    = "sandbox";
    inline constexpr std::string_view modeProduction = "production";
    inline constexpr std::string_view signingAborted = "signing aborted";
    inline constexpr char             signupMemo[]   = "x-portal signup";
+   inline constexpr char             refillMemo[]   = "x-portal refill";
+
+   inline bool isRefill(const Signup& row)
+   {
+      return row.kind && *row.kind == kindRefill;
+   }
+
+   inline std::string recordKind(const Signup& row)
+   {
+      return std::string{isRefill(row) ? kindRefill : kindSignup};
+   }
 
    inline constexpr std::string_view xAuthorizeUrl  = "https://x.com/i/oauth2/authorize";
    inline constexpr std::string_view xScope         = "users.read tweet.read";
@@ -159,6 +173,10 @@ namespace xportal
    bool verifyStripeSignature(const HttpRequest& req, std::string_view secret);
    HttpReply serveStripeWebhook(const HttpRequest& req);
    std::vector<Checksum256> dueSignupIds();
+   std::optional<std::string> accountXId(AccountNumber account);
    std::vector<Action> signupActions(const Signup& signup);
+   std::vector<Action> refillActions(const Signup& signup);
    void provisionSignup(const Checksum256& id);
+   std::optional<HttpReply> serveRefill(const HttpRequest& req, std::optional<std::int32_t> socket);
+   HttpReply serveRefillStatus(const HttpRequest& req, std::string_view idText);
 }  // namespace xportal

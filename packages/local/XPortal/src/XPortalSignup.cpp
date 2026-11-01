@@ -216,7 +216,7 @@ namespace xportal
                              "signup already scheduled or attempted in this node session\n");
          if (pushInFlight(*id))
             return textError(req, HttpStatus::conflict, "signup push is still pending\n");
-         if (to<Invite>().getInvite(signup->invite_id))
+         if (!isRefill(*signup) && to<Invite>().getInvite(signup->invite_id))
             return textError(req, HttpStatus::conflict, "signup invite already exists\n");
          if (signup->state == stateFailed)
          {
@@ -435,22 +435,32 @@ namespace xportal
           redirect("/", {sessionCookieHeader(session.session_id, sessionTtl, pending.secure)}));
    }
 
+   std::optional<std::string> accountXId(AccountNumber account)
+   {
+      std::optional<std::string> xId;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         for (auto row : XPortal{}.open<SignupTable>().getIndex<0>())
+         {
+            if (!row.account || *row.account != account || !row.x_id || isRefill(row))
+               continue;
+            xId = *row.x_id;
+            break;
+         }
+      }
+      return xId;
+   }
+
    std::optional<std::string> xHandle(AccountNumber account)
    {
+      auto xId = accountXId(account);
+      if (!xId)
+         return std::nullopt;
       std::optional<std::string> handle;
       PSIBASE_SUBJECTIVE_TX
       {
-         auto users = XPortal{}.open<XUserTable>();
-         for (auto row : XPortal{}.open<SignupTable>().getIndex<0>())
-         {
-            if (!row.account || *row.account != account || !row.x_id)
-               continue;
-            auto user = users.get(*row.x_id);
-            if (!user)
-               continue;
+         if (auto user = XPortal{}.open<XUserTable>().get(*xId))
             handle = user->handle;
-            break;
-         }
       }
       return handle;
    }
@@ -752,7 +762,9 @@ namespace xportal
       }
       if (!claimed)
          return;
-      pushAgentTx(signupActions(*claimed), claimed->id);
+      auto actions =
+          isRefill(*claimed) ? refillActions(*claimed) : signupActions(*claimed);
+      pushAgentTx(std::move(actions), claimed->id);
    }
 
    void applySignupResult(const Checksum256& id, const std::string* error)
@@ -764,7 +776,7 @@ namespace xportal
       auto attempt  = attempts.get(id);
       if (!error)
       {
-         row->state      = std::string{stateInvited};
+         row->state      = std::string{isRefill(*row) ? stateFunded : stateInvited};
          row->last_error = {};
          attempts.erase(id);
       }

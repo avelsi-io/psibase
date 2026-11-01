@@ -5,8 +5,8 @@ import { Button } from "@shared/shadcn/ui/button";
 
 import { createEmbeddedCheckout, type EmbeddedCheckout } from "../lib/stripe";
 
-/** Stripe Embedded Checkout for a paid signup. `onPaid` runs once payment completes. */
-export const PayStep = ({
+/** Stripe Embedded Checkout. `onPaid` runs once payment completes. */
+export const EmbeddedCheckoutPane = ({
     clientSecret,
     publishableKey,
     onPaid,
@@ -49,27 +49,34 @@ export const PayStep = ({
         };
     }, [publishableKey, clientSecret]);
 
-    return (
-        <PageContainer className="space-y-6">
-            <h2 className="text-lg font-medium">Pay</h2>
-            {loadFailed ? (
-                <div className="space-y-4">
-                    <p className="text-destructive text-sm">
-                        Checkout could not be loaded. Please try again later.
-                    </p>
-                    <div className="flex justify-end">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            onClick={onBack}
-                        >
-                            Back
-                        </Button>
-                    </div>
+    if (loadFailed) {
+        return (
+            <div className="space-y-4">
+                <p className="text-destructive text-sm">
+                    Checkout could not be loaded. Please try again later.
+                </p>
+                <div className="flex justify-end">
+                    <Button type="button" variant="outline" onClick={onBack}>
+                        Back
+                    </Button>
                 </div>
-            ) : (
-                <div ref={container} />
-            )}
-        </PageContainer>
-    );
+            </div>
+        );
+    }
+    return <div ref={container} />;
 };
+
+/** Stripe Embedded Checkout for a paid signup. `onPaid` runs once payment completes. */
+export const PayStep = (
+    props: {
+        clientSecret: string;
+        publishableKey: string;
+        onPaid: () => void;
+        onBack: () => void;
+    },
+) => (
+    <PageContainer className="space-y-6">
+        <h2 className="text-lg font-medium">Pay</h2>
+        <EmbeddedCheckoutPane {...props} />
+    </PageContainer>
+);

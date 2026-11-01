@@ -9,6 +9,7 @@ import { SignInStep } from "./sign-in-step";
 import { SignUpStep } from "./sign-up-step";
 import {
     getXIdentity,
+    isPaidSignupReceipt,
     type SignupReceipt,
     xIdentityQueryKey,
 } from "../lib/portal-api";
@@ -59,7 +60,7 @@ export const RequestWizard = ({
         setStep({ kind: "creating", signupId });
     };
     const requested = (receipt: SignupReceipt) => {
-        if ("client_secret" in receipt) {
+        if (isPaidSignupReceipt(receipt)) {
             setStep({
                 kind: "pay",
                 signupId: receipt.signup_id,

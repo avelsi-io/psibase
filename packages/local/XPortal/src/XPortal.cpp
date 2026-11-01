@@ -799,6 +799,10 @@ std::optional<HttpReply> XPortal::serveSys(HttpRequest                 request,
                               std::string_view{target}.substr(15, target.size() - 15 - 6));
    if (target == "/signup")
       return serveSignup(request, socket);
+   if (target == "/refill")
+      return serveRefill(request, socket);
+   if (target.starts_with("/refill/"))
+      return serveRefillStatus(request, std::string_view{target}.substr(8));
    if (target == "/stripe/webhook")
       return serveStripeWebhook(request);
    if (target.starts_with("/signup/") && target.ends_with("/redeemed"))

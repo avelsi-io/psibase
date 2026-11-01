@@ -37,6 +37,9 @@ const formatUtc = (iso: string) => {
     return `${utcTime.format(parsed)} UTC`;
 };
 
+const kindLabel = (kind: AdminSignup["kind"]) =>
+    kind === "refill" ? "Refill" : "Signup";
+
 /** Free tier, or the paid tier's label. A removed tier has no label left. */
 const tierLabel = (
     tier: number | null | undefined,
@@ -115,6 +118,11 @@ export const RequestLists = ({
         queryFn: () => getAdminSignups("redeemed"),
         retry: false,
     });
+    const funded = useQuery({
+        queryKey: [...adminSignupsKey, "funded"],
+        queryFn: () => getAdminSignups("funded"),
+        retry: false,
+    });
     const failed = useQuery({
         queryKey: [...adminSignupsKey, "failed"],
         queryFn: () => getAdminSignups("failed"),
@@ -127,12 +135,17 @@ export const RequestLists = ({
         },
     });
 
-    const successfulPending = invited.isPending || redeemed.isPending;
-    const successfulError = invited.error ?? redeemed.error;
+    const successfulPending =
+        invited.isPending || redeemed.isPending || funded.isPending;
+    const successfulError = invited.error ?? redeemed.error ?? funded.error;
     const successful =
         successfulPending || successfulError
             ? undefined
-            : byNewest([...(invited.data ?? []), ...(redeemed.data ?? [])]);
+            : byNewest([
+                  ...(invited.data ?? []),
+                  ...(redeemed.data ?? []),
+                  ...(funded.data ?? []),
+              ]);
 
     return (
         <>
@@ -149,6 +162,7 @@ export const RequestLists = ({
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>Time</TableHead>
+                                    <TableHead>Kind</TableHead>
                                     <TableHead>Handle</TableHead>
                                     <TableHead>Account</TableHead>
                                     <TableHead>Tier</TableHead>
@@ -161,6 +175,7 @@ export const RequestLists = ({
                                         <TableCell className="whitespace-nowrap">
                                             {formatUtc(row.created)}
                                         </TableCell>
+                                        <TableCell>{kindLabel(row.kind)}</TableCell>
                                         <TableCell>{row.handle}</TableCell>
                                         <TableCell>{row.account ?? ""}</TableCell>
                                         <TableCell>
@@ -188,6 +203,7 @@ export const RequestLists = ({
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>Time</TableHead>
+                                    <TableHead>Kind</TableHead>
                                     <TableHead>Handle</TableHead>
                                     <TableHead>Tier</TableHead>
                                     <TableHead>Tries</TableHead>
@@ -201,6 +217,7 @@ export const RequestLists = ({
                                         <TableCell className="whitespace-nowrap">
                                             {formatUtc(row.created)}
                                         </TableCell>
+                                        <TableCell>{kindLabel(row.kind)}</TableCell>
                                         <TableCell>{row.handle}</TableCell>
                                         <TableCell>
                                             {tierLabel(row.tier, tiers)}
