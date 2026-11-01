@@ -1,11 +1,11 @@
-use psibase::{services::tokens::Decimal, AccountNumber};
-use serde::{de::DeserializeOwned, Deserialize};
+use psibase::{AccountNumber, services::tokens::Decimal};
+use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::tables::tables::{NetworkVariables, ServerSpecs};
 use crate::Wrapper;
+use crate::tables::tables::{NetworkVariables, ServerSpecs};
 
 /// Runs a GraphQL query against `service` and deserializes `data[field]` into `T`.
-fn query<T: DeserializeOwned>(
+pub(super) fn query<T: DeserializeOwned>(
     chain: &psibase::Chain,
     service: AccountNumber,
     field: &str,
@@ -174,7 +174,7 @@ pub(super) fn get_total_consumed_disk(
         .unwrap_or(0)
 }
 
-pub(super) fn get_invite_cost(
+pub(super) fn get_invite_quote(
     chain: &psibase::Chain,
     num_accounts: u16,
     auth_token: &str,
@@ -182,8 +182,8 @@ pub(super) fn get_invite_cost(
     query_auth(
         chain,
         psibase::services::invite::SERVICE,
-        "getInviteCost",
-        &format!(r#"query {{ getInviteCost(numAccounts: {num_accounts}) }}"#),
+        "getInviteQuote",
+        &format!(r#"query {{ getInviteQuote(numAccounts: {num_accounts}) }}"#),
         auth_token,
     )
 }

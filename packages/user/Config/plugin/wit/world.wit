@@ -124,13 +124,13 @@ interface symbol {
 
 interface virtual-server {
     use host:types/types.{error};
-    use virtual-server:plugin/types.{
+    use vserver:plugin/types.{
         server-specs,
         network-variables,
         cpu-pricing-params,
         net-pricing-params
     };
-    use virtual-server:plugin/types.{billing-config};
+    use vserver:plugin/types.{billing-config};
 
     /// Initialize the billing system
     /// A system token must have already been set to enable billing.
@@ -172,6 +172,16 @@ interface virtual-server {
 
     get-billing-config: func() -> result<billing-config, error>;
     graphql: func(query: string) -> result<string, error>;
+
+    /// Register or update the caller as a resource provider.
+    ///
+    /// Parameters:
+    /// * `app` - App subdomain local to this node (begins with `x-`)
+    /// * `accepted` - Currency codes (non-empty). Each is stored lowercase and must be a valid account name.
+    reg-res-provider: func(app: string, accepted: list<string>) -> result<_, error>;
+
+    /// Remove the caller's resource provider registration, if any.
+    unreg-res-provider: func() -> result<_, error>;
 }
 
 interface tokens {

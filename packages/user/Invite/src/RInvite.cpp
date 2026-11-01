@@ -77,9 +77,8 @@ namespace UserService
                                          [](auto&& row) { return toInviteDetails(row); });
          }
 
-         /// This query returns the current cost of creating an invite, with a 50% buffer added to account for possible
-         /// resource cost increases between when the query is made and when the invite is created.
-         auto getInviteCost(uint16_t numAccounts,
+         /// Returns `Invite::getInvQuote` as a decimal in the system token.
+         auto getInviteQuote(uint16_t numAccounts,
                             std::optional<Quantity> subsidy = std::nullopt) const
          {
             auto sys = to<Tokens>().getSysToken();
@@ -87,8 +86,7 @@ namespace UserService
             {
                return Decimal{Quantity{0ULL}, Precision{0}};
             }
-            auto cost = to<Invite>().getInvCost(numAccounts, subsidy);
-            cost += cost / 2;  // 50% buffer to allow resource cost increase
+            auto cost = to<Invite>().getInvQuote(numAccounts, subsidy);
             return Decimal{cost, sys->precision};
          }
 
@@ -110,7 +108,7 @@ namespace UserService
       PSIO_REFLECT(Query,
                    method(inviteById, inviteId),
                    method(invitesByInviter, inviter),
-                   method(getInviteCost, numAccounts, subsidy),
+                   method(getInviteQuote, numAccounts, subsidy),
                    method(history, inviteId, first, last, before, after))
 
       class RInvite : public Service

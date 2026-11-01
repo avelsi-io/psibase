@@ -304,7 +304,7 @@ namespace LocalService
    /// `stripe_configured` (the active mode's keys are set) are present.
    /// When billing is enabled, `creator_tokens` and `creator_resources` are added.
    /// `creator_tokens` holds when the creator account's balance covers
-   /// `invite::getInvCost(1, tokens)` for the largest `tokens` among the
+   /// `invite::getInvQuote(1, tokens)` for the largest `tokens` among the
    /// enabled free tier and the paid tiers.
    /// `ready` requires every condition except `x_configured`, and requires
    /// `stripe_configured` only while paid tiers are offered.
@@ -398,18 +398,23 @@ namespace LocalService
    };
 
    /// `GET /signup/:id`. `token` is set only once the invite is created.
-   /// A failed signup carries no error text.
+   /// A failed signup carries no error text. `retrying` is true once a
+   /// queued signup has finished a provisioning attempt without an invite.
    struct SignupView
    {
       std::string                state;
       std::optional<std::string> token;
-      PSIO_REFLECT(SignupView, state, token)
+      bool                       retrying = false;
+      PSIO_REFLECT(SignupView, state, token, retrying)
    };
 
-   /// One row of `GET /admin/signups?state=invited|redeemed|failed|funded`.
+   /// One row of
+   /// `GET /admin/signups?state=invited|redeemed|failed|queued|funded`.
    /// `kind` is `signup` or `refill`. `tier` is unset for the free tier.
    /// `handle` is that X user's name. Rows are the active Stripe mode,
-   /// newest first.
+   /// newest first. `next_retry` is the wall time of a scheduled
+   /// provisioning retry, and is unset while `awaiting_reply` or when no
+   /// retry is scheduled.
    struct AdminSignup
    {
       std::string                           id;
@@ -420,6 +425,8 @@ namespace LocalService
       std::string                           state;
       uint32_t                              attempts = 0;
       std::string                           last_error;
+      std::optional<psibase::TimePointUSec> next_retry;
+      bool                                  awaiting_reply = false;
       std::optional<std::string>            stripe_session_id;
       psibase::TimePointUSec                created;
       PSIO_REFLECT(AdminSignup,
@@ -431,6 +438,8 @@ namespace LocalService
                    state,
                    attempts,
                    last_error,
+                   next_retry,
+                   awaiting_reply,
                    stripe_session_id,
                    created)
    };
@@ -529,7 +538,7 @@ namespace LocalService
    /// 2m, 10m, 30m, then 2h — before it pushes as `ac-creator`. When billing
    /// is enabled, that is
    /// `tokens::credit(sys, invite, cost, "x-portal signup")` with
-   /// `cost = invite::getInvCost(1, tokens)`, then
+   /// `cost = invite::getInvQuote(1, tokens)`, then
    /// `invite::createInvite(invite_id, payload, 1, false, cost, tokens)`. With
    /// billing disabled, it is `createInvite` alone with zero resources and no
    /// subsidy. Success sets `invited`. A failed push stays `queued` until that
@@ -547,9 +556,13 @@ namespace LocalService
    ///
    /// `GET /signup/:id` returns `SignupView` to the owning X session. No
    /// session is 401; anything else that is not that session's signup is 404.
-   /// `GET /admin/signups?state=invited|redeemed|failed|funded` returns
-   /// `AdminSignup` rows of the active mode for an administrator, newest
-   /// first. Each row's `kind` is `signup` or `refill`.
+   /// `retrying` is true once a queued signup has finished a provisioning
+   /// attempt without an invite.
+   /// `GET /admin/signups?state=invited|redeemed|failed|queued|funded`
+   /// returns `AdminSignup` rows of the active mode for an administrator,
+   /// newest first. Each row's `kind` is `signup` or `refill`. On a queued
+   /// row, `next_retry` is the scheduled retry's wall time and is unset
+   /// while `awaiting_reply`.
    ///
    /// `POST /refill` `{tier}` requires the account in a Bearer token or
    /// `__Host-SESSION` cookie and returns 401 when there is none. `tier`

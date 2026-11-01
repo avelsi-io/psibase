@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use errors::ErrorType;
 
-use bindings::exports::virtual_server::plugin as Exports;
+use bindings::exports::vserver::plugin as Exports;
 use Exports::types::{CpuPricingParams, NetPricingParams, NetworkVariables, ServerSpecs};
 use Exports::{
     admin::Guest as Admin, authorized::Guest as Authorized, billing::Guest as Billing,
@@ -24,9 +24,9 @@ use psibase_plugin::{
 };
 
 use psibase::services::tokens::{Precision, Quantity};
-use virtual_server::tables::tables::{self as ServiceTables};
-use virtual_server::Wrapper as VirtualServer;
-use virtual_server::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
+use vserver::tables::tables::{self as ServiceTables};
+use vserver::Wrapper as VirtualServer;
+use vserver::DEFAULT_AUTO_FILL_THRESHOLD_PERCENT;
 
 struct VirtualServerPlugin;
 
@@ -124,6 +124,20 @@ impl Admin for VirtualServerPlugin {
         add_to_tx.net_blocks_avg(params.num_blocks_to_average);
         add_to_tx.net_min_unit(params.min_billable_unit_bits);
 
+        Ok(())
+    }
+
+    fn reg_res_provider(app: String, accepted: Vec<String>) -> Result<(), Error> {
+        assert_caller(&["config"], "reg_res_provider");
+        let app = AccountNumber::from_exact(&app)
+            .map_err(|e| ErrorType::ConversionError(e.to_string()))?;
+        VirtualServer::add_to_tx().reg_res_provider(app, accepted);
+        Ok(())
+    }
+
+    fn unreg_res_provider() -> Result<(), Error> {
+        assert_caller(&["config"], "unreg_res_provider");
+        VirtualServer::add_to_tx().unreg_res_provider();
         Ok(())
     }
 }
@@ -230,6 +244,10 @@ impl TransactInterface for VirtualServerPlugin {
             return Ok(());
         }
 
+        if !query::should_auto_refill_gas_tank(&account)? {
+            return Ok(());
+        }
+
         refill_to_capacity(None, false)
     }
 }
@@ -237,7 +255,7 @@ impl TransactInterface for VirtualServerPlugin {
 impl Authorized for VirtualServerPlugin {
     fn graphql(query: String) -> Result<String, Error> {
         assert_caller(
-            &["homepage", "config", &virtual_server::SERVICE.to_string()],
+            &["homepage", "config", "explorer", &vserver::SERVICE.to_string()],
             "authorized::graphql",
         );
 
@@ -246,7 +264,7 @@ impl Authorized for VirtualServerPlugin {
 
     fn get_billing_config() -> Result<Exports::types::BillingConfig, Error> {
         assert_caller(
-            &["homepage", "config", &virtual_server::SERVICE.to_string()],
+            &["homepage", "config", &vserver::SERVICE.to_string()],
             "authorized::get_billing_config",
         );
 

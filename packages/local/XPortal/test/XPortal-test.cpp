@@ -137,7 +137,10 @@ TEST_CASE("status, requests switch, and seeded pricing")
    CHECK(status.conditions[1].ok);
 
    std::vector<AllowedAction> allowed{{Tokens::service, MethodNumber{"debit"}}};
-   REQUIRE(t.from(alice).to<AuthScope>().newAccount(creator, agentPub, alice, allowed).succeeded());
+   REQUIRE(t.from(alice)
+               .to<AuthScope>()
+               .newAccount(creator, agentPub, alice, allowed, NewAccountMode::requireNew)
+               .succeeded());
    status = t.get<Status>(XPortal::service, "/status");
    CHECK(status.conditions[0].ok == false);
 
@@ -210,7 +213,7 @@ TEST_CASE("status, requests switch, and seeded pricing")
 
    auto grant = offers.tiers[2].tokens.value;
    REQUIRE(grant > 0);
-   auto inviteCost = t.from(alice).to<Invite>().getInvCost(1, Quantity{grant}).returnVal();
+   auto inviteCost = t.from(alice).to<Invite>().getInvQuote(1, Quantity{grant}).returnVal();
    REQUIRE(t.from(alice).to<Tokens>().credit(sys, VirtualServer::service, cost, "").succeeded());
    REQUIRE(t.from(alice).to<VirtualServer>().buy_res_for(cost, creator, "").succeeded());
    REQUIRE(t.from(alice).to<Tokens>().credit(sys, creator, inviteCost, "").succeeded());
@@ -323,7 +326,8 @@ TEST_CASE("provision commits one attempt before signing")
    transactor<AuthScope> scope{alice, AuthScope::service};
    expect(t.pushTransaction(t.makeTransaction(
        {scope.newAccount(creator, agentPub, alice,
-                         std::vector<AllowedAction>{{Tokens::service, MethodNumber{"debit"}}})})));
+                         std::vector<AllowedAction>{{Tokens::service, MethodNumber{"debit"}}},
+                         NewAccountMode::requireNew)})));
    configureX(t);
    t.put(XPortal::service, "/admin/config", RequestsSwitch{.requests_enabled = true});
    openSession("owner", "42");
@@ -341,6 +345,24 @@ TEST_CASE("provision commits one attempt before signing")
    auto attempt = XPortal{}.open<ProvisionAttemptTable>().get(row->id);
    REQUIRE(attempt.has_value());
    CHECK(attempt->retry_at.has_value());
+   auto queued =
+       t.http<std::vector<AdminSignup>>(forwarded("GET", "/admin/signups?state=queued", token));
+   REQUIRE(queued.size() == 1);
+   CHECK(queued[0].id == created.signup_id);
+   CHECK(queued[0].attempts == 1);
+   CHECK(queued[0].last_error == "signing aborted");
+   CHECK(!queued[0].awaiting_reply);
+   REQUIRE(queued[0].next_retry.has_value());
+   auto until = *queued[0].next_retry -
+                std::chrono::time_point_cast<MicroSeconds>(std::chrono::system_clock::now());
+   CHECK(until > std::chrono::seconds{20});
+   CHECK(until < std::chrono::seconds{40});
+   auto waitingReply =
+       t.http(withSession(forwarded("GET", "/signup/" + created.signup_id), "owner"));
+   CHECK(replyText(waitingReply).find("signing aborted") == std::string::npos);
+   auto waiting = unpackReply<SignupView>(std::move(waitingReply));
+   CHECK(waiting.state == "queued");
+   CHECK(waiting.retrying);
    auto again =
        runAs(t, XTimer::service, XPortal::service, "provision", std::tuple{std::uint64_t{0}});
    CHECK(!again.error.has_value());
@@ -484,18 +506,22 @@ TEST_CASE("X OAuth callback URL follows the browser-facing origin")
    installPortal(t);
 
    auto config = t.get<AdminConfig>(XPortal::service, "/admin/config");
-   CHECK(config.x_callback_url == "http://x-portal.psibase.io/auth/x/callback");
+   CHECK(config.x_callback_url == "https://x-portal.psibase.io/auth/x/callback");
 
    configureX(t);
    auto authorize = startXSignIn(t);
    CHECK(authorize.redirect_uri == config.x_callback_url);
 
    authorize = startXSignIn(t, {{"Host", "x-portal.psibase.io:9090"}});
-   CHECK(authorize.redirect_uri == "http://x-portal.psibase.io:9090/auth/x/callback");
+   CHECK(authorize.redirect_uri == "https://x-portal.psibase.io:9090/auth/x/callback");
 
    authorize =
        startXSignIn(t, {{"Host", "x-portal.psibase.io:9090"}, {"X-Forwarded-Proto", "https"}});
    CHECK(authorize.redirect_uri == "https://x-portal.psibase.io:9090/auth/x/callback");
+
+   authorize =
+       startXSignIn(t, {{"Host", "x-portal.psibase.io:9090"}, {"X-Forwarded-Proto", "http"}});
+   CHECK(authorize.redirect_uri == "http://x-portal.psibase.io:9090/auth/x/callback");
 }
 
 TEST_CASE("Sign in with X starts PKCE and consumes its state once")
@@ -511,7 +537,7 @@ TEST_CASE("Sign in with X starts PKCE and consumes its state once")
    auto authorize = startXSignIn(t);
    CHECK(authorize.response_type == "code");
    CHECK(authorize.client_id == "client-id");
-   CHECK(authorize.redirect_uri == "http://x-portal.psibase.io/auth/x/callback");
+   CHECK(authorize.redirect_uri == "https://x-portal.psibase.io/auth/x/callback");
    CHECK(authorize.scope == "users.read tweet.read");
    CHECK(authorize.code_challenge_method == "S256");
    CHECK(authorize.state.size() == 43);
@@ -602,7 +628,8 @@ TEST_CASE("one free signup per X user")
    REQUIRE(t.from(alice)
                .to<AuthScope>()
                .newAccount(XPortal::creatorAccount, agentPub, alice,
-                           std::vector<AllowedAction>{{Tokens::service, MethodNumber{"debit"}}})
+                           std::vector<AllowedAction>{{Tokens::service, MethodNumber{"debit"}}},
+                           NewAccountMode::requireNew)
                .succeeded());
    XPortal{}.open<AgentKeyTable>().put(
        AgentKey{.name = std::string{XPortal::creatorAgent}, .pubkey = agentPub});
@@ -644,7 +671,8 @@ TEST_CASE("a failed provisioning push retries until the budget is exhausted")
    transactor<AuthScope> scope{alice, AuthScope::service};
    expect(t.pushTransaction(t.makeTransaction(
        {scope.newAccount(creator, agentPub, alice,
-                         std::vector<AllowedAction>{{Tokens::service, MethodNumber{"debit"}}})})));
+                         std::vector<AllowedAction>{{Tokens::service, MethodNumber{"debit"}}},
+                         NewAccountMode::requireNew)})));
    configureX(t);
    t.put(XPortal::service, "/admin/config", RequestsSwitch{.requests_enabled = true});
    openSession("owner", "42");
@@ -709,7 +737,7 @@ TEST_CASE("paid tier readiness covers the paid grant")
    REQUIRE(paidTokens.value > offers.free->tokens.value);
 
    auto inviteCost = [&]
-   { return t.from(alice).to<Invite>().getInvCost(1, paidTokens).returnVal(); };
+   { return t.from(alice).to<Invite>().getInvQuote(1, paidTokens).returnVal(); };
    auto creatorBalance = [&]
    { return t.from(alice).to<Tokens>().getBalance(billed.id, creator).returnVal(); };
    REQUIRE(inviteCost().value > creatorBalance().value);

@@ -234,7 +234,8 @@ namespace
       transactor<Tokens>        tokens{producer, Tokens::service};
       transactor<VirtualServer> vserver{producer, VirtualServer::service};
       std::vector<Action>       actions{
-          scope.newAccount(XPortal::creatorAccount, pub, producer, allowed)};
+          scope.newAccount(XPortal::creatorAccount, pub, producer, allowed,
+                           NewAccountMode::requireNew)};
       REQUIRE(buffer.has_value() == grant.has_value());
       if (buffer)
       {
@@ -386,7 +387,7 @@ namespace
       auto billed = enableBilling(t, alice, 5);
 
       auto grant   = largestTierTokens(t);
-      auto cost    = t.from(alice).to<Invite>().getInvCost(1, grant).returnVal();
+      auto cost    = t.from(alice).to<Invite>().getInvQuote(1, grant).returnVal();
       auto allowed = XPortal::creatorAllowed();
       allowed.push_back({Tokens::service, MethodNumber{"debit"}});
       createCreator(t, alice, agentPub, Quantity{billed.cost}, cost, allowed);
