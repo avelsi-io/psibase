@@ -10,7 +10,7 @@ Build psibase (or point the environment variables below at an unpacked psidk
 tree). Chromium and WebKit for the Playwright version pinned in `package.json`
 (`@playwright/test`) come from the environment — do not run `playwright install`:
 
-- **CI / Ubuntu builder images** ([image-builders](https://github.com/gofractally/image-builders)):
+- **CI / Ubuntu builder images** ([image-builders](https://github.com/avelsi-io/image-builders)):
   browsers under `PLAYWRIGHT_BROWSERS_PATH`
 - **Nix / NixOS:** `nix develop` sets the same (see `nix/README.md`)
 

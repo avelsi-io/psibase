@@ -66,6 +66,7 @@ jobs:
           BUILDER_IMAGE_2204: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
           BUILDER_IMAGE_2404: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
           BUILDER_IMAGE_2604: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
+
         run: |
           BUILDER_IMAGE="ghcr.io/${{ github.repository_owner }}/psibase-builder-ubuntu-${{ matrix.ubuntu-version }}:$BUILDER_IMAGE_${{ matrix.ubuntu-version }}"
           echo $BUILDER_IMAGE
@@ -94,7 +95,7 @@ jobs:
     env:
       # Same pin as the build job; image must include Playwright browsers
       # (image-builders PLAYWRIGHT_VERSION matching e2e/@playwright/test).
-      BUILDER_IMAGE_2204: 983d7b62457785036f381163a2e50039f304e517
+      BUILDER_IMAGE_2204: aba8a0cfb24239de4e891c27b5e606f7a9a2bdc8
     steps:
       - name: Checkout
         uses: actions/checkout@v3
