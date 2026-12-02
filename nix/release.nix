@@ -29,7 +29,7 @@
 let
   inherit (pkgs) lib stdenv;
   jobs = 2;
-  fakeHash = lib.fakeHash;
+
   depUrl = "https://github.com/avelsi-io/psibase/releases/download/deps";
   version = "0.29.0";
 
