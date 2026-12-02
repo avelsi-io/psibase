@@ -29,12 +29,29 @@ if(NOT EXISTS ${BOOST_EXTRACTED})
     )
 endif()
 
+# Record which Boost tree the copied headers came from so that changing
+# PSIBASE_BOOST_ROOT (or switching back to the downloaded archive) refreshes them.
+set(BOOST_BOOST_STAMP ${CMAKE_CURRENT_BINARY_DIR}/boost.source)
+set(BOOST_BOOST_STAMP_CONTENT "${BOOST_EXTRACTED}")
+if(EXISTS ${BOOST_BOOST_STAMP})
+    file(READ ${BOOST_BOOST_STAMP} BOOST_BOOST_STAMP_OLD)
+else()
+    set(BOOST_BOOST_STAMP_OLD "")
+endif()
+
+if(EXISTS ${BOOST_BOOST} AND NOT BOOST_BOOST_STAMP_OLD STREQUAL BOOST_BOOST_STAMP_CONTENT)
+    message("Boost source changed; refreshing ${BOOST_BOOST}")
+    execute_process(COMMAND chmod -R u+w ${BOOST_BOOST})
+    file(REMOVE_RECURSE ${BOOST_BOOST})
+endif()
+
 if(NOT EXISTS ${BOOST_BOOST})
     message("Copying ${BOOST_BOOST}")
     execute_process(
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         COMMAND cp -a ${BOOST_EXTRACTED}/boost ${BOOST_BOOST}
     )
+    file(WRITE ${BOOST_BOOST_STAMP} "${BOOST_BOOST_STAMP_CONTENT}")
 endif()
 
 add_library(boost INTERFACE)

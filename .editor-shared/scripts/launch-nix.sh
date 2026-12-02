@@ -12,6 +12,9 @@ Usage: $0 [port] [producer] [host_ip]
 
 Launch a fresh psinode chain from the Nix build in \$PROJECT_ROOT/result.
 Deletes the existing db at \$PROJECT_ROOT/db before starting.
+The node and the printed boot command both run from the Nix store path that
+result pointed to when this script started, so a later rebuild does not change
+them.
 
 Arguments:
   port       Port to listen on (default: 8080)
@@ -43,16 +46,11 @@ if [ ! -x "$PROJECT_ROOT/result/bin/psinode" ]; then
     exit 1
 fi
 
-# The binaries find share/psibase from their resolved path, which for
-# result/bin symlinks is one Nix layer without the packages. Run copies
-# beside a share/psibase that points at result.
-PREFIX="$PROJECT_ROOT/result-prefix"
-mkdir -p "$PREFIX/bin" "$PREFIX/share"
-for bin in psinode psibase; do
-    cp --remove-destination "$(readlink -f "$PROJECT_ROOT/result/bin/$bin")" "$PREFIX/bin/$bin"
-done
-ln -sfn "$PROJECT_ROOT/result/share/psibase" "$PREFIX/share/psibase"
-echo "Boot with: $PREFIX/bin/psibase boot -p $PRODUCER" >&2
+# Pin one build for both the node and the boot command. The binaries in the
+# release output sit next to its share/psibase/packages.
+RELEASE="$(readlink -f "$PROJECT_ROOT/result")"
+echo "Boot with: $RELEASE/bin/psibase boot -p $PRODUCER" >&2
 
-rm -rf "$PROJECT_ROOT/db"
-PSIBASE_ADMIN_IP=$HOST_IP exec "$PREFIX/bin/psinode" "$PROJECT_ROOT/db" -p "$PRODUCER" -l "$PORT"
+DB="$PROJECT_ROOT/db"
+rm -rf "$DB"
+PSIBASE_ADMIN_IP=$HOST_IP exec "$RELEASE/bin/psinode" "$DB" -p "$PRODUCER" -l "$PORT"

@@ -121,7 +121,11 @@ nix build .#psibase --max-jobs 1
 
 The result has `bin/psinode`, `bin/psibase`, and `share/psibase/packages` (`Minimal.psi`, `ProdDefault.psi`, `index.json`).
 
-Layers, in the order they have to be built: `wasm-sysroot`, `native`, `rust-host`, `plugins`, `component-parser`, `cpp-wasm`, `ui`, `user-services`, `system-services`, `book`, `pack`. `.#psibase` joins `native`, `rust-host`, and `pack`. `.#pkg-ProdDefault` is just that one `.psi`.
+Layers, in the order they have to be built: `wasm-sysroot`, `native`, `rust-host`, `plugins`, `component-parser`, `cpp-wasm`, `ui`, `user-services`, `system-services`, `book`, `pack`. `.#psibase` joins `native`, `rust-host`, and `pack`, with `bin/` holding real copies of the binaries (not symlinks) so `result/bin/psibase boot` finds `share/psibase/packages`. `.#pkg-ProdDefault` is just that one `.psi`.
+
+The `yarn-cache` layer is a fixed-output derivation that fetches the Linux x64 and arm64 optional packages, so one `outputHash` covers both architectures. After changing `packages/yarn.lock`, set `outputHash` to `lib.fakeHash`, build `.#yarn-cache`, and paste in the reported hash.
+
+`launch-nix.sh` runs the node from the store path `result` points at when it starts and prints a boot command for the same path. Like `launch.sh`, it deletes `db/` before starting.
 
 # Relationship to Docker
 

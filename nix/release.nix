@@ -205,7 +205,7 @@ let
     nativeBuildInputs = [ yarnBerry nodejs24 pkgs.cacert pkgs.git ];
     outputHashAlgo = "sha256";
     outputHashMode = "recursive";
-    outputHash = "sha256-/8wV4gt6EpC/AsUt7iz5kOeOgA5FM2Wu0n3v2bo8AGE=";
+    outputHash = "sha256-bA8+QBmW1CkPbuZXKyhopMxbKc/ofeeSaO9mp4OkZ7k=";
     dontConfigure = true;
     dontFixup = true;
     buildPhase = ''
@@ -214,6 +214,10 @@ let
       export YARN_CACHE_FOLDER=$out
       export YARN_ENABLE_GLOBAL_CACHE=false
       cd packages
+      # Yarn only caches optional packages that match the current CPU. Fetch
+      # both Linux architectures so one outputHash is valid on either.
+      yarn config set supportedArchitectures --json \
+        '{"os":["linux"],"cpu":["x64","arm64"],"libc":["glibc"]}'
       yarn install --immutable
     '';
     dontInstall = true;
@@ -593,6 +597,11 @@ let
   psibase = pkgs.symlinkJoin {
     name = "psibase-${version}";
     paths = [ native rustHost pack ];
+    postBuild = ''
+      for f in $(find $out/bin -type l); do
+        cp --remove-destination "$(readlink -f "$f")" "$f"
+      done
+    '';
     meta = {
       description = "psinode, the psibase CLI, and the packaged chain";
       mainProgram = "psinode";
