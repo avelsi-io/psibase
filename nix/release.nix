@@ -30,7 +30,7 @@ let
   inherit (pkgs) lib stdenv;
   jobs = 2;
   fakeHash = lib.fakeHash;
-  depUrl = "https://github.com/gofractally/psibase/releases/download/deps";
+  depUrl = "https://github.com/avelsi-io/psibase/releases/download/deps";
   version = "0.29.0";
 
   fetchDep = name: hash: pkgs.fetchurl {
@@ -44,7 +44,7 @@ let
     hash = "sha256-blhSdtNXwe4wKPVKlopsE0omgikMdl12JjwqASwJM2w=";
   };
   eosVmSrc = pkgs.fetchgit {
-    url = "https://github.com/gofractally/eos-vm.git";
+    url = "https://github.com/avelsi-io/eos-vm.git";
     rev = "1c8814448ea3cacf6c345579745f06343642f553";
     hash = "sha256-9yVYsyQNb2cD+NvaFO22GigDQp9ensaEZgs7fi6B7no=";
     fetchSubmodules = true;
@@ -102,7 +102,7 @@ let
     "CommonApi" "CpuLimit" "Credentials" "Db" "DevDefault" "ProdDefault"
     "ProdWithFG" "PrivDefault" "Docs" "DiffAdjust" "DynLd" "Events" "EventsService"
     "Evaluations" "FaucetTok" "Fractals" "FractalCore" "FractalGen" "FractalTester"
-    "Guilds" "Explorer" "Host" "HostLoginPrompt" "Identity" "Invite" "InviteService"
+    "Guilds" "Explorer" "Host" "HostDb" "HostLoginPrompt" "Identity" "Invite" "InviteService"
     "Kdf" "Kvtests" "Nft" "Nop" "Minimal" "Packages" "Permissions" "Producers"
     "Profiles" "SingleProd" "TestDefault" "HttpServer" "Registry" "Sites" "SetCode"
     "StagedTx" "Subgroups" "Supervisor" "Symbol" "TokenUsers" "Tokens" "TokenStream"
