@@ -170,6 +170,7 @@ namespace psibase::net
             M    originalMsg{id, prod, *claim};
             auto msg = network().serialize_unsigned_message(originalMsg);
             chain().verify(revision, {msg.data(), msg.size()}, *claim, sig);
+            prevAccount = prod;
          }
       }
 
