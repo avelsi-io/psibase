@@ -47,6 +47,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:user/Explorer/ui"\
     },\
     {\
+      "name": "@psibase/favor-ui",\
+      "reference": "workspace:user/Favor/ui"\
+    },\
+    {\
       "name": "@psibase/fractal-core-ui",\
       "reference": "workspace:user/FractalCore/ui"\
     },\
@@ -91,6 +95,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/config-ui", ["workspace:user/Config/ui"]],\
     ["@psibase/evaluations-ui", ["workspace:user/Evaluations/ui"]],\
     ["@psibase/explorer-ui", ["workspace:user/Explorer/ui"]],\
+    ["@psibase/favor-ui", ["workspace:user/Favor/ui"]],\
     ["@psibase/fractal-core-ui", ["workspace:user/FractalCore/ui"]],\
     ["@psibase/fractals-ui", ["workspace:user/Fractals/ui"]],\
     ["@psibase/homepage-ui", ["workspace:user/Homepage/ui"]],\
@@ -2601,10 +2606,10 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:d218e5f3d4216aaa908fc8ceaaa5f455662c2db910e961bfbbbccb1dcd7b297cbc7d6b31d892745238221b5bb12af089d96b5a575a1067cb2994183d9e125ea9#npm:0.5.14", {\
-        "packageLocation": "./.yarn/__virtual__/@number-flow-react-virtual-a3aed33c5b/2/.caches/yarn/@number-flow-react-npm-0.5.14-c9a1d472d7-5109d7c97f.zip/node_modules/@number-flow/react/",\
+      ["virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:0.5.14", {\
+        "packageLocation": "./.yarn/__virtual__/@number-flow-react-virtual-b712ef40a4/2/.caches/yarn/@number-flow-react-npm-0.5.14-c9a1d472d7-5109d7c97f.zip/node_modules/@number-flow/react/",\
         "packageDependencies": [\
-          ["@number-flow/react", "virtual:d218e5f3d4216aaa908fc8ceaaa5f455662c2db910e961bfbbbccb1dcd7b297cbc7d6b31d892745238221b5bb12af089d96b5a575a1067cb2994183d9e125ea9#npm:0.5.14"],\
+          ["@number-flow/react", "virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:0.5.14"],\
           ["@types/react", "npm:19.2.17"],\
           ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
           ["esm-env", "npm:1.2.2"],\
@@ -3056,6 +3061,32 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
+    ["@psibase/favor-ui", [\
+      ["workspace:user/Favor/ui", {\
+        "packageLocation": "./user/Favor/ui/",\
+        "packageDependencies": [\
+          ["@number-flow/react", "virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:0.5.14"],\
+          ["@psibase/common-lib", "workspace:user/CommonApi/common/packages/common-lib"],\
+          ["@psibase/favor-ui", "workspace:user/Favor/ui"],\
+          ["@tanstack/react-form", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.33.0"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:0.475.0"],\
+          ["qrcode.react", "virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:4.2.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["react-router-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:6.30.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["usehooks-ts", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:3.1.1"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
     ["@psibase/fractal-core-ui", [\
       ["workspace:user/FractalCore/ui", {\
         "packageLocation": "./user/FractalCore/ui/",\
@@ -3134,7 +3165,7 @@ const RAW_RUNTIME_STATE =
           ["framer-motion", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:11.18.2"],\
           ["jotai", "virtual:2e0c754fe710178cfae96f33c0ca159083799c2d6ee58b6330de2d31eb34917664a11990c89c5fc8236b878000293667ba020d09b9068a7d968baa76efe08165#npm:2.20.1"],\
           ["lucide-react", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:0.475.0"],\
-          ["qrcode.react", "virtual:2e0c754fe710178cfae96f33c0ca159083799c2d6ee58b6330de2d31eb34917664a11990c89c5fc8236b878000293667ba020d09b9068a7d968baa76efe08165#npm:4.2.0"],\
+          ["qrcode.react", "virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:4.2.0"],\
           ["react", "npm:19.2.7"],\
           ["react-confetti-explosion", "virtual:529da78ee9bbad35b13439475ca33f5401b9121f799d4c60e9de66600b411c43755e83652b7a77638cfb7619392b8f0665243a01d9aeed8d87cb42d3382284db#npm:2.1.2"],\
           ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
@@ -14794,11 +14825,11 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:2e0c754fe710178cfae96f33c0ca159083799c2d6ee58b6330de2d31eb34917664a11990c89c5fc8236b878000293667ba020d09b9068a7d968baa76efe08165#npm:4.2.0", {\
-        "packageLocation": "./.yarn/__virtual__/qrcode.react-virtual-768ab24d1d/2/.caches/yarn/qrcode.react-npm-4.2.0-2136f2a571-68c691d130.zip/node_modules/qrcode.react/",\
+      ["virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:4.2.0", {\
+        "packageLocation": "./.yarn/__virtual__/qrcode.react-virtual-ce6d4781ea/2/.caches/yarn/qrcode.react-npm-4.2.0-2136f2a571-68c691d130.zip/node_modules/qrcode.react/",\
         "packageDependencies": [\
           ["@types/react", "npm:19.2.17"],\
-          ["qrcode.react", "virtual:2e0c754fe710178cfae96f33c0ca159083799c2d6ee58b6330de2d31eb34917664a11990c89c5fc8236b878000293667ba020d09b9068a7d968baa76efe08165#npm:4.2.0"],\
+          ["qrcode.react", "virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:4.2.0"],\
           ["react", "npm:19.2.7"]\
         ],\
         "packagePeers": [\
@@ -16724,7 +16755,7 @@ const RAW_RUNTIME_STATE =
       ["workspace:user/TokenStream/ui", {\
         "packageLocation": "./user/TokenStream/ui/",\
         "packageDependencies": [\
-          ["@number-flow/react", "virtual:d218e5f3d4216aaa908fc8ceaaa5f455662c2db910e961bfbbbccb1dcd7b297cbc7d6b31d892745238221b5bb12af089d96b5a575a1067cb2994183d9e125ea9#npm:0.5.14"],\
+          ["@number-flow/react", "virtual:201d69b7c3e13f385d8f26aebd88ccca87c8db8efe723446843505d5afb89c12baee8f9784f30a95a231b0cba1f88e55bfc5a00398ef5f4dc94102c4f1dd08c0#npm:0.5.14"],\
           ["@psibase/common-lib", "workspace:user/CommonApi/common/packages/common-lib"],\
           ["@tanstack/react-form", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.33.0"],\
           ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
