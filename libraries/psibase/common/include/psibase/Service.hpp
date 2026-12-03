@@ -64,7 +64,7 @@ namespace psibase
    class Service
    {
      public:
-#ifdef __wasm32__
+#ifdef __cpp_explicit_this_parameter
 
       /// Open a table by index
       ///
