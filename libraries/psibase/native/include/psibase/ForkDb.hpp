@@ -1329,6 +1329,7 @@ namespace psibase
             check(prev < sig.account, "Producers must be in order");
             verify(loader.validator->producers->authState->revision, preimage, sig.claim,
                    sig.rawData);
+            prev = sig.account;
          }
          check(signatures.size() >= loader.validator->producers->weak_threshold(),
                "Not enough signatures on snapshot");
