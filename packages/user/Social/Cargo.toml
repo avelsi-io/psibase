@@ -1,0 +1,35 @@
+[package]
+name = "social-pkg"
+description = "Threads and posts ranked by a bidding ladder"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Social"
+services = ["social"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+DiffAdjust = "0.29.0"
+Favor = "0.29.0"
+Host = "0.29.0"
+HttpServer = "0.29.0"
+Nft = "0.29.0"
+# The plugin's trust checks import permissions:plugin.
+Permissions = "0.29.0"
+Sites = "0.29.0"
+Tokens = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+social = { path = "service", version = "0.29.0" }
+r-social = { path = "query-service", version = "0.29.0" }
+social-plugin = { path = "plugin", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

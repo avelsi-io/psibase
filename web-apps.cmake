@@ -36,6 +36,7 @@ ExternalProject_Add(CommonApiCommonLib_js
 set(UI_PROJECTS
     user/Host/LoginPrompt/ui:HostLoginPrompt_js
     user/Favor/ui:Favor_js
+    user/Social/ui:Social_js
     user/Evaluations/ui:Evaluations_js
     user/Fractals/ui:Fractals_js
     user/FractalCore/ui:FractalCore_js

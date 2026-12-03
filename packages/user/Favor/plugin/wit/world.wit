@@ -472,6 +472,18 @@ interface api {
         max-owed: string,
     ) -> result<_, error>;
 
+    /// Sell tokens into a pool, then route the proceeds: the reverse of
+    /// `path-cash`. `route` comes from `quoteTokenSell`; its first hop is the
+    /// pool owner. `amount-tokens` is a human decimal of the token, and the
+    /// UI credits Favor that much first. `min-return` (raw, from the quote)
+    /// floors what the last hop receives.
+    token-sell-path: func(
+        route: string,
+        token-id: u32,
+        amount-tokens: string,
+        min-return: string,
+    ) -> result<_, error>;
+
     /// Create a single-use network+Favor invite for whoever claims it first.
     /// `limit` is a human decimal credit line the claimee gets (`"0"` for none).
     /// `deposit` is a human decimal you will owe the claimee, booked at the claim

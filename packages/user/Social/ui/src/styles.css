@@ -1,0 +1,48 @@
+/* The gavel pivots on its grip (bottom left), lifts, and strikes. */
+@keyframes gavel-knock {
+    0%,
+    100% {
+        transform: rotate(0deg);
+    }
+    35% {
+        transform: rotate(-32deg);
+    }
+    55% {
+        transform: rotate(12deg);
+    }
+    65% {
+        transform: rotate(0deg);
+    }
+}
+
+.animate-gavel-knock {
+    transform-origin: 20% 80%;
+    animation: gavel-knock 0.7s ease-in-out infinite;
+}
+
+/* A band of light that sweeps across a busy button. */
+@keyframes bid-shimmer {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(100%);
+    }
+}
+
+.animate-bid-shimmer {
+    background: linear-gradient(
+        90deg,
+        transparent,
+        color-mix(in oklch, var(--foreground) 14%, transparent),
+        transparent
+    );
+    animation: bid-shimmer 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .animate-gavel-knock,
+    .animate-bid-shimmer {
+        animation: none;
+    }
+}

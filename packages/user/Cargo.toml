@@ -76,6 +76,10 @@ members = [
     "Favor/service",
     "Favor/query-service",
     "Favor/plugin",
+    "Social",
+    "Social/service",
+    "Social/query-service",
+    "Social/plugin",
 ]
 
 exclude = [

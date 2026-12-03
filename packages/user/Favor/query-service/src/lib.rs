@@ -885,7 +885,7 @@ mod service {
                 ));
             }
             let max_hops = maxHops.unwrap_or(6).clamp(1, 12);
-            let graph = build_path_graph(from, to, Some(max_hops));
+            let graph = build_path_graph(from, to, Some(max_hops), &[]);
             let (mut lines, routing, fx) = graph_edges(&graph);
             // A payee quoting for the payer routes a payment she did not
             // choose, and the chain limits where that route may start.
@@ -911,52 +911,106 @@ mod service {
                     "no path"
                 }));
             };
-            let key = favor::tables::RouteKeyTable::with_service(favor::SERVICE)
-                .get_index_pk()
-                .get(&0)
-                .ok_or_else(|| {
-                    async_graphql::Error::new(
-                        "routing key is not set; the operator must run deploy.sh",
-                    )
-                })?;
-            let mut random = [0_u8; 24 + 12 * 48];
-            unsafe {
-                psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
+            let min_return = if exact_out { amount_raw } else { quote.amount_out };
+            seal_quote(&quote, from, to, fromAsset, min_return, graph.now)
+        }
+
+        /// Quote selling `amount` raw tokens into `owner`'s pool for `assetId`,
+        /// then routing the proceeds back to yourself in `toAsset`: tokens for
+        /// an IOU the pool does not pay in, through relays and FX offers.
+        /// Submit the route with `tok_sell_path`.
+        ///
+        /// The search counts the claim the sale will book on `owner` as if it
+        /// already existed, and the route must start by spending it.
+        async fn quoteTokenSell(
+            &self,
+            owner: AccountNumber,
+            assetId: u16,
+            tokenId: u32,
+            amount: String,
+            toAsset: u16,
+            maxHops: Option<u8>,
+        ) -> Result<TokenSellQuote> {
+            let user = self.user()?;
+            if owner == user {
+                return Err(async_graphql::Error::new("cannot swap with self"));
             }
-            let hops: Vec<favor::tables::PathHop> = quote
-                .hops
-                .iter()
-                .map(|hop| favor::tables::PathHop {
-                    account: hop.account,
-                    asset_id: hop.asset_id,
-                })
-                .collect();
-            let last_asset = hops.last().map(|h| h.asset_id).unwrap_or(fromAsset);
-            let amount_out = quote.amount_out;
-            let min_return = if exact_out { amount_raw } else { amount_out };
-            let expires_at = graph.now + favor::route::QUOTE_TTL;
-            let terms = favor::route::RouteTerms {
-                epoch: key.epoch,
-                payer: from,
-                payee: to,
-                from_asset: fromAsset,
-                to_asset: last_asset,
-                amount_in: quote.amount_in,
-                amount_out,
-                expires_at,
-            };
-            // What each hop draws, after fees. Execution prices every hop live
-            // and rejects the payment if any draw differs from this.
-            let amounts: Vec<u64> = quote.hops.iter().map(|hop| hop.amount).collect();
-            let route = favor::route::seal(&key.secret, terms, &hops, &amounts, &random)
-                .map_err(async_graphql::Error::new)?;
-            Ok(RouteQuote {
+            if toAsset == assetId {
+                return Err(async_graphql::Error::new(
+                    "the pool already pays in that asset: use tok_relay_in",
+                ));
+            }
+            let tokens: u64 = amount
+                .trim()
+                .parse()
+                .map_err(|_| async_graphql::Error::new("amount must be a whole raw number"))?;
+            if tokens == 0 {
+                return Err(async_graphql::Error::new("amount must be positive"));
+            }
+            let relay = TokenRelayTable::with_service(favor::SERVICE)
+                .get_index_pk()
+                .get(&(owner, assetId, tokenId))
+                .ok_or_else(|| async_graphql::Error::new("that pool does not exist"))?;
+            let reserve_tokens = favor::Wrapper::call()
+                .tok_pair_bal(owner, assetId, tokenId)
+                .value;
+            let favor_out =
+                favor::math::try_swap_out(reserve_tokens, relay.reserve_favor.value, tokens, 0)
+                    .ok_or_else(|| async_graphql::Error::new("the pool cannot fill that amount"))?;
+            let claim = favor::tables::TokenRelay::owed_after_forward(
+                owner,
+                assetId,
+                Quantity::new(favor_out),
+            )
+            .value;
+            if claim == 0 {
+                return Err(async_graphql::Error::new("the pool pays nothing for that amount"));
+            }
+
+            let max_hops = maxHops.unwrap_or(6).clamp(2, 12);
+            let graph = build_path_graph(user, user, Some(max_hops), &[owner]);
+            let (mut lines, routing, fx) = graph_edges(&graph);
+            // Only the sale's claim may start the route: drop the seller's
+            // other first hops in the pool's asset, then add the claim to the
+            // owner's edge.
+            lines.retain(|l| !(l.debtor == user && l.asset_id == assetId && l.creditor != owner));
+            match lines
+                .iter_mut()
+                .find(|l| l.creditor == owner && l.debtor == user && l.asset_id == assetId)
+            {
+                Some(edge) => {
+                    edge.capacity = edge.capacity.saturating_add(claim);
+                    edge.reverse_claim = edge.reverse_claim.saturating_add(claim);
+                }
+                None => lines.push(favor::path_find::LineEdge {
+                    creditor: owner,
+                    debtor: user,
+                    asset_id: assetId,
+                    capacity: claim,
+                    reverse_claim: claim,
+                    exposure: 0,
+                    is_line: false,
+                }),
+            }
+            let quote = favor::path_find::find_favor_path(
+                &lines,
+                &routing,
+                &fx,
+                user,
+                user,
+                claim,
+                assetId,
+                Some(toAsset),
+                max_hops,
+                graph.now,
+            )
+            .filter(|q| q.hops.first().map(|h| h.account) == Some(owner))
+            .ok_or_else(|| async_graphql::Error::new("no path from that pool's asset to yours"))?;
+            let route = seal_quote(&quote, user, user, assetId, quote.amount_out, graph.now)?;
+            Ok(TokenSellQuote {
+                tokens: tokens.to_string(),
+                claim: claim.to_string(),
                 route,
-                amountIn: quote.amount_in.to_string(),
-                amountOut: amount_out.to_string(),
-                minReturn: min_return.to_string(),
-                expiresAt: expires_at,
-                hopCount: hops.len() as u8,
             })
         }
 
@@ -1115,10 +1169,81 @@ mod service {
         hopCount: u8,
     }
 
+    /// Lines, offers and relays reachable from `from` and `to` within
+    /// `max_hops`. `seeds` are more accounts to start from: a token sale's pool
+    /// owner, whom the seller can draw on once the sale books a claim.
+    /// A token sale routed onward. `route` pays `claim` from the pool owner
+    /// back to the seller in the asset they asked for.
+    #[derive(SimpleObject)]
+    struct TokenSellQuote {
+        /// Raw tokens sold.
+        tokens: String,
+        /// Raw units of the pool's asset the sale books, after the owner's forward.
+        claim: String,
+        route: RouteQuote,
+    }
+
+    /// Seal a found path into a route `path_pay`, `path_cash` or
+    /// `tok_sell_path` can open.
+    fn seal_quote(
+        quote: &favor::path_find::PathQuote,
+        from: AccountNumber,
+        to: AccountNumber,
+        from_asset: u16,
+        min_return: u64,
+        now: i64,
+    ) -> Result<RouteQuote> {
+        let key = favor::tables::RouteKeyTable::with_service(favor::SERVICE)
+            .get_index_pk()
+            .get(&0)
+            .ok_or_else(|| {
+                async_graphql::Error::new("routing key is not set; the operator must run deploy.sh")
+            })?;
+        let mut random = [0_u8; 24 + 12 * 48];
+        unsafe {
+            psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
+        }
+        let hops: Vec<favor::tables::PathHop> = quote
+            .hops
+            .iter()
+            .map(|hop| favor::tables::PathHop {
+                account: hop.account,
+                asset_id: hop.asset_id,
+            })
+            .collect();
+        let last_asset = hops.last().map(|h| h.asset_id).unwrap_or(from_asset);
+        let amount_out = quote.amount_out;
+        let expires_at = now + favor::route::QUOTE_TTL;
+        let terms = favor::route::RouteTerms {
+            epoch: key.epoch,
+            payer: from,
+            payee: to,
+            from_asset,
+            to_asset: last_asset,
+            amount_in: quote.amount_in,
+            amount_out,
+            expires_at,
+        };
+        // What each hop draws, after fees. Execution prices every hop live
+        // and rejects the payment if any draw differs from this.
+        let amounts: Vec<u64> = quote.hops.iter().map(|hop| hop.amount).collect();
+        let route = favor::route::seal(&key.secret, terms, &hops, &amounts, &random)
+            .map_err(async_graphql::Error::new)?;
+        Ok(RouteQuote {
+            route,
+            amountIn: quote.amount_in.to_string(),
+            amountOut: amount_out.to_string(),
+            minReturn: min_return.to_string(),
+            expiresAt: expires_at,
+            hopCount: hops.len() as u8,
+        })
+    }
+
     fn build_path_graph(
         from: AccountNumber,
         to: AccountNumber,
         max_hops: Option<u8>,
+        seeds: &[AccountNumber],
     ) -> PathGraphView {
         let max_hops = max_hops.unwrap_or(6).clamp(1, 12) as usize;
         use std::collections::HashSet;
@@ -1137,6 +1262,7 @@ mod service {
         let mut debtors: HashSet<AccountNumber> = HashSet::new();
         debtors.insert(from);
         debtors.insert(to);
+        debtors.extend(seeds.iter().copied());
 
         let mut selected_lines: Vec<(AccountNumber, AccountNumber, u16, Line)> = Vec::new();
         let mut seen_line: HashSet<(AccountNumber, AccountNumber, u16)> = HashSet::new();

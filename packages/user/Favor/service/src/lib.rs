@@ -1050,6 +1050,53 @@ pub mod service {
         );
     }
 
+    /// Sell tokens into a pool, then route the proceeds along a path.
+    ///
+    /// The reverse of [`path_cash`]. The route's first hop is the pool owner,
+    /// in the pool's asset. The sale books what the owner then owes the
+    /// sender (after the owner's forward, as for [`tok_relay_in`]), and the
+    /// path's first draw spends exactly that claim. The rest of the path runs
+    /// as [`path_pay`] does. A route that ends at the sender in another asset
+    /// turns tokens into that asset, through whatever relays or FX offers the
+    /// quote found.
+    ///
+    /// Quote with `quoteTokenSell`, which counts the claim before it exists.
+    /// The tokens come from the sender's credit to Favor, so `tokens.credit`
+    /// Favor `amount_tokens` first. If the pool pays less than the route
+    /// draws, nothing happens; if it pays more, the extra stays owed by the
+    /// pool owner. `min_return` floors what the last hop receives.
+    #[action]
+    fn tok_sell_path(route: String, token_id: u32, amount_tokens: Quantity, min_return: Quantity) {
+        assert!(amount_tokens.value > 0, "tok_sell_path amount must be positive");
+        let opened = open_route(&route);
+        assert_route_payer(&opened);
+        assert!(
+            opened.terms.amount_out >= min_return.value,
+            "route receive is below min_return"
+        );
+        let sender = get_sender();
+        let pool = opened.hops[0];
+        // The sale must cover the route's first draw, so that draw only
+        // unwinds the claim the sale books and never touches a line.
+        TokenRelay::relay_in(
+            pool.account,
+            sender,
+            pool.asset_id,
+            token_id,
+            amount_tokens,
+            Quantity::new(opened.terms.amount_in),
+        );
+        run_path(
+            sender,
+            opened.hops,
+            &opened.amounts,
+            Quantity::new(opened.terms.amount_in),
+            min_return,
+            0,
+            "",
+        );
+    }
+
     /// Pay a live invoice by walking hops **backward** from remaining.
     ///
     /// `max_spend` is a send budget in the first hop's asset. The action

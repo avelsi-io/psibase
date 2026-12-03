@@ -6311,16 +6311,19 @@ mod tests {
         holder: AccountNumber,
         supply: u64,
     ) -> u32 {
-        psibase::services::nft::Wrapper::push_from(chain, minter)
-            .setUserConf(
-                psibase::services::nft::NftHolderFlags::AUTO_DEBIT.index(),
-                true,
-            )
-            .get()
-            .unwrap();
         let tokens = psibase::services::tokens::Wrapper::push_from(chain, minter);
         let token_id = tokens
             .create(Precision::new(4).unwrap(), Quantity::new(supply))
+            .get()
+            .unwrap();
+        // Tokens credits the minter the token's owner NFT; minting needs it.
+        let nft = psibase::services::tokens::Wrapper::push(chain)
+            .getToken(token_id)
+            .get()
+            .unwrap()
+            .nft_id;
+        psibase::services::nft::Wrapper::push_from(chain, minter)
+            .debit(nft, "".into())
             .get()
             .unwrap();
         tokens
@@ -9091,6 +9094,96 @@ mod tests {
         assert_eq!(pair_bal(&chain, john, aud, gas), 16_000);
         assert_eq!(vault_bal(&chain, john, gas), 0);
         assert_eq!(vault_bal(&chain, alice, gas), 0);
+        assert_eq!(
+            TokenRelay::get(john, aud, gas).unwrap().reserve_favor.value,
+            9_375
+        );
+        Ok(())
+    }
+
+    /// Alice sells tokens into John's AUD pool and is paid in USD: the route
+    /// spends the AUD claim the sale books on John, through John's USD/AUD
+    /// relay, back to Alice in USD. One transaction, quoted before the claim
+    /// exists.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_sell_path_routes_the_proceeds_through_a_relay(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let john = account!("john");
+        chain.new_account(alice).unwrap();
+        chain.new_account(john).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let gas = mint_gas(&chain, john, john, 20_000);
+        post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
+        post_relay(&chain, john, usd, aud);
+        Wrapper::push_from(&chain, john)
+            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .get()?;
+        ensure_route_key(&chain);
+        // Alice holds 1,000 tokens.
+        psibase::services::tokens::Wrapper::push_from(&chain, john)
+            .credit(gas, alice, Quantity::new(1_000), "sell".to_string().try_into().unwrap())
+            .get()?;
+        psibase::services::tokens::Wrapper::push_from(&chain, alice)
+            .debit(gas, john, Quantity::new(1_000), "take".to_string().try_into().unwrap())
+            .get()?;
+
+        let ask = |to_asset: u16| {
+            favor_gql_as(
+                &chain,
+                alice,
+                &format!(
+                    r#"{{ quoteTokenSell(owner: "{john}", assetId: {aud}, tokenId: {gas}, amount: "1000", toAsset: {to_asset}, maxHops: 3) {{ tokens claim route {{ route amountIn amountOut minReturn hopCount }} }} }}"#
+                ),
+            )
+            .unwrap()
+        };
+
+        // The pool pays in AUD already: that is a plain sale.
+        let same = ask(aud);
+        assert!(gql_error(&same).contains("tok_relay_in"), "{same}");
+        // John has nothing to pay Alice USD with until she lines him.
+        let no_line = ask(usd);
+        assert!(gql_error(&no_line).contains("no path"), "{no_line}");
+
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(john, usd, Quantity::new(100_000), false)
+            .get()?;
+        let reply = ask(usd);
+        let q = reply
+            .pointer("/data/quoteTokenSell")
+            .unwrap_or_else(|| panic!("quoteTokenSell failed: {reply}"));
+        let num = |v: &serde_json::Value| v.as_str().unwrap().parse::<u64>().unwrap();
+        // Same curve as `test_token_relay_in`: 1,000 tokens book 625 AUD.
+        assert_eq!(num(&q["claim"]), 625);
+        let route = &q["route"];
+        assert_eq!(route["hopCount"].as_u64(), Some(2), "john (AUD), alice (USD)");
+        assert_eq!(num(&route["amountIn"]), 625);
+        let usd_out = num(&route["amountOut"]);
+        assert!(usd_out > 0);
+        let sealed = route["route"].as_str().unwrap().to_string();
+        let min_return = Quantity::new(num(&route["minReturn"]));
+
+        // Without the tokens credited to Favor, nothing happens.
+        let no_credit = Wrapper::push_from(&chain, alice)
+            .tok_sell_path(sealed.clone(), gas, Quantity::new(1_000), min_return)
+            .get();
+        assert!(no_credit.is_err(), "nothing was credited to Favor");
+        assert_eq!(exp(&chain, alice, john, usd), 0);
+
+        credit_relay(&chain, alice, gas, 1_000);
+        Wrapper::push_from(&chain, alice)
+            .tok_sell_path(sealed, gas, Quantity::new(1_000), min_return)
+            .get()?;
+        // Alice is owed USD, and the AUD claim the sale booked is spent.
+        assert_eq!(exp(&chain, alice, john, usd), usd_out);
+        assert_eq!(exp(&chain, alice, john, aud), 0);
+        assert_eq!(exp(&chain, john, alice, aud), 0);
+        assert_eq!(token_balance(&chain, gas, alice), 0);
+        assert_eq!(pair_bal(&chain, john, aud, gas), 16_000);
         assert_eq!(
             TokenRelay::get(john, aud, gas).unwrap().reserve_favor.value,
             9_375

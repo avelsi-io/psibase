@@ -3179,6 +3179,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-social"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "serde",
+ "serde_json",
+ "social",
+]
+
+[[package]]
 name = "r-symbol"
 version = "0.29.0"
 dependencies = [
@@ -3832,6 +3845,44 @@ name = "smallvec"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
+
+[[package]]
+name = "social"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "serde",
+ "serde_json",
+ "social-pkg",
+]
+
+[[package]]
+name = "social-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "r-social",
+ "social",
+ "social-plugin",
+]
+
+[[package]]
+name = "social-plugin"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_plugin",
+ "serde",
+ "serde_json",
+ "social",
+ "thiserror 2.0.18",
+ "wit-bindgen-rt",
+]
 
 [[package]]
 name = "socket2"

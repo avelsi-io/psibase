@@ -1,0 +1,13 @@
+package social:plugin;
+
+world impl {
+    include transact:plugin/imports;
+    include tokens:plugin/imports;
+    include favor:plugin/imports;
+    include host:accounts/imports;
+
+    export types;
+    export api;
+    export admin;
+    export favor-quotes;
+}

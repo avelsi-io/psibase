@@ -1,0 +1,117 @@
+package social:plugin;
+
+interface types {
+    /// A Favor `path_cash` made in the same transaction. It sells Favor for
+    /// tokens and delivers them to social, which takes the payment from them.
+    /// The fields are passed to Favor's `path-cash` unchanged: `route` and the
+    /// raw `amount` and `max-owed` come from Favor's `quotePath`, and
+    /// `min-tokens` is a decimal.
+    record favor-payment {
+        route: string,
+        amount: string,
+        min-tokens: string,
+        max-owed: string,
+    }
+}
+
+interface api {
+    use host:types/types.{error};
+    use types.{favor-payment};
+
+    /// Creates a thread. `name` is account-shaped: up to 18 characters of
+    /// a-z, 0-9 and -. `max-fee` is the thread fee you agree to pay, as a decimal.
+    create-thread: func(
+        name: string,
+        title: string,
+        description: string,
+        max-fee: string,
+        favor: option<favor-payment>,
+    ) -> result<_, error>;
+
+    /// Posts in `thread`. `max-fee` is the posting fee you agree to pay, as a
+    /// decimal. It becomes the post's opening price.
+    post: func(thread: string, body: string, max-fee: string, favor: option<favor-payment>) -> result<_, error>;
+
+    /// Replies to a post or reply. Replies are free.
+    reply: func(parent: u64, body: string) -> result<_, error>;
+
+    /// Bids `price`, the post's next bid, as a decimal. A reply nobody has bid
+    /// on opens at its thread's reply bid.
+    bid: func(id: u64, price: string, favor: option<favor-payment>) -> result<_, error>;
+
+    /// Accepts tokens social has credited you: refunds, author cuts and change.
+    collect: func(amount: string) -> result<_, error>;
+
+    /// Bids for `post`'s ad slot: opens a one minute contest at the ad price if
+    /// the slot is free, or outbids the leader at 110%. `max-price` is the most
+    /// you agree to pay, as a decimal. `link` must be an http(s) URL.
+    advertise: func(
+        post: u64,
+        text: string,
+        link: option<string>,
+        max-price: string,
+        favor: option<favor-payment>,
+    ) -> result<_, error>;
+
+    /// Mints `post`'s NFT for its final holder once its auction has closed.
+    settle: func(post: u64) -> result<_, error>;
+
+    /// Collects `post`'s ad proceeds. Only its NFT holder can.
+    collect-proceeds: func(post: u64) -> result<_, error>;
+
+    /// Sells `amount` of your app credit (a decimal) into `owner`'s Favor
+    /// token pool for Favor `asset-id`. `owner` then owes you at least
+    /// `min-favor` (a decimal) of it. Accepts what social owes you first, so
+    /// `amount` can include it.
+    cash-out: func(owner: string, asset-id: u16, amount: string, min-favor: string) -> result<_, error>;
+
+    /// Cash out along a route from Favor's `quoteTokenSell`: sells `amount`
+    /// (a decimal) into the route's first pool and routes the proceeds to you
+    /// in another asset. `min-return` is raw, from the quote.
+    cash-out-routed: func(route: string, amount: string, min-return: string) -> result<_, error>;
+}
+
+/// Settings only the social account can change. The signed-in user proposes the
+/// change on social's behalf. It runs once social's owner approves it, which on a
+/// single-producer dev chain is the producer's own approval.
+interface admin {
+    use host:types/types.{error};
+
+    /// Proposes setting the token every fee and bid is paid in. Can only be set once.
+    set-token: func(token-id: u32) -> result<_, error>;
+
+    /// Proposes setting the account platform fees go to: thread and posting
+    /// fees, and the rest of each bid. An empty `account` burns them instead.
+    set-fee-to: func(account: string) -> result<_, error>;
+
+    /// Proposes setting the lowest price that opens an ad contest, as a decimal.
+    set-ad-price: func(minimum: string) -> result<_, error>;
+
+    /// Proposes setting how many ad contests an hour the ad price aims for.
+    set-ad-target: func(per-hour: u32) -> result<_, error>;
+
+    /// Proposes taking down `post`'s ad for breaching the terms of service.
+    remove-ad: func(post: u64) -> result<_, error>;
+
+    /// Proposes setting the lowest posting fee in `thread`, as a decimal. The
+    /// fee never decays below it, and rises to it at once if it is lower.
+    set-min-fee: func(thread: string, fee: string) -> result<_, error>;
+
+    /// Proposes setting the first bid on a reply in `thread`, as a decimal.
+    set-reply-bid: func(thread: string, price: string) -> result<_, error>;
+}
+
+/// Lets the social UI price things through Favor.
+interface favor-quotes {
+    use host:types/types.{error};
+
+    /// Runs a GraphQL query against Favor as the signed-in user.
+    graphql: func(query: string) -> result<string, error>;
+}
+
+world imports {
+    import types;
+    import api;
+    import admin;
+    import favor-quotes;
+}
