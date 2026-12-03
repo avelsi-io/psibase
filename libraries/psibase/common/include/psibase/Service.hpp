@@ -64,7 +64,7 @@ namespace psibase
    class Service
    {
      public:
-#ifdef __cpp_explicit_this_parameter
+#if defined(__cpp_explicit_this_parameter) || (__clang_major__ >= 18)
 
       /// Open a table by index
       ///
