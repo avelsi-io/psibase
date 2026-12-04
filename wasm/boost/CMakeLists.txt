@@ -1,12 +1,10 @@
-set(BOOST_URL https://github.com/avelsi-io/psibase/releases/download/deps/boost_1_81_0.tar.bz2)
+set(BOOST_URL ${DEP_URL}/boost_1_81_0.tar.bz2)
 set(BOOST_ARCHIVE ${CMAKE_CURRENT_BINARY_DIR}/boost_1_81_0.tar.bz2)
 set(BOOST_EXTRACTED ${CMAKE_CURRENT_BINARY_DIR}/boost_1_81_0)
 set(BOOST_SHA256 71feeed900fbccca04a3b4f2f84a7c217186f28a940ed8b7ed4725986baf99fa)
 set(BOOST_BOOST ${CMAKE_CURRENT_BINARY_DIR}/boost)
 
-if(DEFINED PSIBASE_BOOST_ROOT AND NOT PSIBASE_BOOST_ROOT STREQUAL "")
-    set(BOOST_EXTRACTED ${PSIBASE_BOOST_ROOT})
-elseif(NOT EXISTS ${BOOST_ARCHIVE})
+if(NOT EXISTS ${BOOST_ARCHIVE})
     message("Downloading ${BOOST_URL}")
     file(DOWNLOAD ${BOOST_URL} ${BOOST_ARCHIVE}
         STATUS BOOST_DOWNLOAD_STATUS
@@ -29,29 +27,12 @@ if(NOT EXISTS ${BOOST_EXTRACTED})
     )
 endif()
 
-# Record which Boost tree the copied headers came from so that changing
-# PSIBASE_BOOST_ROOT (or switching back to the downloaded archive) refreshes them.
-set(BOOST_BOOST_STAMP ${CMAKE_CURRENT_BINARY_DIR}/boost.source)
-set(BOOST_BOOST_STAMP_CONTENT "${BOOST_EXTRACTED}")
-if(EXISTS ${BOOST_BOOST_STAMP})
-    file(READ ${BOOST_BOOST_STAMP} BOOST_BOOST_STAMP_OLD)
-else()
-    set(BOOST_BOOST_STAMP_OLD "")
-endif()
-
-if(EXISTS ${BOOST_BOOST} AND NOT BOOST_BOOST_STAMP_OLD STREQUAL BOOST_BOOST_STAMP_CONTENT)
-    message("Boost source changed; refreshing ${BOOST_BOOST}")
-    execute_process(COMMAND chmod -R u+w ${BOOST_BOOST})
-    file(REMOVE_RECURSE ${BOOST_BOOST})
-endif()
-
 if(NOT EXISTS ${BOOST_BOOST})
     message("Copying ${BOOST_BOOST}")
     execute_process(
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
         COMMAND cp -a ${BOOST_EXTRACTED}/boost ${BOOST_BOOST}
     )
-    file(WRITE ${BOOST_BOOST_STAMP} "${BOOST_BOOST_STAMP_CONTENT}")
 endif()
 
 add_library(boost INTERFACE)

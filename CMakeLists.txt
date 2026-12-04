@@ -28,32 +28,25 @@ file(WRITE ${CMAKE_BINARY_DIR}/CTestTestfile.cmake)
 
 option(BUILD_STATIC "Build static binaries" OFF)
 option(ENABLE_SSL "Build psinode with TLS support" ON)
-option(PSIBASE_BUILD_NATIVE_ONLY "Build host binaries only" OFF)
-# Package from artifacts built elsewhere; see nix/prebuilt-packages.cmake
-option(PSIBASE_PREBUILT_PACKAGES "Package prebuilt artifacts instead of building them" OFF)
+# Hash checks still apply to files fetched from the mirror. Used by nix/release.nix.
+set(PSIBASE_DEP_MIRROR "" CACHE STRING "Fetch third-party archives by file name from this URL (e.g. file:///path) instead of upstream")
 
-if(NOT USER_WORKSPACE_TARGET)
-    set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/target)
-endif()
-if(NOT SYSTEM_WORKSPACE_TARGET)
-    set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/target)
+set(DEP_URL https://github.com/avelsi-io/psibase/releases/download/deps)
+if(PSIBASE_DEP_MIRROR)
+    set(DEP_URL ${PSIBASE_DEP_MIRROR})
 endif()
 
-if(NOT PSIBASE_PREBUILT_PACKAGES)
-    add_subdirectory(native)
-    add_subdirectory(rust)
-endif()
+set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/target)
+set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/target)
 
-if(PSIBASE_BUILD_NATIVE_ONLY)
-    return()
-endif()
+add_subdirectory(native)
+add_subdirectory(rust)
 file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"native\" \"rust\")\n")
 
 option(BUILD_DEBUG_WASM "Build debug wasms" OFF)
 
 include(GNUInstallDirs)
 
-if(NOT PSIBASE_PREBUILT_PACKAGES)
 if(DEFINED WASI_SDK_PREFIX)
     install(DIRECTORY ${WASI_SDK_PREFIX}/ USE_SOURCE_PERMISSIONS DESTINATION . COMPONENT WASI EXCLUDE_FROM_ALL)
 elseif(${CMAKE_HOST_SYSTEM_NAME} STREQUAL "Linux")
@@ -91,12 +84,12 @@ if(DEFINED WASI_SDK_PREFIX)
     # The stack protector requires an entropy source so we can't support it.
     #  -msimd128 is disabled because binaryen 105 doesn't fully support it
     ExternalProject_Add(wasm-botan
-        URL https://github.com/avelsi-io/psibase/releases/download/deps/Botan-3.1.1.tar.xz
+        URL ${DEP_URL}/Botan-3.1.1.tar.xz
         URL_HASH SHA256=30c84fe919936a98fef5331f246c62aa2c0e4d2085b2d4511207f6a20afa3a6b
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory" --without-stack-protector --prefix=<INSTALL_DIR>
+        CONFIGURE_COMMAND python3 <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory" --without-stack-protector --prefix=<INSTALL_DIR>
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND make install
     )
@@ -192,6 +185,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DPSITEST_EXECUTABLE=$<TARGET_FILE:psitest>
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
+            -DPSIBASE_DEP_MIRROR=${PSIBASE_DEP_MIRROR}
         BUILD_BYPRODUCTS ${WASM_BYPRODUCTS}
     )
     file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"wasm\")\n")
@@ -287,10 +281,6 @@ file(GLOB plugin-wit LIST_DIRECTORIES false ${CMAKE_CURRENT_SOURCE_DIR}/packages
 include(libraries/psibase/sdk/rs-components.cmake)
 add_rs_component(packages/user/CommonApi/common/packages/component-parser:ComponentParser component_parser.wasm wasm32-unknown-unknown)
 add_dependencies(CommonApiCommonLib_js ComponentParser)
-
-else()
-    include(${CMAKE_CURRENT_SOURCE_DIR}/nix/prebuilt-packages.cmake)
-endif()
 
 add_rs_component_workspace(packages/:Plugins 
     accounts
@@ -1690,7 +1680,6 @@ psibase_package(
 
 write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer)
 
-if(NOT PSIBASE_PREBUILT_PACKAGES)
 ExternalProject_Add(
     reserved-names
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/rust
@@ -1710,7 +1699,6 @@ ExternalProject_Add(
     BUILD_ALWAYS 1
     INSTALL_COMMAND ""
 )
-endif()
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/rust/release/psibase TYPE BIN COMPONENT Client)
 
 option(BUILD_EXAMPLES "Build examples" ON)

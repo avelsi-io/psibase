@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build ./result with `nix build`. launch-nix.sh runs it.
 # Unlike build.sh this is not incremental: any change to a tracked file
-# rebuilds every layer.
+# rebuilds everything.
 #
 # Extra arguments go to `nix build`, e.g. --dry-run.
 

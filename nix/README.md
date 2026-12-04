@@ -109,21 +109,24 @@ nix develop
 
 - `flake.nix` / `flake.lock` — Nix flake at repo root
 - `nix/rust-toolchain.toml` — Rust version and targets
-- `nix/release.nix` — layered `nix build` of the SDK
+- `nix/release.nix` — `nix build` of the SDK
 
 # Building the chain
 
 ```bash
-nix build .#psibase --max-jobs 1
+nix build .#psibase
 ```
 
-`--max-jobs 1` keeps the machine to one heavy derivation at a time. Cargo and CMake builders inside those derivations use 2 jobs.
+This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The build uses `$NIX_BUILD_CORES` jobs; limit it with `--cores N` if memory is tight.
 
-The result has `bin/psinode`, `bin/psibase`, and `share/psibase/packages` (`Minimal.psi`, `ProdDefault.psi`, `index.json`).
+The sandbox has no network, so Nix supplies what CMake would download:
 
-Layers, in the order they have to be built: `wasm-sysroot`, `native`, `rust-host`, `plugins`, `component-parser`, `cpp-wasm`, `ui`, `user-services`, `system-services`, `book`, `pack`. `.#psibase` joins `native`, `rust-host`, and `pack`, with `bin/` holding real copies of the binaries (not symlinks) so `result/bin/psibase boot` finds `share/psibase/packages`. `.#pkg-ProdDefault` is just that one `.psi`.
+- `.#deps-mirror` — the archives CMake fetches (zlib, GMP, OpenSSL, SQLite, Boost, Botan, and CommonApi's JS). It is passed as `-DPSIBASE_DEP_MIRROR=file://…`, and CMake still checks its own hashes. When CMake gains or bumps a download, add it to the list in `nix/release.nix`.
+- `.#cargo-vendor` — crates for every `Cargo.lock` in the tree.
+- `.#yarn-cache` — packages for `packages/yarn.lock`, including the Linux x64 and arm64 optional packages so one hash covers both architectures.
+- Submodules come from the flake's `self` (`self.submodules = true`), so run `git submodule update --init --recursive` first.
 
-The `yarn-cache` layer is a fixed-output derivation that fetches the Linux x64 and arm64 optional packages, so one `outputHash` covers both architectures. After changing `packages/yarn.lock`, set `outputHash` to `lib.fakeHash`, build `.#yarn-cache`, and paste in the reported hash.
+`cargo-vendor` and `yarn-cache` are fixed-output derivations. After changing a `Cargo.lock` or `packages/yarn.lock`, set the matching `outputHash` to `lib.fakeHash`, build that output, and paste in the reported hash.
 
 `launch-nix.sh` runs the node from the store path `result` points at when it starts and prints a boot command for the same path. Like `launch.sh`, it deletes `db/` before starting.
 
