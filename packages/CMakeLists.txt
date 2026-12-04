@@ -15,6 +15,18 @@ function(add_usr_cargo_psibase_test name)
 endfunction()
 
 function(downloadThirdParty depName depUrl)
+    if(PSIBASE_DEP_MIRROR)
+        # ExternalProject doesn't copy file:// URLs into the download dir
+        get_filename_component(depFile "${depUrl}" NAME)
+        set(depPath ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty/src/${depFile})
+        file(DOWNLOAD ${PSIBASE_DEP_MIRROR}/${depFile} ${depPath} STATUS depStatus)
+        list(GET depStatus 0 depCode)
+        if(NOT depCode EQUAL 0)
+            file(REMOVE ${depPath})
+            message(FATAL_ERROR "Fetching ${depFile} from ${PSIBASE_DEP_MIRROR} failed: ${depStatus}")
+        endif()
+        return()
+    endif()
     ExternalProject_Add(
         ${depName}
         PREFIX ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty
