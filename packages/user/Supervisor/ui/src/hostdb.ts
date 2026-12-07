@@ -128,16 +128,17 @@ export class HostDb {
         }
     }
 
-    // `send` is the synchronous request path. Throws on any response other
-    //   than a value or 404 (absent). `debugKey` is the plaintext
+    // Returns a Promise only when `send` does (JSPI); cache hits are always
+    //   synchronous. Throws on any response other than a value or 404
+    //   (absent). `debugKey` is the plaintext
     //   `{mode}:{service}:{identifier}:{key}`; it is named on a miss and is
     //   not sent to the node.
     get(
         duration: number,
         key: string,
         debugKey: string,
-        send: (req: HttpRequest) => HttpResponse,
-    ): Uint8Array | null {
+        send: (req: HttpRequest) => HttpResponse | Promise<HttpResponse>,
+    ): Uint8Array | null | Promise<Uint8Array | null> {
         const path = storagePath(durationName(duration), key);
         const cached = this.cache.get(path);
         if (cached !== undefined) {
@@ -149,6 +150,17 @@ export class HostDb {
             method: "GET",
             headers: [{ key: "Accept", value: "application/octet-stream" }],
         });
+        if (res instanceof Promise) {
+            return res.then((r) => this.recordRead(path, debugKey, r));
+        }
+        return this.recordRead(path, debugKey, res);
+    }
+
+    private recordRead(
+        path: string,
+        debugKey: string,
+        res: HttpResponse,
+    ): Uint8Array | null {
         let value: Uint8Array | null;
         if (res.status === 200) {
             value = res.body ? (res.body.val as Uint8Array) : new Uint8Array();

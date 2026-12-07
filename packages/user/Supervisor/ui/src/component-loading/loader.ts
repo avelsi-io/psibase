@@ -22,8 +22,11 @@ export function isWasmJspiAvailable(): boolean {
     );
 }
 
-/** Phase 0: only bridge HTTP is marked async. */
-const JSPI_BRIDGE_FUNCS = new Set(["send-request"]);
+/** Bridge imports whose host functions return a Promise under JSPI. */
+const JSPI_BRIDGE_FUNCS = new Set([
+    "supervisor:bridge/intf#send-request",
+    "supervisor:bridge/database#get",
+]);
 
 export function collectJspiImportNames(importedFuncs: Functions): string[] {
     const names: string[] = [];
@@ -31,8 +34,8 @@ export function collectJspiImportNames(importedFuncs: Functions): string[] {
         if (intf.namespace !== "supervisor") continue;
         const id = `${intf.namespace}:${intf.package}/${intf.name}`;
         for (const func of intf.funcs) {
-            if (!JSPI_BRIDGE_FUNCS.has(func.name)) continue;
-            names.push(`${id}#${func.name}`);
+            const name = `${id}#${func.name}`;
+            if (JSPI_BRIDGE_FUNCS.has(name)) names.push(name);
         }
     }
     return names;
