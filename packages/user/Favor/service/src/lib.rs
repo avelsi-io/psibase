@@ -1118,10 +1118,11 @@ pub mod service {
     /// Pay the oldest due period. Sender is the payer or the payee.
     /// The stored payer is drawn. This does not fulfill an invoice.
     ///
-    /// When the payee runs it, the payer did not choose the route, so the
-    /// first hop must be the payee, an account the payer knows (a line to
-    /// them in any asset), or a draw that only unwinds a claim they owe
-    /// her. The payer's own run has no such limit.
+    /// The payer's run sends what delivers `amount`, fees included, up to
+    /// `max_spend`. The payee's run sends exactly `amount`, quoted exact-in,
+    /// and the payee receives it less the path's fees. Its first hop must be
+    /// the payee, an account the payer knows (a line to them in any asset),
+    /// or a draw that only unwinds a claim they owe her.
     #[action]
     fn run_pay_ath(id: u32, route: String) {
         let opened = open_route(&route);

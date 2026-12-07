@@ -10,7 +10,7 @@ use psibase::AccountNumber;
 
 use crate::math::{
     move_curve, smallest_input_for_output, try_invert_hop_fee, try_invert_rate, try_swap_in,
-    try_swap_out,
+    try_swap_out, Unpriced,
 };
 pub use crate::math::{
     try_apply_hop_fee as apply_hop_fee, try_apply_rate as apply_rate, PPM_SCALE, RATE_SCALE,
@@ -460,13 +460,26 @@ fn simulate_path_fees(
     hop_keys: &[(AccountNumber, u16)],
     amount_in: u64,
     sender: AccountNumber,
-    _lines: &[LineEdge],
+    lines: &[LineEdge],
     routing: &[RoutingEdge],
     fx: &[FxEdge],
     now: i64,
 ) -> Option<Vec<PathHop>> {
+    walk_path_fees(hop_keys, amount_in, sender, lines, routing, fx, now).ok()
+}
+
+/// [`simulate_path_fees`], saying why a send could not be priced.
+fn walk_path_fees(
+    hop_keys: &[(AccountNumber, u16)],
+    amount_in: u64,
+    sender: AccountNumber,
+    _lines: &[LineEdge],
+    routing: &[RoutingEdge],
+    fx: &[FxEdge],
+    now: i64,
+) -> Result<Vec<PathHop>, Unpriced> {
     if hop_keys.is_empty() || amount_in == 0 {
-        return None;
+        return Err(Unpriced::TooSmall);
     }
 
     let mut hops = Vec::with_capacity(hop_keys.len());
@@ -495,20 +508,30 @@ fn simulate_path_fees(
         let mut fx_fee = 0u64;
         let mut fx_from_asset = None;
         if asset_id != prev_asset {
-            let e = fx.iter().find(|e| {
-                e.poster == path_debtor
-                    && e.from_asset == prev_asset
-                    && e.to_asset == asset_id
-                    && fx_visible(e, fx, now)
-            })?;
-            forward = book.convert(e, forward)?;
+            let e = fx
+                .iter()
+                .find(|e| {
+                    e.poster == path_debtor
+                        && e.from_asset == prev_asset
+                        && e.to_asset == asset_id
+                        && fx_visible(e, fx, now)
+                })
+                .ok_or(Unpriced::TooSmall)?;
+            // `convert` refuses this too. Checking here says which kind of
+            // nothing it is.
+            if !e.is_relay() && forward > e.remaining {
+                return Err(Unpriced::OverCap);
+            }
+            forward = book.convert(e, forward).ok_or(Unpriced::TooSmall)?;
             fx_fee = if e.is_relay() { 0 } else { e.fee_fixed };
             fx_from_asset = Some(prev_asset);
         }
 
-        let rpol = resolve_routing(routing, next_creditor, path_debtor, asset_id, now)?;
+        let rpol = resolve_routing(routing, next_creditor, path_debtor, asset_id, now)
+            .ok_or(Unpriced::TooSmall)?;
         let before_fee = forward;
-        forward = apply_hop_fee(forward, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm)?;
+        forward = apply_hop_fee(forward, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm)
+            .ok_or(Unpriced::TooSmall)?;
         let hop_fee = before_fee.saturating_sub(forward);
 
         hops.push(PathHop {
@@ -523,7 +546,7 @@ fn simulate_path_fees(
         prev_asset = asset_id;
     }
 
-    Some(hops)
+    Ok(hops)
 }
 
 /// Smallest send that delivers at least `amount_out`.
@@ -757,8 +780,8 @@ fn smallest_in(
     now: i64,
 ) -> Option<u64> {
     let simulate = |amount| {
-        simulate_path_fees(hop_keys, amount, sender, lines, routing, fx, now)
-            .and_then(|hops| hops.last().map(|hop| hop.amount))
+        walk_path_fees(hop_keys, amount, sender, lines, routing, fx, now)
+            .map(|hops| hops.last().map_or(0, |hop| hop.amount))
     };
     smallest_input_for_output(need, simulate)
 }
@@ -2307,6 +2330,51 @@ mod tests {
         assert_eq!(
             required_in(&hops, 1_400, bob, &[], &routing, &fx, 0).expect("exact out"),
             1_401
+        );
+    }
+
+    /// The same round trip behind a currency quote with a 1,030 fixed fee and
+    /// 2,000 left. Only 1,031 to 2,000 price: 1,024 rounds to nothing and
+    /// 2,048 is past the cap. The 501 the round trip needs for 500 is 1,531.
+    #[test]
+    fn exact_out_survives_a_gap_with_nothing_priced_at_either_end() {
+        let eur = 3u16;
+        let usd = 1u16;
+        let aud = 2u16;
+        let bob = acct("bob");
+        let hops = vec![
+            (acct("brandon"), eur),
+            (acct("john"), usd),
+            (acct("alice"), aud),
+            (acct("john"), aud),
+            (acct("carol"), usd),
+        ];
+        let routing = vec![
+            global_rte("brandon", usd, 0),
+            global_rte("john", aud, 0),
+            global_rte("alice", aud, 0),
+            global_rte("john", usd, 0),
+        ];
+        let fx = vec![
+            FxEdge {
+                poster: acct("brandon"),
+                from_asset: eur,
+                to_asset: usd,
+                fee_fixed: 1_030,
+                fx_rate: crate::math::RATE_SCALE,
+                remaining: 2_000,
+                expires_at: 0,
+                reserve_in: 0,
+                reserve_out: 0,
+            },
+            relay_fx("john", usd, aud, 10_000, 15_000),
+            relay_fx("john", aud, usd, 15_000, 10_000),
+        ];
+        assert!(simulate_path_fees(&hops, 1_024, bob, &[], &routing, &fx, 0).is_none());
+        assert!(simulate_path_fees(&hops, 2_048, bob, &[], &routing, &fx, 0).is_none());
+        assert_eq!(
+            required_in(&hops, 500, bob, &[], &routing, &fx, 0).expect("exact out"),
+            1_531
         );
     }
 }

@@ -13,11 +13,12 @@ function previewProceeds(
     const pct = Number(String(feePct).trim());
     if (!Number.isFinite(fixed) || !Number.isFinite(pct)) return null;
     if (fixed < 0 || Math.abs(pct) >= 100) return null;
-    const spread = isSell ? -pct : pct;
-    const afterPct = face * (1 - spread / 100);
+    // Matches ClaimOffer::apply_fees: a sell post adds both fees to the
+    // buyer's cost, a buy post takes them off the seller's proceeds.
+    if (isSell) return face * (1 + pct / 100) + fixed;
+    const afterPct = face * (1 - pct / 100);
     if (fixed >= afterPct) return null;
-    const out = afterPct - fixed;
-    return out > 0 ? out : null;
+    return afterPct - fixed;
 }
 
 function showAmount(amount: number, precision: number): string {

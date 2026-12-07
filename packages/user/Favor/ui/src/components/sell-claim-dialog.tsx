@@ -52,20 +52,28 @@ function offerLive(p: ClaimOffer, nowSec: number): boolean {
     return p.expiresAt === 0 || p.expiresAt >= nowSec;
 }
 
-/** `out = in * (1 - spread) - fixed`. Negative spread is a premium.
- *  Sell-offer posts negate the stored spread so positive is seller profit. */
+/**
+ * Matches `ClaimOffer::apply_fees`. A buy offer pays the seller
+ * `in * (1 - pct) - fixed`. A sell offer (`isSell`) costs the buyer
+ * `in * (1 + pct)`, rounded up, `+ fixed`.
+ */
 function applyTakeFee(
     amountRaw: bigint,
     feeFixedRaw: bigint,
     feePercentPpm: number,
-    flipSpread = false,
+    isSell = false,
 ): bigint | null {
-    const ppm = flipSpread ? -feePercentPpm : feePercentPpm;
-    if (ppm >= PPM_SCALE || ppm <= -PPM_SCALE) {
+    if (feePercentPpm >= PPM_SCALE || feePercentPpm <= -PPM_SCALE) {
         return null;
     }
-    const keep = BigInt(PPM_SCALE - ppm);
-    const afterPct = (amountRaw * keep) / BigInt(PPM_SCALE);
+    const scale = BigInt(PPM_SCALE);
+    if (isSell) {
+        const pay = BigInt(PPM_SCALE + feePercentPpm);
+        const cost = (amountRaw * pay + scale - 1n) / scale + feeFixedRaw;
+        return cost > 0n ? cost : null;
+    }
+    const keep = BigInt(PPM_SCALE - feePercentPpm);
+    const afterPct = (amountRaw * keep) / scale;
     if (feeFixedRaw >= afterPct) return null;
     const out = afterPct - feeFixedRaw;
     return out > 0n ? out : null;
@@ -207,9 +215,9 @@ function maxFaceForCost(
     feeFixedRaw: bigint,
     feePercentPpm: number,
 ): bigint {
-    const keep = BigInt(PPM_SCALE + feePercentPpm);
-    if (capRaw <= 0n || keep <= 0n) return 0n;
-    return ((capRaw + feeFixedRaw + 1n) * BigInt(PPM_SCALE) - 1n) / keep;
+    const pay = BigInt(PPM_SCALE + feePercentPpm);
+    if (capRaw <= feeFixedRaw || pay <= 0n) return 0n;
+    return ((capRaw - feeFixedRaw) * BigInt(PPM_SCALE)) / pay;
 }
 
 /** Prefer specific counterparty offer over global; lower fee wins ties. */

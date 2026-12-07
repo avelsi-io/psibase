@@ -160,65 +160,82 @@ pub fn try_apply_spread(amount_in: u64, fee_fixed: u64, spread_ppm: i32) -> Opti
     (out > 0).then_some(out)
 }
 
+/// A taker's cost for `amount`: `amount * (1 + markup)`, rounded up, plus
+/// `fee_fixed`. The cost side of [`try_apply_spread`], where a fee adds to what
+/// is owed rather than coming off what is paid out.
+pub fn try_apply_markup(amount: u64, fee_fixed: u64, markup_ppm: i32) -> Option<u64> {
+    let scale = PPM_SCALE as i64;
+    if (markup_ppm as i64) <= -scale || (markup_ppm as i64) >= scale {
+        return None;
+    }
+    let pay_ppm = (scale + markup_ppm as i64) as u128;
+    let after_pct = (amount as u128)
+        .checked_mul(pay_ppm)?
+        .checked_add(PPM_SCALE as u128 - 1)?
+        / PPM_SCALE as u128;
+    let cost = u64::try_from(after_pct).ok()?.checked_add(fee_fixed)?;
+    (cost > 0).then_some(cost)
+}
+
+/// Why a [`smallest_input_for_output`] probe priced nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unpriced {
+    /// Fees or rounding take all of the input, so a larger one may price.
+    /// Overflow on an input too large to be a payment reads this way too: the
+    /// search grows past it and finds nothing.
+    TooSmall,
+    /// The input is past a cap, such as what an FX offer has remaining. No
+    /// larger input prices.
+    OverCap,
+}
+
 /// Smallest positive input for which `probe` returns at least `target`.
 ///
-/// `None` before any positive output means the input still rounds to nothing,
-/// so the search keeps growing. `None` after a short positive output is a
-/// ceiling (an FX-offer cap, or a swap that cannot price a larger
-/// input). The feasible send may sit strictly between those two probes, so
-/// the search does not require a power of two to succeed. `probe` is monotone
-/// up to that ceiling: a larger input does not start pricing again after `None`.
+/// `probe` is monotone: [`Unpriced::TooSmall`] inputs come first, then priced
+/// inputs whose output does not fall, then [`Unpriced::OverCap`] inputs. The
+/// priced inputs can all sit strictly between two powers of two, with nothing
+/// priced at either one, so the probe has to say which side of them an
+/// unpriced input is on.
 pub fn smallest_input_for_output(
     target: u64,
-    mut probe: impl FnMut(u64) -> Option<u64>,
+    mut probe: impl FnMut(u64) -> Result<u64, Unpriced>,
 ) -> Option<u64> {
     if target == 0 {
         return None;
     }
+    // An input reaches when it delivers `target` or is past the cap, so no
+    // larger input delivers it. Inputs that reach come after those that do
+    // not, so there is one boundary to find.
+    let reaches = |priced: &Result<u64, Unpriced>| match priced {
+        Ok(out) => *out >= target,
+        Err(Unpriced::TooSmall) => false,
+        Err(Unpriced::OverCap) => true,
+    };
+    // `lo` never reaches.
     let mut lo = 0u64;
     let mut hi = 1u64;
-    let mut saw = false;
-    let mut bounded = false;
-    for _ in 0..64 {
-        match probe(hi) {
-            Some(out) if out >= target => {
-                bounded = true;
-                break;
-            }
-            Some(out) if out > 0 => {
-                saw = true;
-                if hi > u64::MAX / 2 {
-                    return None;
-                }
-                lo = hi;
-                hi *= 2;
-            }
-            _ if !saw => {
-                if hi > u64::MAX / 2 {
-                    return None;
-                }
-                hi *= 2;
-            }
-            // A short output already priced. This probe is past the cap.
-            _ => {
-                bounded = true;
-                break;
-            }
+    let mut at_hi = probe(hi);
+    while !reaches(&at_hi) {
+        if hi == u64::MAX {
+            return None;
         }
-    }
-    if !bounded {
-        return None;
+        lo = hi;
+        hi = hi.saturating_mul(2);
+        at_hi = probe(hi);
     }
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
-        match probe(mid) {
-            Some(out) if out >= target => hi = mid,
-            Some(out) if out > 0 => lo = mid,
-            _ => hi = mid,
+        let at_mid = probe(mid);
+        if reaches(&at_mid) {
+            hi = mid;
+            at_hi = at_mid;
+        } else {
+            lo = mid;
         }
     }
-    match probe(hi) {
-        Some(out) if out >= target => Some(hi),
+    // The first input that reaches may be the cap rather than a delivery.
+    match at_hi {
+        Ok(out) if out >= target => Some(hi),
         _ => None,
     }
 }
@@ -314,11 +331,88 @@ mod tests {
         assert_eq!(try_exchange_rates(1_000_000_000_001, 0), None);
     }
 
+    /// A probe that prices `first..=last` with `price`. Inputs below `first`
+    /// round to nothing, and inputs above `last` are past the cap.
+    fn priced_between(
+        first: u64,
+        last: u64,
+        price: impl Fn(u64) -> u64,
+    ) -> impl FnMut(u64) -> Result<u64, Unpriced> {
+        move |x| {
+            if x < first {
+                Err(Unpriced::TooSmall)
+            } else if x > last {
+                Err(Unpriced::OverCap)
+            } else {
+                Ok(price(x))
+            }
+        }
+    }
+
+    /// Inputs below the first priced one round to nothing. A search that
+    /// jumps from there straight past the target must still find it.
+    #[test]
+    fn smallest_input_skips_inputs_that_round_to_nothing() {
+        // 1 rounds to nothing, 2 gives 1.
+        assert_eq!(
+            smallest_input_for_output(1, priced_between(2, u64::MAX, |x| x / 2)),
+            Some(2)
+        );
+        // Nothing below 3; doubling jumps from 2 to 4.
+        assert_eq!(
+            smallest_input_for_output(3, priced_between(3, u64::MAX, |x| x)),
+            Some(3)
+        );
+        // Nothing below 5, then x - 4: the answer is 4 + target.
+        for target in 1..40 {
+            assert_eq!(
+                smallest_input_for_output(target, priced_between(5, u64::MAX, |x| x - 4)),
+                Some(4 + target),
+                "target {target}"
+            );
+        }
+        // A cap still bounds the search: priced up to 10, capped above.
+        assert_eq!(
+            smallest_input_for_output(8, priced_between(1, 10, |x| x)),
+            Some(8)
+        );
+        assert_eq!(
+            smallest_input_for_output(11, priced_between(1, 10, |x| x)),
+            None
+        );
+    }
+
+    /// A 1,030 fixed fee and a 2,000 cap price only 1,031 to 2,000. Neither
+    /// 1,024 nor 2,048 prices, so the search has to look between them.
+    #[test]
+    fn smallest_input_finds_inputs_priced_only_between_two_powers_of_two() {
+        let probe = || priced_between(1_031, 2_000, |x| x - 1_030);
+        assert_eq!(smallest_input_for_output(1, probe()), Some(1_031));
+        assert_eq!(smallest_input_for_output(500, probe()), Some(1_530));
+        assert_eq!(smallest_input_for_output(970, probe()), Some(2_000));
+        assert_eq!(smallest_input_for_output(971, probe()), None);
+        // A single priced input, as when an FX offer has its fee plus one left.
+        assert_eq!(
+            smallest_input_for_output(7, priced_between(1_500, 1_500, |_| 7)),
+            Some(1_500)
+        );
+        assert_eq!(
+            smallest_input_for_output(8, priced_between(1_500, 1_500, |_| 7)),
+            None
+        );
+    }
+
     #[test]
     fn spread_premium_and_haircut() {
         assert_eq!(try_apply_spread(10_000, 0, 50_000), Some(9_500));
         assert_eq!(try_apply_spread(10_000, 0, -50_000), Some(10_500));
         assert_eq!(try_apply_spread(100, 100, 0), None);
+        assert_eq!(try_apply_markup(10_000, 0, 50_000), Some(10_500));
+        assert_eq!(try_apply_markup(101, 100, 0), Some(201));
+        // The percent rounds up: 1 at +5% is 1.05, so 2.
+        assert_eq!(try_apply_markup(1, 0, 50_000), Some(2));
+        assert_eq!(try_apply_markup(10_000, 0, -50_000), Some(9_500));
+        assert_eq!(try_apply_markup(u64::MAX, 1, 0), None);
         assert_eq!(try_apply_rate(50, 50, RATE_SCALE), None);
     }
 

@@ -116,6 +116,19 @@ mod tests {
         seal_with(chain, payer, hops, send, u64::MAX, now + 60)
     }
 
+    /// Seal for a payee's `run_pay_ath`: the payer sends exactly the series
+    /// amount, and the payee receives it less fees.
+    fn seal_payee_run(
+        chain: &psibase::Chain,
+        payer: AccountNumber,
+        hops: Vec<PathHop>,
+        id: u32,
+    ) -> String {
+        let now = chain_seconds(chain);
+        let amount = PayAuth::get(id).map(|row| row.amount.value).unwrap_or(1);
+        seal_with(chain, payer, hops, amount, u64::MAX, now + 60)
+    }
+
     fn never() -> TimePointSec {
         TimePointSec { seconds: 0 }
     }
@@ -1099,7 +1112,9 @@ mod tests {
             .get()?;
         let start = chain_seconds(&chain);
         let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
-        let q = quote_between(&chain, steve, alice, steve, (usd, usd), 400, true);
+        // Steve collects, so he quotes exact-in: Alice sends 400 and he bears Gary's fee.
+        let q = quote_between(&chain, steve, alice, steve, (usd, usd), 400, false);
+        assert_eq!(q.amount_in, 400);
 
         Wrapper::push_from(&chain, gary)
             .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE / 10, never(), true)
@@ -1124,8 +1139,8 @@ mod tests {
             .run_pay_ath(id, q.route)
             .get()?;
         assert_eq!(pay_row(id).next_due.seconds, start + 100);
-        assert_eq!(exp(&chain, steve, gary, usd), 400);
-        assert_eq!(exp(&chain, gary, alice, usd), q.amount_in);
+        assert_eq!(exp(&chain, steve, gary, usd), q.amount_out);
+        assert_eq!(exp(&chain, gary, alice, usd), 400);
         Ok(())
     }
 
@@ -1168,9 +1183,9 @@ mod tests {
         let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
         let skim = vec![hop(carol, usd), hop(steve, usd)];
 
-        // Steve runs it through his own account. 400 at 60% costs Alice 1000.
+        // Steve runs it through his own account.
         let refused = Wrapper::push_from(&chain, steve)
-            .run_pay_ath(id, seal_auth(&chain, alice, skim.clone(), id))
+            .run_pay_ath(id, seal_payee_run(&chain, alice, skim.clone(), id))
             .get()
             .expect_err("Alice never agreed to Carol");
         assert!(
@@ -1198,7 +1213,7 @@ mod tests {
         let start = chain_seconds(&chain);
         let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
         let route = |chain: &psibase::Chain| {
-            seal_auth(chain, alice, vec![hop(carol, usd), hop(steve, usd)], id)
+            seal_payee_run(chain, alice, vec![hop(carol, usd), hop(steve, usd)], id)
         };
 
         // Carol's line to Alice does not count. Alice's line to Carol does,
@@ -1209,7 +1224,10 @@ mod tests {
         Wrapper::push_from(&chain, steve)
             .run_pay_ath(id, route(&chain))
             .get()?;
-        assert_eq!(exp(&chain, carol, alice, usd), 1_000, "she agreed to Carol");
+        // She agreed to Carol. Steve ran it, so she sends 400 and his own
+        // account's fee comes out of what he receives.
+        assert_eq!(exp(&chain, carol, alice, usd), 400);
+        assert_eq!(exp(&chain, steve, carol, usd), 160);
         Ok(())
     }
 
@@ -1230,7 +1248,7 @@ mod tests {
         assert_eq!(exp(&chain, carol, alice, usd), 50);
         let run = Wrapper::push_from(&chain, steve).run_pay_ath(
             id,
-            seal_auth(&chain, alice, vec![hop(carol, usd), hop(steve, usd)], id),
+            seal_payee_run(&chain, alice, vec![hop(carol, usd), hop(steve, usd)], id),
         );
         let err = run.trace.error.clone().unwrap_or_default();
         assert!(err.contains("payer does not know the first hop"), "{err}");
@@ -1254,12 +1272,12 @@ mod tests {
         Wrapper::push_from(&chain, steve)
             .run_pay_ath(
                 id,
-                seal_auth(&chain, alice, vec![hop(gary, usd), hop(steve, usd)], id),
+                seal_payee_run(&chain, alice, vec![hop(gary, usd), hop(steve, usd)], id),
             )
             .get()?;
         assert_eq!(
             exp(&chain, alice, gary, usd),
-            1_000 - 409,
+            1_000 - 400,
             "Gary's debt to Alice shrank"
         );
         assert_eq!(exp(&chain, gary, alice, usd), 0);
@@ -1274,7 +1292,7 @@ mod tests {
         Wrapper::push_from(&chain, steve)
             .run_pay_ath(
                 direct,
-                seal_auth(&chain, alice, vec![hop(steve, usd)], direct),
+                seal_payee_run(&chain, alice, vec![hop(steve, usd)], direct),
             )
             .get()?;
         assert_eq!(exp(&chain, steve, alice, usd), 400);
@@ -1309,11 +1327,97 @@ mod tests {
         Wrapper::push_from(&chain, alice)
             .st_crd_lne(gary, usd, Quantity::new(0), false)
             .get()?;
-        let q = quote_between(&chain, steve, alice, steve, (usd, usd), 400, true);
+        let q = quote_between(&chain, steve, alice, steve, (usd, usd), 400, false);
         Wrapper::push_from(&chain, steve)
             .run_pay_ath(id, q.route)
             .get()?;
-        assert_eq!(exp(&chain, gary, alice, usd), q.amount_in);
+        assert_eq!(exp(&chain, gary, alice, usd), 400);
+        Ok(())
+    }
+
+    /// A payee who routes the payer's series through a high-fee account they
+    /// control cannot charge her more than `amount`: the payee bears the fees.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_payee_run_costs_the_payer_only_the_amount(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        let carol = account!("carol");
+        chain.new_account(carol).unwrap();
+        // Alice agreed to Gary. Steve controls Carol, who forwards at 58%.
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(gary, usd, Quantity::new(0), false)
+            .get()?;
+        Wrapper::push_from(&chain, carol)
+            .st_crd_lne(gary, usd, Quantity::new(10_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, steve)
+            .st_crd_lne(carol, usd, Quantity::new(10_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, carol)
+            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 58 / 100, never(), true)
+            .get()?;
+        let start = chain_seconds(&chain);
+        let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
+        let skim = vec![hop(gary, usd), hop(carol, usd), hop(steve, usd)];
+
+        // A route that has Alice send enough to deliver 400 after Carol's fee
+        // (about 970, inside her 1,000 ceiling) is refused.
+        let gross = Wrapper::push_from(&chain, steve)
+            .run_pay_ath(id, seal_auth(&chain, alice, skim.clone(), id))
+            .get()
+            .expect_err("a payee run sends only the amount");
+        assert!(
+            gross
+                .to_string()
+                .contains("path price changed since the quote"),
+            "{gross}"
+        );
+        assert_eq!(exp(&chain, gary, alice, usd), 0);
+
+        Wrapper::push_from(&chain, steve)
+            .run_pay_ath(id, seal_payee_run(&chain, alice, skim, id))
+            .get()?;
+        assert_eq!(exp(&chain, gary, alice, usd), 400, "Alice pays the amount");
+        assert!(exp(&chain, steve, carol, usd) < 400, "Steve bears the fees");
+        Ok(())
+    }
+
+    /// The payer collecting her own series quotes exact-out: she sends what
+    /// delivers the amount, fees included. The payee's exact-in quote for the
+    /// amount does not run for her on a path with fees.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_payer_run_takes_an_exact_out_quote(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, steve, usd) = quoted_net(&chain);
+        let start = chain_seconds(&chain);
+        let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
+
+        let exact_in = quote_between(&chain, alice, alice, steve, (usd, usd), 400, false);
+        let refused = Wrapper::push_from(&chain, alice)
+            .run_pay_ath(id, exact_in.route)
+            .get()
+            .expect_err("her run sends more than the amount");
+        assert!(
+            refused
+                .to_string()
+                .contains("path price changed since the quote"),
+            "{refused}"
+        );
+        assert_eq!(pay_row(id).next_due.seconds, start);
+
+        let exact_out = quote_between(&chain, alice, alice, steve, (usd, usd), 400, true);
+        assert!(exact_out.amount_in > 400, "Gary's 2% is on the send");
+        Wrapper::push_from(&chain, alice)
+            .run_pay_ath(id, exact_out.route)
+            .get()?;
+        assert_eq!(pay_row(id).next_due.seconds, start + 100);
+        assert_eq!(exp(&chain, gary, alice, usd), exact_out.amount_in);
+        assert!(
+            exp(&chain, steve, gary, usd) >= 400,
+            "Steve receives the amount"
+        );
         Ok(())
     }
 
@@ -1718,10 +1822,11 @@ mod tests {
         assert_eq!(exp(&chain, john, mitchell, aud), 5_0506);
         assert_eq!(exp(&chain, mitchell, cafe, aud), 0);
 
-        // $90 face at a 5/90 (~5.555%) haircut → Pippa owes John $85.
+        // $90 face at a 5/90 haircut → Pippa owes John $85. In ppm the haircut
+        // is 55,555, so the cost is 85.000005, and a buyer's cost rounds up.
         // buy_claim draws that cost on John's line to Pippa.
         Wrapper::push_from(&chain, john)
-            .st_crd_lne(pippa, aud, 85_0000.into(), false)
+            .st_crd_lne(pippa, aud, 85_0001.into(), false)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_sell_clm(
@@ -1745,7 +1850,7 @@ mod tests {
 
         assert_eq!(exp(&chain, john, cafe, aud), 5_0000);
         assert_eq!(exp(&chain, pippa, cafe, aud), 90_0000);
-        assert_eq!(exp(&chain, john, pippa, aud), 85_0000);
+        assert_eq!(exp(&chain, john, pippa, aud), 85_0001);
         assert_eq!(exp(&chain, john, mitchell, aud), 5_0506);
 
         Ok(())
@@ -2817,6 +2922,57 @@ mod tests {
                 .get()
                 .is_err(),
             "dust deposit must not make bob know mallory as buyer"
+        );
+        Ok(())
+    }
+
+    /// A sell offer's fixed fee is the seller's charge, on top of face. It must
+    /// not come off the price, or a buyer who splits a purchase into small
+    /// takes buys the claim for almost nothing.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_sell_offer_fixed_fee_is_charged_not_discounted(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let bob = account!("bob");
+        let peter = account!("peter");
+        for a in [alice, bob, peter] {
+            chain.new_account(a).unwrap();
+        }
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        // Bob owes Alice 10,000. Alice sells it with a 100 fixed fee.
+        Wrapper::push_from(&chain, bob)
+            .deposit(alice, usd, Quantity::new(10_000), 0)
+            .get()?;
+        Wrapper::push_from(&chain, alice)
+            .st_glb_sell(usd, Quantity::new(100), 0, Quantity::new(u64::MAX), never())
+            .get()?;
+        // Peter lines Bob to hold his debt, Bob knows Peter, and Alice takes
+        // Peter's IOU as payment.
+        Wrapper::push_from(&chain, peter)
+            .st_crd_lne(bob, usd, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, bob)
+            .st_crd_lne(peter, usd, Quantity::new(0), false)
+            .get()?;
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(peter, usd, Quantity::new(100_000), false)
+            .get()?;
+
+        // Ten takes of 101 each: 1,010 of Bob's debt.
+        for _ in 0..10 {
+            Wrapper::push_from(&chain, peter)
+                .buy_claim(alice, bob, usd, Quantity::new(101), Quantity::new(0))
+                .get()?;
+        }
+        let bought = exp(&chain, peter, bob, usd);
+        let paid = exp(&chain, alice, peter, usd);
+        assert_eq!(bought, 1_010);
+        assert_eq!(
+            paid,
+            bought + 10 * 100,
+            "Peter bought {bought} of face and owes Alice only {paid}"
         );
         Ok(())
     }
@@ -6311,16 +6467,19 @@ mod tests {
         holder: AccountNumber,
         supply: u64,
     ) -> u32 {
-        psibase::services::nft::Wrapper::push_from(chain, minter)
-            .setUserConf(
-                psibase::services::nft::NftHolderFlags::AUTO_DEBIT.index(),
-                true,
-            )
-            .get()
-            .unwrap();
         let tokens = psibase::services::tokens::Wrapper::push_from(chain, minter);
         let token_id = tokens
             .create(Precision::new(4).unwrap(), Quantity::new(supply))
+            .get()
+            .unwrap();
+        // Tokens credits the minter the token's owner NFT; minting needs it.
+        let nft = psibase::services::tokens::Wrapper::push(chain)
+            .getToken(token_id)
+            .get()
+            .unwrap()
+            .nft_id;
+        psibase::services::nft::Wrapper::push_from(chain, minter)
+            .debit(nft, "".into())
             .get()
             .unwrap();
         tokens
@@ -9745,6 +9904,52 @@ mod tests {
             )
             .get()?;
         assert_eq!(exp(&chain, carol, net.john, net.usd), 1_499);
+        Ok(())
+    }
+
+    /// Exact-out of 1 through one relay twice. A send of 1 rounds to nothing
+    /// on the way back, and 2 already delivers 1: the search must not treat
+    /// that nothing as the relay's cap.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_exact_out_of_one_through_a_relay_twice(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = relay_net(&chain);
+        post_relay(&chain, net.john, net.usd, net.aud);
+        let carol = account!("carol");
+        chain.new_account(carol).unwrap();
+        Wrapper::push_from(&chain, net.alice)
+            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, net.john)
+            .st_glb_fwd(net.usd, Quantity::new(0), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, carol)
+            .st_crd_lne(net.john, net.usd, Quantity::new(100_000), false)
+            .get()?;
+        let hops = vec![
+            hop(net.brandon, net.usd),
+            hop(net.john, net.usd),
+            hop(net.alice, net.aud),
+            hop(net.john, net.aud),
+            hop(carol, net.usd),
+        ];
+        let id = Wrapper::push_from(&chain, carol)
+            .st_req(
+                PayRequest::INVOICE,
+                net.bob,
+                net.usd,
+                Quantity::new(1),
+                "usd".into(),
+                never(),
+            )
+            .get()?;
+        Wrapper::push_from(&chain, net.bob)
+            .pay_inv(seal_inv(&chain, net.bob, hops, id), Quantity::new(2), id)
+            .get()?;
+        assert!(PayRequest::get(id).is_none());
+        assert_eq!(exp(&chain, carol, net.john, net.usd), 1);
+        assert_eq!(exp(&chain, net.brandon, net.bob, net.usd), 2);
         Ok(())
     }
 

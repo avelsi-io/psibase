@@ -109,16 +109,19 @@ impl ClaimOffer {
         ClaimOfferTab::read_write().erase(&(self.poster, self.debtor, self.asset_id, self.side));
     }
 
-    /// Seller proceeds. Buy posts use the raw spread (positive haircuts
-    /// the seller). Sell posts flip the sign so **positive is the
-    /// poster's profit** (`+10_000` = 1% over face).
+    /// What the seller is paid for `amount_in` of face. Both fees are the
+    /// poster's. A buy post (the poster buys) takes them off: face less
+    /// `fee_percent`, less `fee_fixed`. A sell post (the poster sells) adds
+    /// them to the buyer's cost: face plus `fee_percent` (`+10_000` = 1% over
+    /// face, rounded up), plus `fee_fixed`.
     pub fn apply_fees(&self, amount_in: Quantity) -> Quantity {
-        let spread = if self.is_sell() {
-            self.fee_percent.checked_neg().expect("sell spread negate")
+        if self.is_sell() {
+            crate::math::try_apply_markup(amount_in.value, self.fee_fixed.value, self.fee_percent)
+                .map(Quantity::new)
+                .expect("claim cost overflow")
         } else {
-            self.fee_percent
-        };
-        apply_spread(amount_in, self.fee_fixed, spread)
+            apply_spread(amount_in, self.fee_fixed, self.fee_percent)
+        }
     }
 
     fn spend(&mut self, amount: Quantity) {

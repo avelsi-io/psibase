@@ -417,6 +417,7 @@ export function RequestsPage() {
                 row={collecting}
                 nowSec={nowSec}
                 symbolOf={symbolOf}
+                precisionOf={precisionOf}
                 label={label}
                 onOpenChange={(open) => {
                     if (!open) setCollecting(null);

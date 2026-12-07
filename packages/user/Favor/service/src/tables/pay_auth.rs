@@ -84,16 +84,22 @@ impl PayAuth {
             hops.iter().all(|hop| hop.asset_id == row.asset_id),
             "pay auth hop asset must match"
         );
-        let required = path_required_send(&hops, row.amount);
-        assert!(
-            required.value <= row.max_spend.value,
-            "pay auth send above max_spend"
-        );
-        // A payer-run series is the payer's own transaction, so she chose the
-        // first hop. When the payee runs it, she did not.
-        if sender != row.payer {
-            row.assert_first_hop_agreed(hops[0].account, required);
-        }
+        // The payer's run is her own route: she sends what delivers `amount`,
+        // fees included, up to `max_spend`. The payee's run is a route she did
+        // not choose, so she sends exactly `amount` and the payee bears the
+        // fees. Otherwise a payee could route through a high-fee account they
+        // control and collect up to `max_spend`.
+        let (send, min_return) = if sender == row.payer {
+            let required = path_required_send(&hops, row.amount);
+            assert!(
+                required.value <= row.max_spend.value,
+                "pay auth send above max_spend"
+            );
+            (required, row.amount)
+        } else {
+            row.assert_first_hop_agreed(hops[0].account, row.amount);
+            (row.amount, Quantity::new(1))
+        };
         row.next_due.seconds = row
             .next_due
             .seconds
@@ -101,7 +107,7 @@ impl PayAuth {
             .expect("pay auth next_due overflow");
         row.save();
         let memo = format!("pay-auth {}", row.id);
-        run_path(row.payer, hops, expected, required, row.amount, 0, &memo);
+        run_path(row.payer, hops, expected, send, min_return, 0, &memo);
     }
 
     /// Consent to the first hop of a payee-run series, which the payer did
