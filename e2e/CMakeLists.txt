@@ -18,6 +18,7 @@ function(psibase_add_e2e_test name browser)
             PSINODE_BIN=${PSIBASE_BUILD_DIR}/psidk/bin/psinode
             PSIBASE_BIN=${PSIBASE_BUILD_DIR}/psidk/bin/psibase
             PSIBASE_PACKAGES=${PSIBASE_BUILD_DIR}/psidk/share/psibase/packages
+            E2E_PROBE_DIR=${PSIBASE_BUILD_DIR}/components
             ${CMAKE_CURRENT_SOURCE_DIR}/run-ctest.sh ${browser} ${ARGN}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     )

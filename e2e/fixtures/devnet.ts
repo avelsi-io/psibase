@@ -1,12 +1,13 @@
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import http from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
     resolveBin,
     resolvePackagesDir,
+    resolveProbeDir,
     resolvePsinodeBin,
 } from "../lib/psinode-bin";
 import { startProxy, type E2eProxy } from "./proxy";
@@ -157,6 +158,40 @@ export async function startDevnet(
                     "Supervisor app never became available after boot",
                 );
             await new Promise((r) => setTimeout(r, 200));
+        }
+        // Test-only probe plugins, served as host:e2e-probe and
+        // host:e2e-probe-user (only service "host" plugins are privileged).
+        const probeDir = resolveProbeDir();
+        for (const [file, plugin] of [
+            ["host_e2e_probe.wasm", "e2e-probe"],
+            ["host_e2e_probe_user.wasm", "e2e-probe-user"],
+        ]) {
+            const src = probeDir && join(probeDir, file);
+            if (!src || !existsSync(src)) {
+                console.warn(
+                    `[e2e] ${file} not found (build E2eProbePlugins or set E2E_PROBE_DIR); probe specs will fail`,
+                );
+                continue;
+            }
+            // Right after boot the CLI's TaPoS block may not exist yet
+            // ("transaction references non-existing block"); retry briefly.
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    await psibase([
+                        "upload",
+                        "-S",
+                        "host",
+                        "-t",
+                        "application/wasm",
+                        src,
+                        `/${plugin}.wasm`,
+                    ]);
+                    break;
+                } catch (e) {
+                    if (attempt >= 20) throw e;
+                    await new Promise((r) => setTimeout(r, 250));
+                }
+            }
         }
         bootMs = Date.now() - t0;
         proxy = await startProxy(proxyPort, psinodePort);

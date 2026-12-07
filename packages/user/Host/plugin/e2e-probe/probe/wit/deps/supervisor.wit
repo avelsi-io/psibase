@@ -39,17 +39,11 @@ interface types {
 }
 
 interface intf {
-    use types.{http-request, http-response, error};
+    use types.{http-request, http-response, error, plugin-id};
 
-    service-stack: func() -> list<string>;
     send-request: func(req: http-request, with-credentials: bool) -> result<http-response, error>;
-}
-
-interface prompt {
-    request-prompt: func();
 }
 
 world imports {
     import intf;
-    import prompt;
 }

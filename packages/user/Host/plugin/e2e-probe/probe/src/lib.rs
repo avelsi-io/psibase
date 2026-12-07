@@ -84,9 +84,7 @@ impl Api for Probe {
     }
 
     fn whoami() -> Vec<String> {
-        let mut v = Supervisor::service_stack();
-        v.push(Client::get_sender());
-        v
+        vec![Client::get_active_app(), Client::get_sender()]
     }
 }
 

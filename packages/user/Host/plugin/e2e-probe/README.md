@@ -11,15 +11,8 @@ as privileged (only service `host` may import `supervisor:bridge`):
   through the Supervisor's `addResourceProxy`, so the e2e suite can exercise
   resource proxies whose constructor/method suspends.
 
-They are NOT part of any production build or package: this directory is its
-own Cargo workspace (not in `packages/Cargo.toml`), and nothing in
-`CMakeLists.txt` references it. Build and add them to a test chain's Host
-package:
-
-```bash
-cargo +1.88.0 component build -r --target wasm32-wasip1 \
-  --manifest-path packages/user/Host/plugin/e2e-probe/Cargo.toml \
-  --target-dir <build>/e2e-probe
-# then add host_e2e_probe.wasm as data/host/e2e-probe.wasm and
-# host_e2e_probe_user.wasm as data/host/e2e-probe-user.wasm in Host.psi
-```
+They are NOT part of any package: this directory is its own Cargo workspace
+(not in `packages/Cargo.toml`). The `E2eProbePlugins` CMake target builds them
+into `<build>/components`, and the e2e devnet fixture (`e2e/fixtures/devnet.ts`)
+uploads them to the test chain's `host` site after boot as `/e2e-probe.wasm`
+and `/e2e-probe-user.wasm`.

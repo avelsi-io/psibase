@@ -13,8 +13,7 @@ interface api {
     /// `get` `key` on that same bucket. Returns what `get` read back.
     bucket-across-fetch: func(endpoint: string, key: string, value: string) -> result<option<string>, error>;
 
-    /// The Supervisor service stack seen by this export, followed by
-    /// host:client `get-sender` as the last element.
+    /// host:client `get-active-app` and `get-sender`, as seen by this export.
     whoami: func() -> list<string>;
 }
 

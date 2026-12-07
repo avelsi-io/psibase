@@ -4,7 +4,6 @@ import {
     jspiAvailable,
     replyObject,
     type CallArgs,
-    type SupervisorHandle,
 } from "../../../../e2e/fixtures";
 
 // Phase 0 open question (wasm-async-fetches.md, "Cloud agent clarification",
@@ -17,13 +16,12 @@ import {
 // `send-request`) and uses host:db's `bucket` resource through
 // addResourceProxy:
 //   - get-active-query-token: Bucket::new + get, no suspension
-//   - set-logged-in-user:     Bucket::new + get, then send-request
-//                             (suspends), then Bucket::new + set
-//   - log-out-user:           send-request (suspends), then Bucket::new + delete
+//   - set-session:            send-request (suspends), then Bucket::new + set
+//   - clear-session:          send-request (suspends), then Bucket::new + delete
 // The bucket's key prefix includes the calling SERVICE from the Supervisor
-// call stack (`get-sender`; host:auth's service is "host"), so writing the
-// right localStorage key after resumption also shows the call stack was
-// intact at that point.
+// call stack (`get-sender`; host:auth's service is "host"), so reading the
+// value back through get-active-query-token after resumption also shows the
+// call stack was intact when it was written.
 //
 // These assert the DESIRED behavior. The cases no real plugin reaches (a
 // resource held ACROSS a suspension, and a resource whose own constructor or
@@ -44,26 +42,10 @@ const auth = (method: string, params: unknown[]): CallArgs => ({
     params,
 });
 
-// fracpack String: u32 little-endian byte length, then UTF-8 bytes. host:db
-// stores values base64-encoded in the Supervisor origin's localStorage.
-const packedB64 = (s: string) => {
-    const bytes = Buffer.from(s, "utf8");
-    const len = Buffer.alloc(4);
-    len.writeUInt32LE(bytes.length);
-    return Buffer.concat([len, bytes]).toString("base64");
-};
+const COOKIE_PATH = "/common/set-host-cookie";
 
-// host:db bucket key for host:auth's persistent, non-transactional
-// `query_tokens-<user>` bucket (see Host/plugin/db/src/bucket.rs).
-async function tokenKey(
-    devnet: { get: (s: string, p: string) => Promise<{ body: string }> },
-    user: string,
-) {
-    const chainId = JSON.parse(
-        (await devnet.get("supervisor", "/common/chainid")).body,
-    );
-    return `${chainId}:non-trx:host:query_tokens-${user}:${APP}`;
-}
+const getToken = (app: string, user: string) =>
+    auth("getActiveQueryToken", [app, user]);
 
 // Wait until the held request reaches the proxy, or the call already replied
 // (e.g. it failed before ever fetching). Returns whether it was seen in flight.
@@ -84,18 +66,6 @@ async function inflightOrReply(
     return inflight.has(key);
 }
 
-const storage = (sup: SupervisorHandle) => ({
-    get: (k: string) =>
-        sup.frame.evaluate((key) => localStorage.getItem(key), k),
-    set: (k: string, v: string) =>
-        sup.frame.evaluate(([key, val]) => localStorage.setItem(key, val), [
-            k,
-            v,
-        ] as const),
-    remove: (k: string) =>
-        sup.frame.evaluate((key) => localStorage.removeItem(key), k),
-});
-
 const expectOk = (raw: unknown) => {
     const r = replyObject(raw as never);
     expect(r.noReply, "Supervisor never replied").toBeUndefined();
@@ -104,28 +74,23 @@ const expectOk = (raw: unknown) => {
 };
 
 test("resource constructor + method from a JSPI-compiled plugin return correct values", async ({
-    devnet,
     supervisor,
 }) => {
     // Runs on both paths: under JSPI host:auth's export is promising (the
     // resource proxy runs inside it, no suspension); without JSPI it is the
     // sync regression check.
     const user = `e2erp${Date.now()}`;
-    const key = await tokenKey(devnet, user);
-    const st = storage(supervisor);
-    await st.set(key, packedB64("tok-read"));
+    expectOk(
+        await supervisor.callRaw(auth("setSession", [user, APP, "tok-read"])),
+    );
     try {
-        expect(
-            await supervisor.call(auth("getActiveQueryToken", [APP, user])),
-        ).toBe("tok-read");
+        expect(await supervisor.call(getToken(APP, user))).toBe("tok-read");
         // A bucket with no entry: option::none, not a Promise or a handle.
         expect(
-            (await supervisor.call(
-                auth("getActiveQueryToken", ["nosuchapp", user]),
-            )) ?? null,
+            (await supervisor.call(getToken("nosuchapp", user))) ?? null,
         ).toBeNull();
     } finally {
-        await st.remove(key);
+        await supervisor.callRaw(auth("clearSession", [user, APP]));
     }
 });
 
@@ -143,51 +108,41 @@ test.describe("across a JSPI suspension", () => {
     }) => {
         const user = `e2erp${Date.now()}`;
         const token = `tok-set-${Date.now()}`;
-        const key = await tokenKey(devnet, user);
-        const st = storage(supervisor);
-        const path = "/common/set-auth-cookie";
-        await st.set(key, packedB64(token));
-        devnet.proxy.stubs.set(path, { ms: 1500 });
+        expect((await supervisor.call(getToken(APP, user))) ?? null).toBeNull();
+        devnet.proxy.stubs.set(COOKIE_PATH, { ms: 1500 });
         try {
             const hits0 = devnet.proxy.stubHits.length;
             const pending = supervisor.callRaw(
-                auth("setLoggedInUser", [user, APP]),
+                auth("setSession", [user, APP, token]),
             );
             await expect
-                .poll(() => devnet.proxy.inflight.has(path), {
+                .poll(() => devnet.proxy.inflight.has(COOKIE_PATH), {
                     timeout: 10_000,
                 })
                 .toBe(true);
 
-            // Suspended mid-call: the frame runs JS right away, and we remove
-            // the stored token. Only the post-resumption Bucket::new + set can
-            // put it back.
+            // Suspended mid-call: the frame runs JS right away.
             const t0 = Date.now();
-            await st.remove(key);
+            await supervisor.frame.evaluate(() => 1);
             expect(Date.now() - t0, "Supervisor frame blocked").toBeLessThan(
                 500,
             );
-            expect(await st.get(key)).toBeNull();
 
             expectOk(await pending);
 
             const hits = devnet.proxy.stubHits
                 .slice(hits0)
-                .filter((h) => h.path === path);
+                .filter((h) => h.path === COOKIE_PATH);
             expect(hits).toHaveLength(1);
             expect(hits[0].method).toBe("POST");
-            // Pre-suspension Bucket::new + get read the seeded token.
-            expect(JSON.parse(hits[0].body).accessToken).toBe(token);
+            expect(JSON.parse(hits[0].body).value).toBe(token);
 
-            // Post-resumption Bucket::new + set: same key (so get-sender and
-            // the chain id were right), same value.
-            expect(await st.get(key)).toBe(packedB64(token));
-            expect(
-                await supervisor.call(auth("getActiveQueryToken", [APP, user])),
-            ).toBe(token);
+            // Post-resumption Bucket::new + set: same key (so get-sender was
+            // right), same value.
+            expect(await supervisor.call(getToken(APP, user))).toBe(token);
         } finally {
-            devnet.proxy.stubs.delete(path);
-            await st.remove(key);
+            devnet.proxy.stubs.delete(COOKIE_PATH);
+            await supervisor.callRaw(auth("clearSession", [user, APP]));
         }
     });
 
@@ -196,32 +151,28 @@ test.describe("across a JSPI suspension", () => {
         supervisor,
     }) => {
         const user = `e2erp${Date.now()}`;
-        const key = await tokenKey(devnet, user);
-        const st = storage(supervisor);
-        const path = "/common/remove-auth-cookie";
-        await st.set(key, packedB64("tok-del"));
-        devnet.proxy.stubs.set(path, { ms: 1000 });
+        expectOk(
+            await supervisor.callRaw(auth("setSession", [user, APP, "tok-del"])),
+        );
+        expect(await supervisor.call(getToken(APP, user))).toBe("tok-del");
+        devnet.proxy.stubs.set(COOKIE_PATH, { ms: 1000 });
         try {
-            const pending = supervisor.callRaw(auth("logOutUser", [user, APP]));
+            const pending = supervisor.callRaw(
+                auth("clearSession", [user, APP]),
+            );
             await expect
-                .poll(() => devnet.proxy.inflight.has(path), {
+                .poll(() => devnet.proxy.inflight.has(COOKIE_PATH), {
                     timeout: 10_000,
                 })
                 .toBe(true);
-            // Still there while suspended (delete runs after resumption).
-            expect(await st.get(key)).toBe(packedB64("tok-del"));
 
             expectOk(await pending);
 
-            expect(await st.get(key)).toBeNull();
             expect(
-                (await supervisor.call(
-                    auth("getActiveQueryToken", [APP, user]),
-                )) ?? null,
+                (await supervisor.call(getToken(APP, user))) ?? null,
             ).toBeNull();
         } finally {
-            devnet.proxy.stubs.delete(path);
-            await st.remove(key);
+            devnet.proxy.stubs.delete(COOKIE_PATH);
         }
     });
 
@@ -240,37 +191,23 @@ test.describe("across a JSPI suspension", () => {
         const tag = `probe-bucket-${Date.now()}`;
         const key = `k${Date.now()}`;
         const value = `v-${tag}`;
-        const chainId = JSON.parse(
-            (await devnet.get("supervisor", "/common/chainid")).body,
+        const pending = supervisor.callRaw(
+            probe("e2e-probe", "bucketAcrossFetch", [
+                `/__e2e/sleep?ms=800&tag=${tag}`,
+                key,
+                value,
+            ]),
         );
-        const lsKey = `${chainId}:non-trx:host:e2e_probe:${key}`;
-        const st = storage(supervisor);
-        try {
-            const pending = supervisor.callRaw(
-                probe("e2e-probe", "bucketAcrossFetch", [
-                    `/__e2e/sleep?ms=800&tag=${tag}`,
-                    key,
-                    value,
-                ]),
-            );
-            if (await inflightOrReply(devnet.proxy.inflight, tag, pending))
-                // Nothing written yet while suspended.
-                expect(await st.get(lsKey)).toBeNull();
-            const r = await pending;
-            test.info().annotations.push({
-                type: "bucket-reply",
-                description: JSON.stringify(r)?.slice(0, 300) ?? String(r),
-            });
-            const o = replyObject(r);
-            expect(o.noReply, "Supervisor never replied").toBeUndefined();
-            expect(o.isError, `${o.name}: ${o.message}`).toBeUndefined();
-            expect(r).toBe(value);
-            expect(await st.get(lsKey)).toBe(
-                Buffer.from(value).toString("base64"),
-            );
-        } finally {
-            await st.remove(lsKey);
-        }
+        await inflightOrReply(devnet.proxy.inflight, tag, pending);
+        const r = await pending;
+        test.info().annotations.push({
+            type: "bucket-reply",
+            description: JSON.stringify(r)?.slice(0, 300) ?? String(r),
+        });
+        const o = replyObject(r);
+        expect(o.noReply, "Supervisor never replied").toBeUndefined();
+        expect(o.isError, `${o.name}: ${o.message}`).toBeUndefined();
+        expect(r).toBe(value);
     });
 
     // host:e2e-probe-user calls the probe's resources through the

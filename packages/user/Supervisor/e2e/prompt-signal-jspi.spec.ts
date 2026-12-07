@@ -35,13 +35,13 @@ const getJson = (endpoint: string): CallArgs => ({
     params: [endpoint],
 });
 
-// host:accounts active-app connect-account -> host:prompt prompt -> bridge
+// host:login api connect-account -> host:prompt prompt -> bridge
 // request-prompt -> Supervisor.requestPrompt() throws PromptSignal("prompt").
 // That is the real-world prompt path apps use.
 const connectAccount: CallArgs = {
     service: "host",
-    plugin: "accounts",
-    intf: "activeApp",
+    plugin: "login",
+    intf: "api",
     method: "connectAccount",
     params: [],
 };
@@ -179,7 +179,7 @@ test.describe("prompts around a JSPI suspension", () => {
 });
 
 test.describe("trap after a JSPI suspension", () => {
-    // host:auth log-out-user only accepts caller "host", so serve the harness
+    // host:auth clear-session only accepts caller "host", so serve the harness
     // page from the host subdomain (the proxy serves it on any subdomain).
     test.use({ harnessApp: "host" });
 
@@ -187,7 +187,7 @@ test.describe("trap after a JSPI suspension", () => {
         service: "host",
         plugin: "auth",
         intf: "api",
-        method: "logOutUser",
+        method: "clearSession",
         params: [user, "network"],
     });
 
@@ -196,7 +196,7 @@ test.describe("trap after a JSPI suspension", () => {
         supervisor,
     }) => {
         const user = `e2etrap${Date.now()}`;
-        const path = "/common/remove-auth-cookie";
+        const path = "/common/set-host-cookie";
         // host:auth does `send_request(..).unwrap()`, so a failed fetch after
         // the suspension panics -> trap through the promising export.
         devnet.proxy.stubs.set(path, { ms: 800, reset: true });

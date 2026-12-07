@@ -15,7 +15,7 @@ import {
 // returns a Promise. Cross-plugin imports are built by buildInterfaceProxy as
 // sync JS functions (host.syncCall -> Supervisor.call -> plugin.call), so a
 // sync Wasm caller would get that Promise back instead of a value. Paths:
-//   - host:accounts admin login -> host:auth set-logged-in-user
+//   - host:login admin login-to-app -> host:auth set-session
 //   - host:http (logged-in user) -> host:auth get-active-query-token
 //   - any app plugin -> host:http (here: packages:plugin queries get-schema
 //     -> host:http get-json)
@@ -24,40 +24,22 @@ import {
 
 const APP = "tokens"; // any real app that isn't the network name
 const user = () => `e2esp${Date.now()}`;
+const COOKIE_PATH = "/common/set-host-cookie";
 
-const packedB64 = (s: string) => {
-    const bytes = Buffer.from(s, "utf8");
-    const len = Buffer.alloc(4);
-    len.writeUInt32LE(bytes.length);
-    return Buffer.concat([len, bytes]).toString("base64");
-};
-
-async function chainIdOf(devnet: {
-    get: (s: string, p: string) => Promise<{ body: string }>;
-}): Promise<string> {
-    return JSON.parse((await devnet.get("supervisor", "/common/chainid")).body);
-}
-
-// host:db keys (Host/plugin/db/src/bucket.rs): host plugins write as service "host".
-const tokenKey = (chain: string, u: string) =>
-    `${chain}:non-trx:host:query_tokens-${u}:${APP}`;
-const loggedInKey = (chain: string) =>
-    `${chain}:non-trx:host:logged_in_user:${APP}`;
-
-const ls = (sup: SupervisorHandle) => ({
-    get: (k: string) =>
-        sup.frame.evaluate((key) => localStorage.getItem(key), k),
-    set: (k: string, v: string) =>
-        sup.frame.evaluate(([key, val]) => localStorage.setItem(key, val), [
-            k,
-            v,
-        ] as const),
-    remove: (...ks: string[]) =>
-        sup.frame.evaluate(
-            (keys) => keys.forEach((k) => localStorage.removeItem(k)),
-            ks,
-        ),
-});
+// Host-only calls (caller must be "host") used to seed and inspect the
+// logged-in state, since host:db values are encrypted in HostDb.
+const hostCall = (
+    plugin: string,
+    intf: string,
+    method: string,
+    params: unknown[],
+): CallArgs => ({ service: "host", plugin, intf, method, params });
+const setSession = (u: string, token: string) =>
+    hostCall("auth", "api", "setSession", [u, APP, token]);
+const setCurrentUser = (u: string) =>
+    hostCall("accounts", "admin", "setCurrentUser", [u, APP]);
+const getCurrentUser = hostCall("accounts", "admin", "getCurrentUser", [APP]);
+const logout = hostCall("login", "admin", "logout", [APP]);
 
 const getJson = (endpoint: string): CallArgs => ({
     service: "host",
@@ -120,61 +102,52 @@ test.beforeEach(async ({ supervisor }) => {
 });
 
 test.describe("login path", () => {
-    // host:accounts admin login only accepts caller "host".
+    // host:login admin login-to-app only accepts caller "host".
     test.use({ harnessApp: "host" });
 
-    test("host:accounts admin login -> host:auth set-logged-in-user (JSPI export via sync proxy)", async ({
+    test("host:login admin login-to-app -> host:auth set-session (JSPI export via sync proxy)", async ({
         devnet,
         supervisor,
     }) => {
         const u = user();
         const token = `tok-login-${Date.now()}`;
-        const chain = await chainIdOf(devnet);
-        const st = ls(supervisor);
-        const path = "/common/set-auth-cookie";
-        // Seed the query token so set-logged-in-user doesn't need to sign
-        // one via transact (that needs the user's key in the vault).
-        await st.set(tokenKey(chain, u), packedB64(token));
-        devnet.proxy.stubs.set(path, { ms: 800 });
+        // Seed the query token so login doesn't need to sign one via
+        // transact (that needs the user's key in the vault).
+        expectNoError(await supervisor.callRaw(setSession(u, token)), "seed");
+        devnet.proxy.stubs.set(COOKIE_PATH, { ms: 800 });
         try {
             const hits0 = devnet.proxy.stubHits.length;
-            const r = await supervisor.callRaw({
-                service: "host",
-                plugin: "accounts",
-                intf: "admin",
-                method: "login",
-                params: [u, APP],
-            });
+            const r = await supervisor.callRaw(
+                hostCall("login", "admin", "loginToApp", [u, APP]),
+            );
             const count = () =>
                 devnet.proxy.stubHits
                     .slice(hits0)
-                    .filter((h) => h.path === path).length;
-            // set-logged-in-user's send-request must have finished BEFORE
-            // login replied (it is part of the call).
+                    .filter((h) => h.path === COOKIE_PATH).length;
+            // set-session's send-request must have finished BEFORE login
+            // replied (it is part of the call).
             const atReply = count();
             note("login-reply", r);
             // Give a mis-awaited host:auth export time to finish, if it does.
             await new Promise((res) => setTimeout(res, 1500));
             note(
                 "login-state",
-                `cookie requests at reply: ${atReply}, 1.5 s later: ${count()}, logged_in_user stored: ${(await st.get(loggedInKey(chain))) !== null}`,
+                `cookie requests at reply: ${atReply}, 1.5 s later: ${count()}`,
             );
             expectNoError(r, "login");
             expect(
                 atReply,
-                "login replied before host:auth set-logged-in-user finished its send-request",
+                "login replied before host:auth set-session finished its send-request",
             ).toBe(1);
             const hits = devnet.proxy.stubHits
                 .slice(hits0)
-                .filter((h) => h.path === path);
-            expect(JSON.parse(hits[0].body).accessToken).toBe(token);
-            // host:accounts recorded the login (not rolled back by logout()).
-            expect(await st.get(loggedInKey(chain))).toBe(
-                Buffer.from(u).toString("base64"),
-            );
+                .filter((h) => h.path === COOKIE_PATH);
+            expect(JSON.parse(hits[0].body).value).toBe(token);
+            // host:accounts recorded the login.
+            expect(await supervisor.call(getCurrentUser)).toBe(u);
         } finally {
-            devnet.proxy.stubs.delete(path);
-            await st.remove(tokenKey(chain, u), loggedInKey(chain));
+            await supervisor.callRaw(logout);
+            devnet.proxy.stubs.delete(COOKIE_PATH);
         }
     });
 });
@@ -182,21 +155,23 @@ test.describe("login path", () => {
 test.describe("as app", () => {
     test.use({ harnessApp: APP });
 
-    // Logged-in state as host:accounts / host:auth store it (seeded directly,
-    // so this test doesn't depend on the login path above).
-    async function seedLogin(
-        devnet: Parameters<typeof chainIdOf>[0],
-        sup: SupervisorHandle,
-    ) {
+    // Logged-in state set through host:auth / host:accounts from the host
+    // app (so this test doesn't depend on the login path above), then back
+    // to APP. Same browser context, so the Supervisor's HostDb session is kept.
+    async function seedLogin(sup: SupervisorHandle) {
         const u = user();
         const token = `tok-http-${Date.now()}`;
-        const chain = await chainIdOf(devnet);
-        const st = ls(sup);
-        await st.set(loggedInKey(chain), Buffer.from(u).toString("base64"));
-        await st.set(tokenKey(chain, u), packedB64(token));
+        await sup.switchApp("host");
+        expectNoError(await sup.callRaw(setSession(u, token)), "seed token");
+        expectNoError(await sup.callRaw(setCurrentUser(u)), "seed user");
+        await sup.switchApp(APP);
         return {
             token,
-            cleanup: () => st.remove(loggedInKey(chain), tokenKey(chain, u)),
+            cleanup: async () => {
+                await sup.switchApp("host");
+                await sup.callRaw(logout);
+                await sup.switchApp(APP);
+            },
         };
     }
 
@@ -204,7 +179,7 @@ test.describe("as app", () => {
         devnet,
         supervisor,
     }) => {
-        const { token, cleanup } = await seedLogin(devnet, supervisor);
+        const { token, cleanup } = await seedLogin(supervisor);
         const path = `/__e2e/authed-${Date.now()}`;
         devnet.proxy.stubs.set(path, { ms: 1000, body: '{"ok":"authed"}' });
         try {
@@ -271,10 +246,10 @@ test.describe("as app", () => {
         note("whoami-before", before);
         expect(Array.isArray(before), JSON.stringify(before)).toBe(true);
         const stack = before as unknown as string[];
-        expect(stack[0]).toBe(APP);
+        expect(stack[0]).toBe(APP); // get-active-app
         expect(stack[stack.length - 1]).toBe(APP); // get-sender
 
-        const { cleanup } = await seedLogin(devnet, supervisor);
+        const { cleanup } = await seedLogin(supervisor);
         const authed = `/__e2e/authed-c-${Date.now()}`;
         devnet.proxy.stubs.set(authed, { ms: 800 });
         devnet.proxy.stubs.set("/schema", { ms: 800, body: "{}" });

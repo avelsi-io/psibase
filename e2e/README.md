@@ -28,6 +28,7 @@ unset, `psinode` and `psibase` are resolved from `PATH` (direnv adds
 | `PSINODE_BIN` | psinode binary |
 | `PSIBASE_BIN` | psibase CLI binary |
 | `PSIBASE_PACKAGES` | optional directory of `.psi` packages (e.g. locally built ones); defaults to `share/psibase/packages` next to the psinode install prefix |
+| `E2E_PROBE_DIR` | optional directory with the test-only probe plugins (`host_e2e_probe.wasm`, `host_e2e_probe_user.wasm`, built by the `E2eProbePlugins` target); defaults to `build/components`. Each devnet uploads them to the `host` site after boot |
 
 The config fails immediately when a configured path is missing, when neither
 binary variable is set and the command is absent from `PATH`, or when no

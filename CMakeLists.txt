@@ -316,6 +316,12 @@ add_rs_component_workspace(packages/:Plugins
     producers
 )
 
+# Test-only plugins for the e2e suite; not shipped in any package
+add_rs_component_workspace(packages/user/Host/plugin/e2e-probe:E2eProbePlugins
+    host-e2e-probe
+    host-e2e-probe-user
+)
+
 include(GNUInstallDirs)
 
 # Build service packages

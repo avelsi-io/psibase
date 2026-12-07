@@ -63,6 +63,26 @@ export function resolvePackagesDir(): string {
     return packagesDir;
 }
 
+/**
+ * Directory holding the test-only probe plugins (host_e2e_probe.wasm,
+ * host_e2e_probe_user.wasm). E2E_PROBE_DIR wins; otherwise `build/components`
+ * when it exists. Undefined means the probe-dependent specs can't run.
+ */
+export function resolveProbeDir(): string | undefined {
+    const configured = process.env.E2E_PROBE_DIR;
+    if (configured !== undefined && configured !== "") {
+        const abs = path.isAbsolute(configured)
+            ? configured
+            : path.resolve(repoRoot, configured);
+        if (!existsSync(abs)) {
+            throw new Error(`E2E_PROBE_DIR does not exist: ${abs}`);
+        }
+        return abs;
+    }
+    const fallback = path.join(repoRoot, "build/components");
+    return existsSync(fallback) ? fallback : undefined;
+}
+
 export function resolvePsinodeBin(): string {
     const psinodeBin = resolveBin("PSINODE_BIN", "psinode");
     resolvePackagesDir();

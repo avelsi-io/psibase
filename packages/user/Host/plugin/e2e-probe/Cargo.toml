@@ -1,9 +1,9 @@
 # TEST-ONLY plugins for the Supervisor Playwright e2e suite
 # (packages/user/Supervisor/e2e). Deliberately its own Cargo workspace: it is
 # not a member of packages/Cargo.toml, so production plugin builds never compile
-# it, and no psibase_package() in CMakeLists.txt ships it. The e2e flow builds
-# it separately and adds the .wasm files to the Host package of the test chain
-# only (see README.md here).
+# it, and no psibase_package() in CMakeLists.txt ships it. The E2eProbePlugins
+# target builds it, and the e2e devnet uploads the .wasm files to the test
+# chain only (see README.md here).
 [workspace]
 members = ["probe", "probe-user"]
 resolver = "2"
