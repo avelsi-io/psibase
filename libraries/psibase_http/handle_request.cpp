@@ -702,7 +702,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::get)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
             }
             runNativeHandlerGeneric(server.http_config->get_pkcs11_tokens, "application/json");
          }
@@ -710,7 +710,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::post)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
             }
             if (req[bhttp::field::content_type] != "application/json")
             {
@@ -723,7 +723,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::post)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
             }
             if (req[bhttp::field::content_type] != "application/json")
             {
@@ -821,7 +821,7 @@ namespace psibase::http
 
             psio::finally f{[&]() { server.sharedState->addSystemContext(std::move(system)); }};
             BlockContext  bc{*system, system->sharedDatabase.getHead(),
-                            system->sharedDatabase.createWriter(), true};
+                             system->sharedDatabase.createWriter(), true};
             bc.start();
 
             auto socket = makeHttpSocket(
@@ -858,7 +858,7 @@ namespace psibase::http
 
                       socket->queryTimes.packTime =
                           std::chrono::duration_cast<std::chrono::microseconds>(startExecTime -
-                                                                                 startTime);
+                                                                                startTime);
                       socket->queryTimes.serviceLoadTime =
                           std::chrono::duration_cast<std::chrono::microseconds>(
                               endExecTime - startExecTime - tc.getBillableTime());
