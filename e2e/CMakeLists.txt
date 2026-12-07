@@ -31,4 +31,3 @@ function(psibase_add_e2e_test name browser)
 endfunction()
 
 psibase_add_e2e_test(e2e-chromium chromium)
-psibase_add_e2e_test(e2e-webkit webkit)

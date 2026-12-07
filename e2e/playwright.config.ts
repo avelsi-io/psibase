@@ -31,10 +31,8 @@ export default defineConfig({
             workers: 1,
             use: { ...devices["Desktop Chrome"] },
         },
-        {
-            name: "webkit",
-            workers: 1,
-            use: { ...devices["Desktop Safari"] },
-        },
+        // WebKit is excluded for now: it blocks cookies in the Supervisor's
+        // iframe on *.psibase.localhost (even over HTTPS), so the Supervisor
+        // can't start. Revisit later.
     ],
 });
