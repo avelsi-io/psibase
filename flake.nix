@@ -2,7 +2,7 @@
   description = "Psibase dev environment";
 
   inputs = {
-    # nix/release.nix builds from `self`, which then includes external/ submodules.
+    # nix/release.nix builds from `self`, which needs the external/ submodules.
     self.submodules = true;
 
     # Package versions are intended to match `psibase-contributor`. Places where that's

@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build ./result with `nix build`. launch-nix.sh runs it.
-# Unlike build.sh this is not incremental: any change to a tracked file
-# rebuilds everything.
-#
-# Extra arguments go to `nix build`, e.g. --dry-run.
+# Builds ./result for launch-nix.sh. Not incremental like build.sh: any change
+# to a tracked file rebuilds everything. Extra arguments go to `nix build`.
 
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"

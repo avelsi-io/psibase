@@ -117,16 +117,18 @@ nix develop
 nix build .#psibase
 ```
 
-This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The build uses `$NIX_BUILD_CORES` jobs; limit it with `--cores N` if memory is tight.
+This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
+
+The main build uses `$NIX_BUILD_CORES` jobs, and `--cores N` lowers that. It does not cap everything: the WASM dependencies CMake builds while configuring (zlib, GMP and OpenSSL with `make -j`, Botan with one job per host CPU) ignore it.
 
 The sandbox has no network, so Nix supplies what CMake would download:
 
 - `.#deps-mirror` — the archives CMake fetches (zlib, GMP, OpenSSL, SQLite, Boost, Botan, and CommonApi's JS). It is passed as `-DPSIBASE_DEP_MIRROR=file://…`, and CMake still checks its own hashes. When CMake gains or bumps a download, add it to the list in `nix/release.nix`.
-- `.#cargo-vendor` — crates for every `Cargo.lock` in the tree.
+- `.#cargo-vendor` — crates for every `Cargo.lock` in the tree, fetched by the checksums in the lockfiles. It needs no hash, and a new or changed `Cargo.lock` is picked up on its own.
 - `.#yarn-cache` — packages for `packages/yarn.lock`, including the Linux x64 and arm64 optional packages so one hash covers both architectures.
 - Submodules come from the flake's `self` (`self.submodules = true`), so run `git submodule update --init --recursive` first.
 
-`cargo-vendor` and `yarn-cache` are fixed-output derivations. After changing a `Cargo.lock` or `packages/yarn.lock`, set the matching `outputHash` to `lib.fakeHash`, build that output, and paste in the reported hash.
+`yarn-cache` is a fixed-output derivation. After changing `packages/yarn.lock`, set its `outputHash` to `lib.fakeHash`, build `.#yarn-cache`, and paste in the reported hash.
 
 `launch-nix.sh` runs the node from the store path `result` points at when it starts and prints a boot command for the same path. Like `launch.sh`, it deletes `db/` before starting.
 

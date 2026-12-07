@@ -28,7 +28,7 @@ file(WRITE ${CMAKE_BINARY_DIR}/CTestTestfile.cmake)
 
 option(BUILD_STATIC "Build static binaries" OFF)
 option(ENABLE_SSL "Build psinode with TLS support" ON)
-# Hash checks still apply to files fetched from the mirror. Used by nix/release.nix.
+# Used by nix/release.nix, whose sandbox has no network. Pinned hashes are still checked.
 set(PSIBASE_DEP_MIRROR "" CACHE STRING "Fetch third-party archives by file name from this URL (e.g. file:///path) instead of upstream")
 
 set(DEP_URL https://github.com/avelsi-io/psibase/releases/download/deps)

@@ -1,8 +1,6 @@
 #!/usr/bin/env -S direnv exec . bash
 set -euo pipefail
 
-# Launch a chain from ./result (see build-nix.sh)
-
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
@@ -46,8 +44,8 @@ if [ ! -x "$PROJECT_ROOT/result/bin/psinode" ]; then
     exit 1
 fi
 
-# Pin one build for both the node and the boot command. The binaries in the
-# release output sit next to its share/psibase/packages.
+# Resolve result once, so a rebuild can't change the node or the boot command
+# mid-run. psibase finds its packages relative to its own path.
 RELEASE="$(readlink -f "$PROJECT_ROOT/result")"
 echo "Boot with: $RELEASE/bin/psibase boot -p $PRODUCER" >&2
 

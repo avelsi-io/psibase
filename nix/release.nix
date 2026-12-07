@@ -61,26 +61,33 @@ let
       }
     ]);
 
-  cargoVendor = stdenv.mkDerivation {
-    pname = "psibase-cargo-vendor";
-    inherit version src;
-    nativeBuildInputs = [ rustToolchain pkgs.cacert pkgs.git ];
-    outputHashAlgo = "sha256";
-    outputHashMode = "recursive";
-    outputHash = "sha256-XQ3+Oj9A0hYhcs1R5vf+V5DZD+g3oVJkfuO12+G4kgw=";
-    dontConfigure = true;
-    dontFixup = true;
-    buildPhase = ''
-      export HOME=$TMPDIR/home
-      export CARGO_HOME=$TMPDIR/cargo-home
-      mkdir -p "$HOME" "$CARGO_HOME"
-      find . -name Cargo.lock -not -path '*/target/*' | sort | while read -r lock; do
-        echo "vendoring $lock"
-        ( cd "$(dirname "$lock")" && cargo vendor --locked --versioned-dirs --no-delete "$out" )
+  # Every Cargo.lock in the tree, found at evaluation time.
+  cargoLocks =
+    let
+      find = dir:
+        lib.concatLists (lib.mapAttrsToList
+          (name: type:
+            let path = "${dir}/${name}"; in
+            if type == "directory" then
+              (if name == "target" || name == "node_modules" then [ ] else find path)
+            else if name == "Cargo.lock" then [ path ]
+            else [ ])
+          (builtins.readDir dir));
+    in
+    find "${src}";
+
+  # A crate used by several lockfiles is linked once.
+  cargoVendor = pkgs.runCommand "psibase-cargo-vendor" { } ''
+    mkdir $out
+    ${lib.concatMapStrings (lockFile: ''
+      for crate in ${pkgs.rustPlatform.importCargoLock { inherit lockFile; }}/*; do
+        name=$(basename "$crate")
+        if [ "$name" != Cargo.lock ] && [ ! -e "$out/$name" ]; then
+          ln -s "$crate" "$out/$name"
+        fi
       done
-    '';
-    dontInstall = true;
-  };
+    '') cargoLocks}
+  '';
 
   yarnCache = stdenv.mkDerivation {
     pname = "psibase-yarn-cache";
@@ -132,8 +139,9 @@ let
     LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";
 
     dontUseCmakeConfigure = true;
-    # $out/share holds wasm archives that the native strip can't handle.
-    stripDebugList = [ "bin" ];
+    # Stripping breaks the WASI SDK's patched binaries and can't handle the wasm
+    # archives in $out/share. A CMake install doesn't strip either.
+    dontStrip = true;
 
     postPatch = ''
       for f in external/Catch2/CMakeLists.txt external/eos-vm/CMakeLists.txt external/rapidjson/include/rapidjson/document.h; do
@@ -205,7 +213,16 @@ let
 
     installPhase = ''
       runHook preInstall
+      # Setting WASI_SDK_PREFIX makes the WASI component EXCLUDE_FROM_ALL.
+      # Install it so the SDK works outside nix develop.
+      cmake --install build --component WASI
+      # Its files keep the store's read-only mode, and the main install writes
+      # into its sysroot.
+      chmod -R u+w $out
       cmake --install build
+      test -x $out/bin/clang++
+      test -f $out/share/wasi-sysroot/lib/wasm32-wasip1/crt1.o
+      test -f $out/share/psibase/cmake/toolchain.cmake
       test -x $out/bin/psinode
       test -x $out/bin/psibase
       test -f $out/share/psibase/packages/index.json
