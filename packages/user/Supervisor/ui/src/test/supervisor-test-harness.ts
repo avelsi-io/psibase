@@ -33,25 +33,42 @@ function injectPlugin(plugins: Plugins, plugin: TestPlugin): void {
     }
 }
 
-function seedTestPlugins(plugins: Plugins, extra: TestPlugin[]): void {
-    for (const plugin of extra) {
+function seedTestPlugins(
+    plugins: Plugins,
+    extra: TestPlugin[],
+    unreached: TestPlugin[],
+): QualifiedPluginId[] {
+    const seeded = [
+        ...extra,
+        createAppPlugin(MOCK_APP),
+        createTransactPlugin(TRANSACT),
+    ];
+    for (const plugin of [...seeded, ...unreached]) {
         injectPlugin(plugins, plugin);
     }
-    injectPlugin(plugins, createAppPlugin(MOCK_APP));
-    injectPlugin(plugins, createTransactPlugin(TRANSACT));
+    return seeded.map((p) => p.id);
 }
 
 // `extraPlugins` are seeded first, so one with the mock app's id replaces it.
+// `unreachedPlugins` are loaded as if by an earlier call, so preload does not return them.
 export function createTestSupervisor(
     extraPlugins: (supervisor: Supervisor) => TestPlugin[] = () => [],
+    unreachedPlugins: TestPlugin[] = [],
 ): Supervisor {
     const supervisor = new Supervisor();
     const extra = extraPlugins(supervisor);
-    vi.spyOn(supervisor as unknown as { doPreload: () => Promise<void> }, "doPreload").mockImplementation(
-        async function (this: Supervisor) {
-            seedTestPlugins((this as unknown as { plugins: Plugins }).plugins, extra);
+    vi.spyOn(
+        supervisor as unknown as {
+            doPreload: () => Promise<QualifiedPluginId[]>;
         },
-    );
+        "doPreload",
+    ).mockImplementation(async function (this: Supervisor) {
+        return seedTestPlugins(
+            (this as unknown as { plugins: Plugins }).plugins,
+            extra,
+            unreachedPlugins,
+        );
+    });
     return supervisor;
 }
 

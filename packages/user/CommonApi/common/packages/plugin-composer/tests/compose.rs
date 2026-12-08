@@ -92,21 +92,131 @@ fn compose_plugs_closure_and_reexports_every_member() {
 }
 
 #[test]
-fn partition_leaves_host_plugins_out() {
+fn partition_folds_host_plugins_in() {
     let entry = permissions();
     let set = partition(&entry.id.clone(), &[entry, accounts_query(), host_client()]).unwrap();
-    assert_eq!(keys(&set), ["permissions:plugin", "accounts:query"]);
+    assert_eq!(
+        keys(&set),
+        ["permissions:plugin", "accounts:query", "host:client"]
+    );
 }
 
 #[test]
-fn compose_leaves_host_imports_open() {
+fn compose_plugs_host_imports() {
     let entry = permissions();
     let result = compose(&entry.id.clone(), &[entry, accounts_query(), host_client()]).unwrap();
     let (imports, _) = world_names(&result.wasm);
     assert!(
-        imports.contains(&"host:client/api".to_string()),
+        !imports.contains(&"host:client/api".to_string()),
         "{imports:?}"
     );
+}
+
+const HOST_TYPES: &str = r#"
+package host:types;
+interface types { record plugin-id { service: string, plugin: string } }
+"#;
+
+#[test]
+fn partition_leaves_host_types_out() {
+    let types = plugin(
+        "host",
+        "types",
+        &format!("{HOST_TYPES}world impl {{ export types; }}"),
+        &[],
+    );
+    let entry = plugin(
+        "app",
+        "plugin",
+        r#"
+package app:plugin;
+interface api { run: func(); }
+world impl {
+    import host:types/types;
+    export api;
+}
+"#,
+        &[HOST_TYPES],
+    );
+    let set = partition(&entry.id.clone(), &[entry, types]).unwrap();
+    assert_eq!(keys(&set), ["app:plugin"]);
+}
+
+fn importer(service: &str, plugin_name: &str, import: &str, dep: &str) -> WasmPlugin {
+    plugin(
+        service,
+        plugin_name,
+        &format!(
+            r#"
+package {service}:{plugin_name};
+interface api {{ run: func(); }}
+world impl {{
+    import {import};
+    export api;
+}}
+"#
+        ),
+        &[dep],
+    )
+}
+
+fn assert_refused(entry: WasmPlugin, import: &str) {
+    let err = partition(&entry.id.clone(), &[entry]).unwrap_err();
+    assert!(err.to_string().contains(import), "{err:#}");
+}
+
+const BRIDGE: &str = r#"
+package supervisor:bridge;
+interface intf { get-root-domain: func() -> string; }
+"#;
+
+#[test]
+fn partition_refuses_bridge_import_outside_host() {
+    assert_refused(
+        importer("app", "plugin", "supervisor:bridge/intf", BRIDGE),
+        "supervisor:bridge/intf",
+    );
+    let host = importer("host", "db", "supervisor:bridge/intf", BRIDGE);
+    partition(&host.id.clone(), &[host]).unwrap();
+}
+
+const HOST_AUTH: &str = r#"
+package host:auth;
+interface api { get-active-query-token: func() -> option<string>; }
+"#;
+
+#[test]
+fn partition_refuses_host_auth_import_outside_http_and_login() {
+    for (service, plugin_name) in [("app", "plugin"), ("host", "prompt")] {
+        assert_refused(
+            importer(service, plugin_name, "host:auth/api", HOST_AUTH),
+            "host:auth/api",
+        );
+    }
+    for plugin_name in ["http", "login"] {
+        let ok = importer("host", plugin_name, "host:auth/api", HOST_AUTH);
+        partition(&ok.id.clone(), &[ok]).unwrap();
+    }
+}
+
+const CALLSTACK: &str = r#"
+package supervisor:callstack;
+interface read { service-stack: func() -> list<string>; }
+interface write { push: func(service: string); }
+"#;
+
+#[test]
+fn partition_refuses_callstack_imports_outside_host_client_read() {
+    assert_refused(
+        importer("host", "db", "supervisor:callstack/read", CALLSTACK),
+        "supervisor:callstack/read",
+    );
+    assert_refused(
+        importer("host", "client", "supervisor:callstack/write", CALLSTACK),
+        "supervisor:callstack/write",
+    );
+    let client = importer("host", "client", "supervisor:callstack/read", CALLSTACK);
+    partition(&client.id.clone(), &[client]).unwrap();
 }
 
 #[test]
@@ -272,9 +382,6 @@ fn compose_every_built_plugin_as_entry() {
         });
     }
     for p in &plugins {
-        if p.id.service == "host" {
-            continue;
-        }
         compose(&p.id, &plugins).unwrap_or_else(|e| panic!("compose {}: {e:#}", p.id));
     }
 }

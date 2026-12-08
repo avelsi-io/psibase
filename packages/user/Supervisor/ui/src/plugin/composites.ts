@@ -45,13 +45,14 @@ export class Composites {
         private host: HostInterface,
     ) {}
 
-    async attach(entry: QualifiedPluginId): Promise<void> {
+    // Returns the composite's members, or none when the entry is not composed.
+    async attach(entry: QualifiedPluginId): Promise<QualifiedPluginId[]> {
         const loaded = this.plugins
             .allPlugins()
             .filter((p) => p.getBytes() !== undefined);
         const isEntry = (p: Plugin) =>
             p.id.service === entry.service && p.id.plugin === entry.plugin;
-        if (!loaded.some(isEntry)) return;
+        if (!loaded.some(isEntry)) return [];
 
         const key = [
             pluginString(entry),
@@ -64,13 +65,14 @@ export class Composites {
             composite.catch(() => this.cache.delete(key));
         }
         const built = await composite;
-        if (!built) return;
+        if (!built) return [];
 
         let instance: Promise<{ exports: Record<string, unknown> }> | undefined;
         const instantiate = () => (instance ??= built.compiled.instantiate());
         for (const id of built.members) {
             this.plugins.getAssertPlugin(id).attachShared(instantiate);
         }
+        return built.members;
     }
 
     private async build(

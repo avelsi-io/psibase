@@ -460,9 +460,9 @@ export async function compilePlugin(
     };
 }
 
-// Compiles a composite the composer generated in this session. Each member
-//   was already checked by its own compilePlugin, and is wrapped in a tracer,
-//   so the only Supervisor import a composite may have is callstack/write.
+// Compiles a composite the composer generated in this session. The composer's
+//   wiring policy already decided which members may import the bridge and
+//   the callstack, so the composite binds all of them.
 //   Exports stay namespaced because members' interface names collide.
 export async function compileComposite(
     wasmBytes: Uint8Array,
@@ -471,21 +471,18 @@ export async function compileComposite(
     services: ServiceMap,
     debugFileName: string,
 ): Promise<CompiledPlugin> {
-    for (const intf of api.importedFuncs.interfaces) {
-        const key = `${intf.namespace}:${intf.package}/${intf.name}`;
-        if (
-            intf.namespace === "supervisor" &&
-            key !== "supervisor:callstack/write"
-        ) {
-            throw new Error(`Composite ${debugFileName} imports ${key}`);
-        }
-    }
     const imports: PluginImports = {
         ...getWasiImports(),
-        "supervisor:callstack/write":
-            pluginHost.callstack["supervisor:callstack/write"],
+        ...pluginHost.bridge,
+        ...pluginHost.callstack,
         ...buildProxiedImports(api.importedFuncs, pluginHost, services),
     };
+    assertSupervisorImportsSatisfied(
+        debugFileName,
+        true,
+        api.importedFuncs,
+        imports,
+    );
     return compileWasmComponent(wasmBytes, imports, debugFileName, true);
 }
 

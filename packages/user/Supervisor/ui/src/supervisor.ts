@@ -143,24 +143,30 @@ export class Supervisor implements AppInterface {
     //
     // The caller should dispose of all instantiated plugins after the entry function
     //  finishes.
-    private preload(plugins: QualifiedPluginId[]): Promise<void> {
+    //
+    // Returns every plugin this preload loaded. Plugins loaded by earlier calls in the
+    //   session are not included, so an entry only instantiates what it can reach.
+    private preload(plugins: QualifiedPluginId[]): Promise<QualifiedPluginId[]> {
         return this.doPreload(plugins);
     }
 
-    private async doPreload(plugins: QualifiedPluginId[]) {
+    private async doPreload(
+        plugins: QualifiedPluginId[],
+    ): Promise<QualifiedPluginId[]> {
         this.inPreload = true;
         try {
             if (plugins.length === 0) {
-                return;
+                return [];
             }
 
             // Phase 0: Loads systemPlugins, including those needed to get current user (host:accounts)
             this.loader.trackPlugins([...systemPlugins]);
             await this.loader.processPlugins();
             await this.loader.awaitReady();
+            const system = this.loader.loaded();
 
             // Required to instantiate system plugins to execute the plugin calls below
-            await this.plugins.instantiateAll();
+            await this.plugins.instantiate(system);
 
             if (isEmbedded) {
                 const promptDetails = await this.supervisorCall(
@@ -185,6 +191,7 @@ export class Supervisor implements AppInterface {
             this.loader.trackPlugins([...plugins]);
             await this.loader.processPlugins();
             await this.loader.awaitReady();
+            const app = this.loader.loaded();
 
             // Phase 2: Load the auth services for all connected accounts.
             // This sync call uses accounts:plugin (Phase 0, already instantiated).
@@ -209,6 +216,7 @@ export class Supervisor implements AppInterface {
 
             await this.loader.processPlugins();
             await this.loader.awaitReady();
+            return [...system, ...app, ...this.loader.loaded()];
         } finally {
             this.inPreload = false;
         }
@@ -529,18 +537,18 @@ export class Supervisor implements AppInterface {
             // This is the time-intensive step. It includes: downloading, parsing, and transpiling the
             //   each plugin component. Everything needed to prepare for instantiation and execution.
             // UIs can use `preloadPlugins` to decouple this task from the actual call to the plugin.
-            await this.preload([
+            const reachable = await this.preload([
                 {
                     service: args.service,
                     plugin: args.plugin,
                 },
             ]);
 
-            await this.composites.attach({
+            const members = await this.composites.attach({
                 service: args.service,
                 plugin: args.plugin,
             });
-            await this.plugins.instantiateAll();
+            await this.plugins.instantiate([...reachable, ...members]);
 
             this.context = this.getCallContext();
 

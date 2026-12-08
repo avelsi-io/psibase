@@ -47,15 +47,13 @@ export class Plugins {
         );
     }
 
-    // Instantiates all plugins that have been loaded.
+    // Instantiates the given loaded plugins.
     // This is required before any plugin functions can be executed.
     //
     // Plugins are left instantiated - callers must explicitly dispose of them
     //   using `disposeAll` to properly clean up and free their memory.
-    public async instantiateAll(): Promise<void> {
-        await Promise.all(
-            Object.values(this.serviceContexts).map((c) => c.instantiateAll()),
-        );
+    public async instantiate(ids: QualifiedPluginId[]): Promise<void> {
+        await Promise.all(ids.map((id) => this.getAssertPlugin(id).instantiate()));
     }
 
     // Dispose of *every* instantiated wasm. `compiledPlugin` references are
