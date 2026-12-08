@@ -12069,15 +12069,15 @@ mod tests {
             assert_eq!(row.remaining.value, ten);
         }
 
-        // 10 AUD × 0.791666, truncated, is 7.9166 USD.
+        // 10 AUD × 0.791666 is 7.91666 USD. Isabelle owes it, so it rounds up.
         Wrapper::push_from(&chain, isabelle)
             .deposit(john, aud, Quantity::new(ten), 0)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, aud, usd, Quantity::new(ten), Quantity::new(79_166))
+            .convert(john, aud, usd, Quantity::new(ten), Quantity::new(79_167))
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), 0);
-        assert_eq!(exp(&chain, john, isabelle, usd), 79_166);
+        assert_eq!(exp(&chain, john, isabelle, usd), 79_167);
         assert!(FxOffer::get(john, aud, usd, true).is_none());
         assert_eq!(
             FxOffer::get(john, aud, usd, false).unwrap().remaining.value,
@@ -12085,11 +12085,12 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, usd, Quantity::new(79_166), 0)
+            .deposit(isabelle, usd, Quantity::new(79_167), 0)
             .get()?;
         Wrapper::push_from(&chain, john)
             .deposit(isabelle, aud, Quantity::new(ten), 0)
             .get()?;
+        // John owes it this time, so it rounds down.
         Wrapper::push_from(&chain, isabelle)
             .convert(john, aud, usd, Quantity::new(ten), Quantity::new(0))
             .get()?;
@@ -12101,6 +12102,39 @@ mod tests {
             "the other direction stays gone after it was spent"
         );
 
+        Ok(())
+    }
+
+    /// A debt the taker owes rounds up when it is rebooked, so taking a
+    /// convert in slices costs what taking it at once does. At 0.65, 6 AUD is
+    /// 3.9 USD: one take owes 4, and so do two takes of 3.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_rebooked_debt_rounds_up_so_slices_save_nothing(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let n = fx_net(&chain);
+        Wrapper::push_from(&chain, n.john)
+            .st_fx_ofr(
+                n.aud,
+                n.usd,
+                true,
+                Quantity::new(0),
+                RATE_SCALE * 65 / 100,
+                Quantity::new(u64::MAX),
+                never(),
+                false,
+            )
+            .get()?;
+        Wrapper::push_from(&chain, n.isabelle)
+            .deposit(n.john, n.aud, Quantity::new(6), 0)
+            .get()?;
+        for _ in 0..2 {
+            Wrapper::push_from(&chain, n.isabelle)
+                .convert(n.john, n.aud, n.usd, Quantity::new(3), Quantity::new(2))
+                .get()?;
+        }
+        assert_eq!(exp(&chain, n.john, n.isabelle, n.aud), 0);
+        assert_eq!(exp(&chain, n.john, n.isabelle, n.usd), 4);
         Ok(())
     }
 

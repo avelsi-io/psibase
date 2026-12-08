@@ -110,6 +110,19 @@ pub fn try_apply_rate(amount_in: u64, fee_fixed: u64, rate: u64) -> Option<u64> 
     (out > 0).then_some(out)
 }
 
+/// `out = in * rate / RATE_SCALE`, rounded up. A debt rebooked at `rate`:
+/// the debtor owes the fraction, so splitting the debt costs no less.
+pub fn try_apply_rate_up(amount_in: u64, rate: u64) -> Option<u64> {
+    if amount_in == 0 || rate == 0 {
+        return None;
+    }
+    let out = (amount_in as u128)
+        .checked_mul(rate as u128)?
+        .checked_add(RATE_SCALE as u128 - 1)?
+        / RATE_SCALE as u128;
+    u64::try_from(out).ok()
+}
+
 /// Two FX rates around a market rate, each worse for the taker by `spread_ppm`.
 ///
 /// `market_fx` is to-asset per from-asset (`out = in * market_fx / RATE_SCALE`).
@@ -300,6 +313,20 @@ mod tests {
             try_invert_hop_fee(9_500, 0, PPM_SCALE * 5 / 100),
             Some(10_000)
         );
+    }
+
+    /// A debt rebooked at 0.65 rounds up: 3 owes 2, not 1, so two slices of
+    /// 3 cost the same as one of 6.
+    #[test]
+    fn rebooked_debt_rounds_up() {
+        let rate = RATE_SCALE * 65 / 100;
+        assert_eq!(try_apply_rate(3, 0, rate), Some(1));
+        assert_eq!(try_apply_rate_up(3, rate), Some(2));
+        assert_eq!(try_apply_rate_up(6, rate), Some(4));
+        assert_eq!(try_apply_rate_up(1, rate), Some(1));
+        assert_eq!(try_apply_rate_up(20, rate), Some(13));
+        assert_eq!(try_apply_rate_up(0, rate), None);
+        assert_eq!(try_apply_rate_up(u64::MAX, RATE_SCALE * 2), None);
     }
 
     #[test]

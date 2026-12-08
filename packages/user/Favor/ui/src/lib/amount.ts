@@ -267,7 +267,9 @@ export function formatToPrecision(
 
 /**
  * `to = (from ± fee_fixed) × fx_rate / RATE_SCALE` as a human to-amount.
- * `addFee` prices the fee on top. Otherwise the fee comes off first.
+ * `addFee` prices the fee on top: that is a debt the taker owes the poster,
+ * so it rounds up, as the chain does. Otherwise the fee comes off first and
+ * the result rounds down.
  */
 export function applyQuotedRate(
     amountFrom: string,
@@ -290,7 +292,10 @@ export function applyQuotedRate(
     if (rate <= 0n) return null;
     const base = addFee ? inn + fee : inn - fee;
     if (base <= 0n) return null;
-    const out = (base * rate) / BigInt(RATE_SCALE);
+    const scale = BigInt(RATE_SCALE);
+    const out = addFee
+        ? (base * rate + scale - 1n) / scale
+        : (base * rate) / scale;
     if (out <= 0n) return null;
     return formatRawAmount(out.toString(), toPrecision);
 }
