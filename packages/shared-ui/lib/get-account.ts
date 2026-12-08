@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { zAccountNumber } from "@shared/lib/schemas/account";
 import { supervisor } from "@shared/lib/supervisor";
 
 export const zGetAccountReturn = z
@@ -9,26 +10,29 @@ export const zGetAccountReturn = z
     })
     .optional();
 
+/**
+ * Looks up an account on the network.
+ *
+ * Resolves to `undefined` only when the account does not exist (a malformed
+ * name cannot exist, so it also resolves to `undefined`). Any failure to
+ * perform the lookup — supervisor/plugin errors, network or query errors, an
+ * unexpected response — is thrown, so callers do not mistake it for "not
+ * found".
+ */
 export const getAccount = async (
     accountName: string,
 ): Promise<z.infer<typeof zGetAccountReturn>> => {
-    try {
-        const res = zGetAccountReturn.parse(
-            await supervisor.functionCall({
-                method: "getAccount",
-                params: [accountName],
-                service: "accounts",
-                plugin: "query",
-                intf: "api",
-            }),
-        );
+    if (!zAccountNumber.safeParse(accountName).success) return undefined;
 
-        return res;
-    } catch (e) {
-        // TODO: read this error, actually throw if there's something wrong, other than being invalid
-        console.error(e);
-        return undefined;
-    }
+    return zGetAccountReturn.parse(
+        await supervisor.functionCall({
+            method: "getAccount",
+            params: [accountName],
+            service: "accounts",
+            plugin: "query",
+            intf: "api",
+        }),
+    );
 };
 
 export const zAccountNameStatus = z.enum(["Available", "Taken", "Invalid"]);
