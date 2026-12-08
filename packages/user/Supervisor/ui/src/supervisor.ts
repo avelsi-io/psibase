@@ -20,7 +20,9 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
+import { StackMirror } from "./call-stack";
 import { getClientKeyBytes } from "./client-key";
+import { isCallstackLeaf } from "./component-loading/loader";
 import { HostDb } from "./hostdb";
 import { Composites } from "./plugin/composites";
 import { getRecoverableError } from "./plugin/errors";
@@ -40,6 +42,8 @@ import {
 
 const rootDomain = siblingUrl();
 
+const callstackLeaf = pluginId("host", "callstack");
+
 // System plugins are always loaded, even if they are not used
 //   in a given call context.
 const systemPlugins: Array<QualifiedPluginId> = [
@@ -47,6 +51,7 @@ const systemPlugins: Array<QualifiedPluginId> = [
     pluginId("accounts", "query"),
     pluginId("host", "accounts"),
     pluginId("host", "auth"),
+    callstackLeaf,
     pluginId("host", "login"),
     pluginId("host", "prompt"),
     pluginId("transact", "plugin"),
@@ -409,14 +414,14 @@ export class Supervisor implements AppInterface {
     ): T {
         assertTruthy(this.context, "Uninitialized call context");
         const stack = this.context.stack;
-        const depth = stack.depth();
+        const mark = stack.mark();
         if (!stackManagedByTracer) {
             stack.push(service, debugInfo);
         }
         try {
             return fn();
         } finally {
-            stack.unwindTo(depth);
+            stack.unwindTo(mark);
         }
     }
 
@@ -471,6 +476,21 @@ export class Supervisor implements AppInterface {
             toString(args),
             () => p.resourceCall(intf, type, handle, method, params),
         );
+    }
+
+    private callstackMirror(
+        members: QualifiedPluginId[],
+    ): StackMirror | undefined {
+        if (!members.some((id) => isCallstackLeaf(id.service, id.plugin))) {
+            return undefined;
+        }
+        const leaf = this.plugins.getAssertPlugin(callstackLeaf);
+        return {
+            push: (service) => leaf.call("write", "push", [service]),
+            pop: () => leaf.call("write", "pop", []),
+            depth: () => leaf.call("unwind", "depth", []),
+            truncate: (depth) => leaf.call("unwind", "truncate", [depth]),
+        };
     }
 
     private cleanupSessionState(): void {
@@ -551,6 +571,7 @@ export class Supervisor implements AppInterface {
             await this.plugins.instantiate([...reachable, ...members]);
 
             this.context = this.getCallContext();
+            this.context.stack.mirrorTo(this.callstackMirror(members));
 
             // Starts the tx context.
             this.supervisorCall(

@@ -7,10 +7,16 @@ interface read {
     reset: func();
 }
 
-/// Frame writes. Bound only to Supervisor-generated tracers (PR2).
+/// Frame writes. Bound only to Supervisor-generated tracers.
 interface write {
     push: func(service: string);
     pop: func();
+}
+
+/// Called only by the Supervisor, to drop frames a trapped call left behind.
+interface unwind {
+    depth: func() -> u32;
+    truncate: func(depth: u32);
 }
 
 world read-imports {

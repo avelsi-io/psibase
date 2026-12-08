@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use wac_graph::types::{are_semver_compatible, Package, SubtypeChecker};
 use wac_graph::{CompositionGraph, EncodeOptions, NodeId};
 
-use crate::ids::{PluginId, WasmPlugin};
+use crate::ids::{is_callstack_leaf, PluginId, WasmPlugin};
 use crate::partition::{dag_order, partition};
 use crate::tracer::{exports_functions, make_tracer};
 
@@ -17,18 +17,20 @@ pub struct ComposeResult {
 /// Compose `entry`'s import closure into one component. Every member is
 /// plugged into its generated tracer, and every member's exports are
 /// re-exported from its tracer so calls from outside the composite are
-/// traced too.
+/// traced too. The callstack leaf, when present, is untraced and comes
+/// first so every tracer's frames go to it.
 pub fn compose(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<ComposeResult> {
     let compose_set = partition(entry, plugins)?;
     let by_id: HashMap<_, _> = plugins.iter().map(|p| (p.id.clone(), p)).collect();
-    let (order, back_edges) = dag_order(&compose_set, plugins)?;
+    let (mut order, back_edges) = dag_order(&compose_set, plugins)?;
+    order.sort_by_key(|id| !is_callstack_leaf(id));
 
     let mut graph = CompositionGraph::new();
     let mut providers: HashMap<PluginId, NodeId> = HashMap::new();
     for id in &order {
         let wasm = &by_id[id].wasm;
         let inst = register(&mut graph, &id.key(), wasm)?;
-        let provider = if exports_functions(wasm)? {
+        let provider = if !is_callstack_leaf(id) && exports_functions(wasm)? {
             let tracer = make_tracer(wasm, &id.service)
                 .with_context(|| format!("generate tracer for {id}"))?;
             let tinst = register(&mut graph, &format!("tracer:{}", id.key()), &tracer)?;

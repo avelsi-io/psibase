@@ -1,3 +1,4 @@
+import { Composites } from "@/plugin/composites";
 import { serialize } from "@/serialize";
 import { Supervisor } from "@/supervisor";
 import {
@@ -55,6 +56,34 @@ function tracedPlugin(
     return plugin;
 }
 
+const LEAF = { service: "host", plugin: "callstack" };
+
+// Stands in for the composite's host:callstack member.
+function callstackLeaf(frames: string[]): TestPlugin {
+    return new TestPlugin(LEAF, {
+        call: (intf, method, params) => {
+            if (intf === "write" && method === "push") {
+                frames.push(params[0] as string);
+            } else if (intf === "write" && method === "pop") {
+                frames.pop();
+            } else if (intf === "unwind" && method === "depth") {
+                return frames.length;
+            } else if (intf === "unwind" && method === "truncate") {
+                frames.length = Math.min(frames.length, params[0] as number);
+            } else {
+                throw new Error(
+                    `Unexpected leaf call ${intf ?? ""}->${method}`,
+                );
+            }
+        },
+    });
+}
+
+function composeWithLeaf(supervisor: Supervisor): void {
+    const { composites } = supervisor as unknown as { composites: Composites };
+    vi.spyOn(composites, "attach").mockResolvedValue([LEAF, mockAppPluginId()]);
+}
+
 describe("Supervisor tracer frames", () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -101,6 +130,68 @@ describe("Supervisor tracer frames", () => {
                 throw new Error("inner failed before its tracer popped");
             }),
         ]);
+
+        await serialize(() =>
+            supervisor.entry(TEST_ORIGIN, "id", mockAppCallArgs()),
+        );
+
+        expect(before).toContain("mock");
+        expect(after).toEqual(before);
+    });
+
+    it("mirrors every frame onto the composite's callstack leaf", async () => {
+        mockParentReplies();
+        const leaf: string[] = [];
+        let stack: string[] = [];
+        let mirrored: string[] = [];
+        const supervisor = createTestSupervisor((s) => [
+            callstackLeaf(leaf),
+            tracedPlugin(s, mockAppPluginId(), () => {
+                stack = s.getServiceStack();
+                mirrored = [...leaf];
+            }),
+        ]);
+        composeWithLeaf(supervisor);
+
+        await serialize(() =>
+            supervisor.entry(TEST_ORIGIN, "id", mockAppCallArgs()),
+        );
+
+        expect(stack).toContain("mock");
+        expect(mirrored).toEqual(stack);
+    });
+
+    it("unwinds leaf frames left behind by a throw", async () => {
+        mockParentReplies();
+        const leaf: string[] = [];
+        let before: string[] = [];
+        let after: string[] = [];
+        const supervisor = createTestSupervisor((s) => [
+            callstackLeaf(leaf),
+            tracedPlugin(s, mockAppPluginId(), () => {
+                before = [...leaf];
+                try {
+                    s.call(
+                        getCallArgs(
+                            INNER.service,
+                            INNER.plugin,
+                            "api",
+                            "fail",
+                            [],
+                        ),
+                    );
+                } catch {
+                    // A caller that recovers keeps running on the same stack.
+                }
+                after = [...leaf];
+            }),
+            tracedPlugin(s, INNER, () => {
+                // A composite tracer pushes to the leaf without the Supervisor.
+                leaf.push("in-composite");
+                throw new Error("inner failed before its tracers popped");
+            }),
+        ]);
+        composeWithLeaf(supervisor);
 
         await serialize(() =>
             supervisor.entry(TEST_ORIGIN, "id", mockAppCallArgs()),

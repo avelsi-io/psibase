@@ -5,8 +5,8 @@ use wac_graph::types::Package;
 use wac_graph::CompositionGraph;
 
 use crate::ids::{
-    is_hook_provider_export, is_unplugged, parse_extern_name, plugin_id_from_extern, PluginId,
-    WasmPlugin,
+    is_hook_provider_export, is_unplugged, may_export, parse_extern_name, plugin_id_from_extern,
+    PluginId, WasmPlugin,
 };
 
 #[derive(Clone, Debug)]
@@ -43,7 +43,9 @@ fn wit_to_chain(metas: &HashMap<PluginId, PluginMeta>) -> HashMap<PluginId, Plug
     for meta in metas.values() {
         map.insert(meta.id.clone(), meta.id.clone());
         for wit in &meta.wit_ids {
-            map.insert(wit.clone(), meta.id.clone());
+            if may_export(&meta.id, &wit.service) {
+                map.insert(wit.clone(), meta.id.clone());
+            }
         }
     }
     map
@@ -101,6 +103,13 @@ fn check_wiring_policy(compose: &[PluginId], metas: &HashMap<PluginId, PluginMet
             };
             if !allowed {
                 anyhow::bail!("{id} may not import {import}");
+            }
+        }
+        for export in &metas[id].exports {
+            if let Some((ns, _, _)) = parse_extern_name(export) {
+                if !may_export(id, &ns) {
+                    anyhow::bail!("{id} may not export {export}");
+                }
             }
         }
     }

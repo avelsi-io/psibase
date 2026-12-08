@@ -39,6 +39,22 @@ pub fn is_unplugged(id: &PluginId) -> bool {
         || (id.service == "host" && id.plugin == "types")
 }
 
+/// The composite's own callstack. Tracers write their frames to it, so it is
+/// never traced itself.
+pub fn is_callstack_leaf(id: &PluginId) -> bool {
+    id.service == "host" && id.plugin == "callstack"
+}
+
+/// Composites wire imports by interface name, so only the owners of the
+/// privileged namespaces may export into them.
+pub fn may_export(id: &PluginId, namespace: &str) -> bool {
+    match namespace {
+        "supervisor" => is_callstack_leaf(id),
+        "host" => id.service == "host",
+        _ => true,
+    }
+}
+
 /// Hook providers export a `transact-hook-*` interface. transact calls them
 /// back dynamically, so they stay out of a composite unless they are its entry.
 pub fn is_hook_provider_export(name: &str) -> bool {

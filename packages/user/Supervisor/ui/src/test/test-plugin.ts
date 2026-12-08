@@ -38,11 +38,11 @@ export class TestPlugin {
         return true;
     }
 
-    call(intf: string | undefined, method: string, _params: unknown[]): unknown {
+    call(intf: string | undefined, method: string, params: unknown[]): unknown {
         if (!this.pluginModule) {
             throw new PluginInvalid(this.id);
         }
-        return this.handlers.call(intf, method);
+        return this.handlers.call(intf, method, params);
     }
 
     resourceCall(): never {
@@ -59,7 +59,11 @@ export class TestPlugin {
 }
 
 export type TestPluginHandlers = {
-    call: (intf: string | undefined, method: string) => unknown;
+    call: (
+        intf: string | undefined,
+        method: string,
+        params: unknown[],
+    ) => unknown;
 };
 
 export function createAppPlugin(id: QualifiedPluginId): TestPlugin {

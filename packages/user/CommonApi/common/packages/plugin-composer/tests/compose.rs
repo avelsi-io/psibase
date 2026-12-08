@@ -219,6 +219,98 @@ fn partition_refuses_callstack_imports_outside_host_client_read() {
     partition(&client.id.clone(), &[client]).unwrap();
 }
 
+fn callstack_leaf() -> WasmPlugin {
+    plugin(
+        "host",
+        "callstack",
+        r#"
+package supervisor:callstack;
+interface read { service-stack: func() -> list<string>; }
+interface write { push: func(service: string); pop: func(); }
+world impl {
+    export read;
+    export write;
+}
+"#,
+        &[],
+    )
+}
+
+#[test]
+fn compose_plugs_tracers_into_callstack_leaf() {
+    let entry = permissions();
+    let client = plugin(
+        "host",
+        "client",
+        r#"
+package host:client;
+interface api { get-sender: func() -> string; }
+world impl {
+    import supervisor:callstack/read;
+    export api;
+}
+"#,
+        &[CALLSTACK],
+    );
+    let result = compose(
+        &entry.id.clone(),
+        &[entry, accounts_query(), client, callstack_leaf()],
+    )
+    .unwrap();
+    assert!(
+        keys(&result.compose_set).contains(&"host:callstack".to_string()),
+        "{:?}",
+        result.compose_set
+    );
+    let (imports, _) = world_names(&result.wasm);
+    assert!(
+        !imports
+            .iter()
+            .any(|i| i.starts_with("supervisor:callstack/")),
+        "{imports:?}"
+    );
+}
+
+fn exporter(service: &str, plugin_name: &str, export: &str, dep: &str) -> WasmPlugin {
+    plugin(
+        service,
+        plugin_name,
+        &format!(
+            r#"
+package {service}:{plugin_name};
+world impl {{
+    export {export};
+}}
+"#
+        ),
+        &[dep],
+    )
+}
+
+#[test]
+fn partition_refuses_privileged_exports_outside_their_owners() {
+    assert_refused(
+        exporter("app", "plugin", "supervisor:callstack/read", CALLSTACK),
+        "supervisor:callstack/read",
+    );
+    assert_refused(
+        exporter("host", "db", "supervisor:callstack/read", CALLSTACK),
+        "supervisor:callstack/read",
+    );
+    assert_refused(
+        exporter("app", "plugin", "host:client/api", HOST_CLIENT),
+        "host:client/api",
+    );
+}
+
+#[test]
+fn partition_resolves_host_imports_only_to_host() {
+    let entry = accounts_query();
+    let rogue = exporter("app", "plugin", "host:client/api", HOST_CLIENT);
+    let set = partition(&entry.id.clone(), &[entry, rogue]).unwrap();
+    assert_eq!(keys(&set), ["accounts:query"]);
+}
+
 #[test]
 fn partition_maps_wit_package_to_chain_account() {
     let perms = plugin(
@@ -375,7 +467,11 @@ fn compose_every_built_plugin_as_entry() {
             continue;
         }
         let stem = name.trim_end_matches(".wasm");
-        let (service, plugin) = stem.split_once('_').unwrap_or((stem, "plugin"));
+        // HostLoginPrompt serves login_prompt.wasm from the host account.
+        let (service, plugin) = match stem {
+            "login_prompt" => ("host", "login_prompt"),
+            _ => stem.split_once('_').unwrap_or((stem, "plugin")),
+        };
         plugins.push(WasmPlugin {
             id: PluginId::new(service, plugin.replace('_', "-")),
             wasm: std::fs::read(&path).unwrap(),
