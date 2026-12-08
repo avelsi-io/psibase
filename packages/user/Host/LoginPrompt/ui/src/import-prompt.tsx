@@ -9,7 +9,6 @@ import { BrandedGlowingCard } from "@shared/components/branded-glowing-card";
 import { useAppForm } from "@shared/components/form/app-form";
 import { FieldAccountExisting } from "@shared/components/form/field-account-existing";
 import { useBranding } from "@shared/hooks/use-branding";
-import { useImportExisting } from "./hooks/use-import-existing";
 import { b64ToPem, validateB64 } from "@shared/lib/b64-key-utils";
 import { zAccount } from "@shared/lib/schemas/account";
 import { Button } from "@shared/shadcn/ui/button";
@@ -33,6 +32,7 @@ import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 import { useCanCreateAccount } from "./hooks/use-can-create-account";
 import { useConnectAccount } from "./hooks/use-connect-account";
+import { useImportExisting } from "./hooks/use-import-existing";
 import { AuthServices } from "./types";
 
 export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
@@ -180,6 +180,10 @@ export const ImportPrompt = ({ isPrompt }: { isPrompt?: boolean }) => {
                                                     type="password"
                                                     label="Private key"
                                                     placeholder="Private key"
+                                                    autoComplete="off"
+                                                    autoCapitalize="none"
+                                                    autoCorrect="off"
+                                                    spellCheck={false}
                                                 />
                                             );
                                         }}
