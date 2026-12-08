@@ -10,15 +10,6 @@ export const zGetAccountReturn = z
     })
     .optional();
 
-/**
- * Looks up an account on the network.
- *
- * Resolves to `undefined` only when the account does not exist (a malformed
- * name cannot exist, so it also resolves to `undefined`). Any failure to
- * perform the lookup — supervisor/plugin errors, network or query errors, an
- * unexpected response — is thrown, so callers do not mistake it for "not
- * found".
- */
 export const getAccount = async (
     accountName: string,
 ): Promise<z.infer<typeof zGetAccountReturn>> => {
