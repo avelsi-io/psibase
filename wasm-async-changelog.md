@@ -1,0 +1,8 @@
+# wasm-async changelog
+
+Major code changes on `mm/wasm-async`, newest last.
+
+- **2026-08-24** — Split plugin identity off the Supervisor bridge. New `supervisor:callstack` WIT package with a `read` interface (`service-stack`, `reset`) and a `write` interface (`push`, `pop`). `service-stack` is removed from `supervisor:bridge/intf`, and `host:client` reads the call stack from `supervisor:callstack/read`. The Supervisor loader grants `callstack/read` only to `host:client` and refuses to load any plugin that imports `callstack/write` (PR1).
+- **2026-11-12** — Bridge `sendRequest` returns `HttpResponse | Promise<HttpResponse>`. Under JSPI it uses `fetch` and is wrapped with `WebAssembly.Suspending`; without JSPI it falls back to synchronous XHR (Phase 0).
+- **2026-12-07** — `supervisor:bridge/database#get` is a suspending import under JSPI. `HostDb.get` returns a Promise only when the request does, and cache hits stay synchronous. The loader's list of suspending bridge imports now uses fully qualified names.
+- **2026-12-07** — Tracers on individually instantiated plugins. New `plugin-composer` component (shipped in CommonApi as `/common/plugin_composer.wasm`) exports `wrap(plugin, service)`: it generates a Wasm trampoline component that pushes `service` onto `supervisor:callstack/write` around every export, and plugs the plugin into it. The Supervisor wraps every plugin that exports functions (host plugins included), binds `callstack/write` only to those generated wrappers, and skips its own frame push for them. A traced call unwinds the stack to its entry depth on exit, so a throw before the tracer's `pop` leaves no stale frame (PR2).

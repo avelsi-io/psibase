@@ -33,16 +33,23 @@ function injectPlugin(plugins: Plugins, plugin: TestPlugin): void {
     }
 }
 
-function seedTestPlugins(plugins: Plugins): void {
+function seedTestPlugins(plugins: Plugins, extra: TestPlugin[]): void {
+    for (const plugin of extra) {
+        injectPlugin(plugins, plugin);
+    }
     injectPlugin(plugins, createAppPlugin(MOCK_APP));
     injectPlugin(plugins, createTransactPlugin(TRANSACT));
 }
 
-export function createTestSupervisor(): Supervisor {
+// `extraPlugins` are seeded first, so one with the mock app's id replaces it.
+export function createTestSupervisor(
+    extraPlugins: (supervisor: Supervisor) => TestPlugin[] = () => [],
+): Supervisor {
     const supervisor = new Supervisor();
+    const extra = extraPlugins(supervisor);
     vi.spyOn(supervisor as unknown as { doPreload: () => Promise<void> }, "doPreload").mockImplementation(
         async function (this: Supervisor) {
-            seedTestPlugins((this as unknown as { plugins: Plugins }).plugins);
+            seedTestPlugins((this as unknown as { plugins: Plugins }).plugins, extra);
         },
     );
     return supervisor;

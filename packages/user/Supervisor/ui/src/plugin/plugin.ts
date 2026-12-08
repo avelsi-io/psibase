@@ -40,6 +40,8 @@ export class Plugin {
     private compiledPlugin: CompiledPlugin | undefined;
     private pluginModule: any;
 
+    stackManagedByTracer = false;
+
     private resources: Map<number, any> = new Map();
     private nextResourceHandle: number = 1;
 
@@ -123,7 +125,7 @@ export class Plugin {
         const api = await this.parsed;
         const services = await this.services;
         const privileged = this.id.service === "host";
-        this.compiledPlugin = await compilePlugin(
+        const { compiled, stackManagedByTracer } = await compilePlugin(
             this.id.service,
             this.id.plugin,
             privileged,
@@ -132,6 +134,8 @@ export class Plugin {
             api,
             services,
         );
+        this.compiledPlugin = compiled;
+        this.stackManagedByTracer = stackManagedByTracer;
     }
 
     private get isInstantiated(): boolean {
