@@ -1,0 +1,12 @@
+[package]
+name = "psishell_ui"
+description = "GPUI widgets shared by the psishell host and its view components"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/psishell_ui.rs"
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed.git", branch = "gpui-embedded-in-gpui", default-features = false }

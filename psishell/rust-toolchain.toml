@@ -1,0 +1,8 @@
+# Matches the toolchain pinned by zed-industries/embedded_gpui. The psibase
+# toolchain (1.98.0, nix/rust-toolchain.toml) is intentionally not reused: the
+# GPUI branch this spike depends on is only known to build with this one.
+[toolchain]
+channel = "1.95.0"
+profile = "minimal"
+components = ["rustfmt", "clippy", "rust-src"]
+targets = ["wasm32-wasip2"]

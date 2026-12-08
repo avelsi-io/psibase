@@ -1,0 +1,13 @@
+[package]
+name = "psishell_schema"
+description = "The interface between the psishell host and an app view component"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/psishell_schema.rs"
+
+[dependencies]
+embedded_gpui.workspace = true
+gpui = { git = "https://github.com/zed-industries/zed.git", branch = "gpui-embedded-in-gpui", default-features = false }

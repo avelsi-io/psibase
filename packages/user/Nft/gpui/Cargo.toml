@@ -1,0 +1,37 @@
+# The NFT app's native view: what psishell shows for this app. It is a GPUI
+# program compiled to a wasm32-wasip2 component. Deliberately minimal.
+#
+# Build and install it with psishell/scripts/build-view.sh.
+
+[package]
+name = "nft-gpui"
+description = "Native (GPUI) view of the NFT app, for psishell"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, not a member of packages/user: it targets wasm32-wasip2
+# and depends on GPUI, neither of which the rest of that workspace should have
+# to know about.
+[workspace]
+
+[lib]
+# psishell loads an app's view from <app>/gpui/view.wasm; the build script
+# relies on the library being named to match.
+name = "view"
+path = "src/view.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+embedded_gpui = { git = "https://github.com/zed-industries/embedded_gpui", rev = "28bc6d3d559b62040626403040b680ad96ef696b" }
+gpui = { git = "https://github.com/zed-industries/zed.git", branch = "gpui-embedded-in-gpui", default-features = false }
+# What a view is built against: the contract with the shell.
+psishell_schema = { path = "../../../../psishell/crates/schema" }
+
+[profile.release]
+lto = true
+opt-level = "s"
+
+# Replicated from zed's workspace: patches do not propagate through git dependencies.
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }
