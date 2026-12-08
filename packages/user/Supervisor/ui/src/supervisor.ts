@@ -22,7 +22,9 @@ import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
 import { HostDb } from "./hostdb";
+import { Composites } from "./plugin/composites";
 import { getRecoverableError } from "./plugin/errors";
+import { PluginHost } from "./plugin/plugin-host";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
 import {
@@ -81,6 +83,8 @@ class PromptSignal extends Error {
 // The supervisor facilitates all communication
 export class Supervisor implements AppInterface {
     private plugins: Plugins;
+
+    private composites: Composites;
 
     private loader: PluginLoader;
 
@@ -295,6 +299,7 @@ export class Supervisor implements AppInterface {
 
     constructor() {
         this.plugins = new Plugins(this);
+        this.composites = new Composites(this.plugins, new PluginHost(this));
         this.parser = parser();
         this.loader = new PluginLoader(this.plugins);
 
@@ -531,6 +536,10 @@ export class Supervisor implements AppInterface {
                 },
             ]);
 
+            await this.composites.attach({
+                service: args.service,
+                plugin: args.plugin,
+            });
             await this.plugins.instantiateAll();
 
             this.context = this.getCallContext();

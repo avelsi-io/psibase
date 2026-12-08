@@ -41,6 +41,12 @@ export class Plugins {
         return loaded.plugin;
     }
 
+    public allPlugins(): Plugin[] {
+        return Object.values(this.serviceContexts).flatMap((c) =>
+            c.listPlugins(),
+        );
+    }
+
     // Instantiates all plugins that have been loaded.
     // This is required before any plugin functions can be executed.
     //

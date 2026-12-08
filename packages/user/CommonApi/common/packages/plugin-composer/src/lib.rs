@@ -1,6 +1,12 @@
+mod compose;
+mod ids;
+mod partition;
 mod tracer;
 mod wrap;
 
+pub use compose::{compose, ComposeResult};
+pub use ids::{PluginId, WasmPlugin};
+pub use partition::partition;
 pub use tracer::make_tracer;
 pub use wrap::wrap;
 
@@ -15,6 +21,32 @@ struct Component;
 impl bindings::Guest for Component {
     fn wrap(plugin: Vec<u8>, service: String) -> Result<Vec<u8>, String> {
         wrap(&plugin, &service).map_err(|e| format!("{e:#}"))
+    }
+
+    fn compose(
+        entry: bindings::PluginId,
+        plugins: Vec<bindings::WasmPlugin>,
+    ) -> Result<bindings::ComposeResult, String> {
+        let entry = PluginId::new(entry.service, entry.plugin);
+        let plugins: Vec<_> = plugins
+            .into_iter()
+            .map(|p| WasmPlugin {
+                id: PluginId::new(p.service, p.plugin),
+                wasm: p.wasm,
+            })
+            .collect();
+        let result = compose(&entry, &plugins).map_err(|e| format!("{e:#}"))?;
+        Ok(bindings::ComposeResult {
+            wasm: result.wasm,
+            compose_set: result
+                .compose_set
+                .into_iter()
+                .map(|id| bindings::PluginId {
+                    service: id.service,
+                    plugin: id.plugin,
+                })
+                .collect(),
+        })
     }
 }
 

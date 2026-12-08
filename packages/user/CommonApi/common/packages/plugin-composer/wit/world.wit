@@ -1,8 +1,34 @@
 package plugin:composer;
 
+interface types {
+    record plugin-id {
+        service: string,
+        %plugin: string,
+    }
+
+    record wasm-plugin {
+        service: string,
+        %plugin: string,
+        wasm: list<u8>,
+    }
+
+    record compose-result {
+        wasm: list<u8>,
+        /// Members of the composite, in no particular order.
+        compose-set: list<plugin-id>,
+    }
+}
+
 world composer {
+    use types.{plugin-id, wasm-plugin, compose-result};
+
     /// Plugs `plugin` into a generated tracer that pushes `service` onto
     /// supervisor:callstack/write around every export. The result imports
     /// everything `plugin` imports, plus supervisor:callstack/write.
     export wrap: func(plugin: list<u8>, service: string) -> result<list<u8>, string>;
+
+    /// Composes `entry`'s import closure from `plugins` into one component,
+    /// each member wrapped in its tracer. Host, WASI, Supervisor, and hook
+    /// provider (other than `entry`) imports stay open.
+    export compose: func(entry: plugin-id, plugins: list<wasm-plugin>) -> result<compose-result, string>;
 }
