@@ -7,7 +7,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 const MAX_DESCRIPTION_BYTES = 80;
 const MAX_PRECISION = 8;

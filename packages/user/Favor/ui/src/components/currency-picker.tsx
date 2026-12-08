@@ -26,7 +26,7 @@ import {
     DialogDescription,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { Input } from "@shared/shadcn/ui/input";
 
 /** A token you can pick next to the IOUs. Tokens have an id, not a symbol. */
@@ -216,7 +216,7 @@ export function CurrencyPicker({
                     }
                 }}
             >
-                <DialogContent className="flex max-h-[min(85vh,40rem)] flex-col gap-3 sm:max-w-lg">
+                <DialogContent className="flex max-h-[min(calc(var(--vv-height,100dvh)_-_2rem),40rem)] flex-col gap-3 sm:max-w-lg">
                     {createOpen ? (
                         <AddAssetForm
                             onCancel={() => setCreateOpen(false)}

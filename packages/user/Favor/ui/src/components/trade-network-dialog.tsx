@@ -13,7 +13,7 @@ import {
     DialogDescription,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 export type TradeLeg =
     | { kind: "favor"; assetId: number; symbol: string }
@@ -225,7 +225,7 @@ export function TradeNetworkDialog({
 
     return (
         <Dialog open={pair !== null} onOpenChange={onOpenChange}>
-            <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-lg">
+            <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-lg">
                 <DialogHeader className="pr-8">
                     <DialogTitle>
                         {left && right

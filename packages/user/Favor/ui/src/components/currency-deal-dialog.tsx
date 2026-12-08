@@ -25,7 +25,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 /** Live quotes for one debt direction, with budget left. */
 export function liveFromPolicies(

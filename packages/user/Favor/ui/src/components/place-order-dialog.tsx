@@ -27,7 +27,7 @@ import {
     DialogDescription,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 type Step = "choose" | "two-way" | "settle" | "token" | "claims";
 
@@ -101,7 +101,7 @@ export function PlaceOrderDialog({
     return (
         <>
             <Dialog open={open} onOpenChange={onOpenChange}>
-                <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
+                <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
                     <DialogHeader className="pr-8">
                         {step !== "choose" ? (
                             <Button

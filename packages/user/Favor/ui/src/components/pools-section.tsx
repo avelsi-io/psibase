@@ -40,7 +40,7 @@ import {
     DialogDescription,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { toast } from "@shared/shadcn/ui/sonner";
 import {
     Table,
@@ -792,7 +792,7 @@ function IouPools({
                     if (!next) setEditing(null);
                 }}
             >
-                <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
+                <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
                     <DialogHeader className="pr-8">
                         <DialogTitle>Adjust pool</DialogTitle>
                         <DialogDescription>
@@ -961,7 +961,7 @@ export function PoolsSection() {
                 symbolOf={symbolOf}
             />
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
+                <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
                     <DialogHeader className="pr-8">
                         <DialogTitle>Post a pool</DialogTitle>
                         {kind === "iou" ? (

@@ -12,7 +12,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { Label } from "@shared/shadcn/ui/label";
 import { ScrollArea, ScrollBar } from "@shared/shadcn/ui/scroll-area";
 

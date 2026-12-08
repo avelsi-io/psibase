@@ -17,7 +17,7 @@ import {
     DialogDescription,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 export function AccountHistoryDialog({
     open,
@@ -44,7 +44,7 @@ export function AccountHistoryDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-lg">
+            <DialogContent className="flex flex-col sm:max-w-lg">
                 <DialogHeader>
                     <DialogTitle>History</DialogTitle>
                     <DialogDescription>

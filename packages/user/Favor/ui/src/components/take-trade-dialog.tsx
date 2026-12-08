@@ -30,7 +30,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { toast } from "@shared/shadcn/ui/sonner";
 
 export type TakeTrade =

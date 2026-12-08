@@ -27,7 +27,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 /**
  * Add a deposit, a credit line, or both, for one account. With an account,
