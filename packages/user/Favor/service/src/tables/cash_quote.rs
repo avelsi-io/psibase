@@ -1,21 +1,15 @@
 use psibase::{
     services::tokens::{Quantity, Wrapper as Tokens},
-    AccountNumber, ServiceWrapper, Table, TimePointSec,
+    AccountNumber, ServiceWrapper, TimePointSec,
 };
 
 use super::vault::{debit_into_vault, pay_from_vault, CASH_IN_MEMO, CASH_QUOTE_MEMO};
-use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection};
-use crate::tables::tables::{Asset, CashQuote, CashQuoteTab};
+use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection, Row};
+use crate::tables::tables::{Asset, CashQuote};
 
 impl CashQuote {
-    fn save(&self) {
-        CashQuoteTab::read_write().put(self).unwrap();
-    }
-
     fn get(poster: AccountNumber, asset_id: u16, token_id: u32, is_out: bool) -> Option<Self> {
-        CashQuoteTab::read()
-            .get_index_pk()
-            .get(&(poster, asset_id, token_id, is_out))
+        Self::by_pk(&(poster, asset_id, token_id, is_out))
     }
 
     pub fn is_live(&self) -> bool {
@@ -73,10 +67,6 @@ impl CashQuote {
             expires_at,
         }
         .save();
-    }
-
-    pub fn remove(&self) {
-        CashQuoteTab::read_write().erase(&(self.poster, self.asset_id, self.token_id, self.is_out));
     }
 
     pub fn apply(&self, amount_from: Quantity) -> Quantity {

@@ -1,25 +1,19 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
 use super::{
     apply_spread, assert_account_exists, emit_pair_activity, expires_live, live_specific_or_global,
-    ActivityKind, Connection, GLOBAL,
+    ActivityKind, Connection, Row, GLOBAL,
 };
 use crate::math::PPM_SCALE;
-use crate::tables::tables::{Asset, ClaimOffer, ClaimOfferTab};
+use crate::tables::tables::{Asset, ClaimOffer};
 
 impl ClaimOffer {
     pub const GLOBAL: AccountNumber = GLOBAL;
     pub const BUY: u8 = 1;
     pub const SELL: u8 = 2;
 
-    fn save(&self) {
-        ClaimOfferTab::read_write().put(self).unwrap();
-    }
-
     fn get(poster: AccountNumber, debtor: AccountNumber, asset_id: u16, side: u8) -> Option<Self> {
-        ClaimOfferTab::read()
-            .get_index_pk()
-            .get(&(poster, debtor, asset_id, side))
+        Self::by_pk(&(poster, debtor, asset_id, side))
     }
 
     pub fn get_assert(
@@ -105,10 +99,6 @@ impl ClaimOffer {
         .save();
     }
 
-    pub fn remove(&self) {
-        ClaimOfferTab::read_write().erase(&(self.poster, self.debtor, self.asset_id, self.side));
-    }
-
     /// What the seller is paid for `amount_in` of face. Both fees are the
     /// poster's. A buy post (the poster buys) takes them off: face less
     /// `fee_percent`, less `fee_fixed`. A sell post (the poster sells) adds
@@ -157,18 +147,21 @@ impl ClaimOffer {
         assert!(amount.value > 0, "claim transfer amount must be positive");
         // Price before any book moves. A replaced offer is the only rate the
         // chain sees, so the taker's signed bound is what stops a worse one.
-        // Zero is no bound: existing takes can pass it. A positive bound is a
-        // floor on sell proceeds and a cap on buy cost.
+        // On a sell offer the buyer owes the cost as new debt, so the bound
+        // is a cap and zero is refused. On a buy offer it floors what the
+        // seller receives, and zero accepts any price.
         let proceeds = self.apply_fees(amount);
-        if bound.value > 0 {
-            if self.is_sell() {
-                assert!(proceeds.value <= bound.value, "claim cost above max_cost");
-            } else {
-                assert!(
-                    proceeds.value >= bound.value,
-                    "claim proceeds below min_proceeds"
-                );
-            }
+        if self.is_sell() {
+            assert!(
+                bound.value > 0,
+                "max_cost must cap the cost (zero would leave it uncapped)"
+            );
+            assert!(proceeds.value <= bound.value, "claim cost above max_cost");
+        } else {
+            assert!(
+                proceeds.value >= bound.value,
+                "claim proceeds below min_proceeds"
+            );
         }
         self.spend(amount);
 

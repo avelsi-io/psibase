@@ -109,11 +109,16 @@ pub(crate) fn now() -> TimePointSec {
         .seconds()
 }
 
+/// Live at `now`: `expires_at` of 0 never expires, and the expiry second
+/// itself is still live.
+pub(crate) fn live_at(expires_at: TimePointSec, now: i64) -> bool {
+    expires_at.seconds == 0 || now <= expires_at.seconds
+}
+
+/// [`live_at`] the current block. A row that never expires skips the
+/// block-time call.
 pub(crate) fn expires_live(expires_at: TimePointSec) -> bool {
-    if expires_at.seconds == 0 {
-        return true;
-    }
-    now().seconds <= expires_at.seconds
+    expires_at.seconds == 0 || live_at(expires_at, now().seconds)
 }
 
 /// `out = (in - fee_fixed) * rate / RATE_SCALE`.
@@ -150,17 +155,6 @@ pub(crate) fn apply_spread(amount_in: Quantity, fee_fixed: Quantity, spread_ppm:
                 "spread must be between -100% and 100%"
             );
             panic!("spread reduced amount to zero")
-        })
-}
-
-/// Smallest `in` such that [`apply_rate`] ≥ `amount_out`.
-pub(crate) fn invert_rate(amount_out: Quantity, fee_fixed: Quantity, rate: u64) -> Quantity {
-    crate::math::try_invert_rate(amount_out.value, fee_fixed.value, rate)
-        .map(Quantity::new)
-        .unwrap_or_else(|| {
-            assert!(amount_out.value > 0, "invert rate output must be positive");
-            assert!(rate > 0, "fx_rate must be positive");
-            panic!("invert fx overflow")
         })
 }
 

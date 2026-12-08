@@ -1,6 +1,6 @@
 use psibase::{services::tokens::Quantity, AccountNumber, Table};
 
-use super::assert_account_exists;
+use super::{assert_account_exists, Row};
 use crate::tables::tables::{Asset, Line, Pair, PairTable};
 
 /// `low` is the account with the smaller account number.
@@ -18,7 +18,7 @@ fn to_i64(amount: u64) -> i64 {
 
 impl Pair {
     fn get(low: AccountNumber, high: AccountNumber, asset_id: u16) -> Option<Self> {
-        PairTable::read().get_index_pk().get(&(low, high, asset_id))
+        Self::by_pk(&(low, high, asset_id))
     }
 
     /// The row between `a` and `b`, or an empty one. `creditor_is_low` is
@@ -39,11 +39,10 @@ impl Pair {
 
     /// Erase the row when nothing is left on it.
     fn store(&self) {
-        let table = PairTable::read_write();
         if self.balance == 0 && self.low_line.is_none() && self.high_line.is_none() {
-            table.erase(&(self.low, self.high, self.asset_id));
+            self.erase();
         } else {
-            table.put(self).unwrap();
+            self.save();
         }
     }
 

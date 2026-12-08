@@ -1,17 +1,11 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
-use super::{assert_account_exists, expires_live, Connection};
-use crate::tables::tables::{Asset, BookAuth, BookAuthTab};
+use super::{assert_account_exists, expires_live, Connection, Row};
+use crate::tables::tables::{Asset, BookAuth};
 
 impl BookAuth {
-    fn save(&self) {
-        BookAuthTab::read_write().put(self).unwrap();
-    }
-
     pub fn get(debtor: AccountNumber, creditor: AccountNumber, asset_id: u16) -> Option<Self> {
-        BookAuthTab::read()
-            .get_index_pk()
-            .get(&(debtor, creditor, asset_id))
+        Self::by_pk(&(debtor, creditor, asset_id))
     }
 
     pub fn get_assert(debtor: AccountNumber, creditor: AccountNumber, asset_id: u16) -> Self {
@@ -44,10 +38,6 @@ impl BookAuth {
             expires_at,
         }
         .save();
-    }
-
-    pub fn remove(&self) {
-        BookAuthTab::read_write().erase(&(self.debtor, self.creditor, self.asset_id));
     }
 
     /// Creditor books `amount` onto this debtor. Spends remaining (kept at 0

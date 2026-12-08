@@ -1,22 +1,16 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
-use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection};
-use crate::tables::tables::{Asset, FavorRelay, FxOffer, FxOfferTab, Pair};
+use super::{apply_rate, emit_pair_activity, expires_live, ActivityKind, Connection, Row};
+use crate::tables::tables::{Asset, FavorRelay, FxOffer, Pair};
 
 impl FxOffer {
-    fn save(&self) {
-        FxOfferTab::read_write().put(self).unwrap();
-    }
-
     pub fn get(
         poster: AccountNumber,
         from_asset: u16,
         to_asset: u16,
         poster_is_creditor: bool,
     ) -> Option<Self> {
-        FxOfferTab::read()
-            .get_index_pk()
-            .get(&(poster, from_asset, to_asset, poster_is_creditor))
+        Self::by_pk(&(poster, from_asset, to_asset, poster_is_creditor))
     }
 
     pub fn get_assert(
@@ -32,10 +26,6 @@ impl FxOffer {
     /// is not a rate for strangers, so it does not count.
     pub fn get_path(poster: AccountNumber, from_asset: u16, to_asset: u16) -> Option<Self> {
         Self::get(poster, from_asset, to_asset, true).filter(|row| !row.rebook_only)
-    }
-
-    pub fn get_path_assert(poster: AccountNumber, from_asset: u16, to_asset: u16) -> Self {
-        Self::get_path(poster, from_asset, to_asset).expect("FxOffer not found")
     }
 
     pub fn is_live(&self) -> bool {
@@ -110,19 +100,10 @@ impl FxOffer {
             "fx offer amount exceeds remaining",
         );
         if self.remaining.value == 0 {
-            self.remove();
+            self.erase();
         } else {
             self.save();
         }
-    }
-
-    pub fn remove(&self) {
-        FxOfferTab::read_write().erase(&(
-            self.poster,
-            self.from_asset,
-            self.to_asset,
-            self.poster_is_creditor,
-        ));
     }
 
     /// Take `poster`'s quote for the leftover from-asset debt with `taker`.

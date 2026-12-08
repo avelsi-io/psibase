@@ -1,101 +1,106 @@
-use std::collections::{HashMap, HashSet};
-
 use psibase::{services::tokens::Quantity, AccountNumber};
 
-use super::{emit_pair_activity, invert_hop_fee, invert_rate, ActivityKind, Connection};
-use crate::math::{smallest_input_for_output, try_apply_hop_fee, try_apply_rate, Unpriced};
+use super::{emit_pair_activity, live_at, now, ActivityKind, Connection};
+use crate::pricing::{Hop, Swap, Terms};
 use crate::tables::tables::{FavorRelay, ForwardOffer, FxOffer, PathHop, PayRequest};
 
-/// Exact-out send: walk hops backward from `target_out` at the last hop
-/// (undo hop fees, then FX). A relay used twice is priced forward, because
-/// the second touch has to see the reserves the first touch already moved.
+/// A path's offers, read once, and the [`Terms`] they price at.
+struct ReadPath {
+    terms: Terms,
+    /// The forward offer each hop after the first draws through.
+    forwards: Vec<ForwardOffer>,
+    /// The fixed-rate order each hop after the first converts at, if any.
+    orders: Vec<Option<FxOffer>>,
+    /// The pool rows, in `terms.pools` order.
+    relays: Vec<FavorRelay>,
+}
+
+/// Read what each hop of `hops` charges, at `now`. Fails with the reason a
+/// hop has no live offer.
+fn read_path(hops: &[PathHop], now: i64) -> Result<ReadPath, &'static str> {
+    let mut read = ReadPath {
+        terms: Terms::default(),
+        forwards: Vec::new(),
+        orders: Vec::new(),
+        relays: Vec::new(),
+    };
+    for pair in hops.windows(2) {
+        let (prev, hop) = (pair[0], pair[1]);
+        let mut order = None;
+        let swap = if hop.asset_id == prev.asset_id {
+            None
+        } else if let Some(relay) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
+            let from_lo = prev.asset_id == relay.asset_lo;
+            let pool = read.terms.pools.index(
+                (relay.owner, relay.asset_lo, relay.asset_hi),
+                relay.reserve_lo.value,
+                relay.reserve_hi.value,
+            );
+            if pool == read.relays.len() {
+                read.relays.push(relay);
+            }
+            Some(Swap::Pool { pool, from_lo })
+        } else {
+            let row = FxOffer::get_path(prev.account, prev.asset_id, hop.asset_id)
+                .ok_or("FxOffer not found")?;
+            if !live_at(row.expires_at, now) {
+                return Err("fx offer expired");
+            }
+            let swap = Swap::Order {
+                fee_fixed: row.fee_fixed.value,
+                rate: row.fx_rate,
+                remaining: row.remaining.value,
+            };
+            order = Some(row);
+            Some(swap)
+        };
+        let forward = ForwardOffer::find_live(prev.account, hop.account, hop.asset_id, now)
+            .ok_or(ForwardOffer::NOT_FOUND)?;
+        read.terms.hops.push(Hop {
+            swap,
+            fee_fixed: forward.fee_fixed.value,
+            fee_ppm: forward.fee_percent,
+        });
+        read.forwards.push(forward);
+        read.orders.push(order);
+    }
+    Ok(read)
+}
+
+/// Exact-out send: the smallest send that delivers `target_out` on the last
+/// hop, with fees and conversions on the way.
 pub fn path_required_send(hops: &[PathHop], target_out: Quantity) -> Quantity {
     assert!(!hops.is_empty(), "path_pay must include at least one hop");
-    if relay_used_twice(hops) {
-        return sequential_required_send(hops, target_out);
-    }
-    let mut need = target_out;
-    for i in (1..hops.len()).rev() {
-        let prev = hops[i - 1];
-        let hop = hops[i];
-        let offer = ForwardOffer::get_live(prev.account, hop.account, hop.asset_id);
-        need = invert_hop_fee(need, offer.fee_fixed, offer.fee_percent);
-        if hop.asset_id != prev.asset_id {
-            if let Some(relay) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
-                need = relay.swap_in(prev.asset_id, need);
-            } else {
-                let pol = FxOffer::get_path_assert(prev.account, prev.asset_id, hop.asset_id);
-                pol.assert_live();
-                need = invert_rate(need, pol.fee_fixed, pol.fx_rate);
-                assert!(
-                    need.value <= pol.remaining.value,
-                    "fx offer amount exceeds remaining"
-                );
-            }
-        }
-    }
-    need
+    let read = read_path(hops, now().seconds).unwrap_or_else(|e| panic!("{e}"));
+    let send = read
+        .terms
+        .required_send(target_out.value)
+        .unwrap_or_else(|stop| panic!("{stop}"));
+    Quantity::new(send)
 }
 
-fn relay_used_twice(hops: &[PathHop]) -> bool {
-    let mut seen = HashSet::new();
-    for i in 1..hops.len() {
-        let prev = hops[i - 1];
-        let hop = hops[i];
-        if hop.asset_id == prev.asset_id {
-            continue;
-        }
-        let Some(relay) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) else {
-            continue;
-        };
-        if !seen.insert((relay.owner, relay.asset_lo, relay.asset_hi)) {
-            return true;
-        }
+/// The same account once per asset. The sender may be the last hop only
+/// when that asset differs from the first: those two claims do not net away.
+/// A same-asset return spends a depleting line and then unwinds the draw. A
+/// return that continues draws the sender a second time.
+fn assert_path_shape(sender: AccountNumber, hops: &[PathHop]) {
+    let first_asset = hops[0].asset_id;
+    let last_index = hops.len() - 1;
+    let mut debtor = sender;
+    for (i, hop) in hops.iter().enumerate() {
+        assert!(hop.account != debtor, "path cannot draw on self");
+        assert!(
+            hop.account != sender || (i == last_index && hop.asset_id != first_asset),
+            "path cannot route back through the sender"
+        );
+        assert!(
+            !hops[..i]
+                .iter()
+                .any(|seen| seen.account == hop.account && seen.asset_id == hop.asset_id),
+            "path cannot revisit an account in the same asset"
+        );
+        debtor = hop.account;
     }
-    false
-}
-
-/// Smallest send whose forward pricing, with reserves updated in order, meets `target_out`.
-fn sequential_required_send(hops: &[PathHop], target_out: Quantity) -> Quantity {
-    assert!(target_out.value > 0, "path amount must be positive");
-    smallest_input_for_output(target_out.value, |amount| forward_amount(hops, amount))
-        .expect("relay cannot produce that output")
-        .into()
-}
-
-/// Same pricing as [`execute_path`], on local relay copies. Does not draw or save.
-fn forward_amount(hops: &[PathHop], amount: u64) -> Result<u64, Unpriced> {
-    let mut pools: HashMap<(AccountNumber, u16, u16), FavorRelay> = HashMap::new();
-    let mut spent: HashMap<(AccountNumber, u16, u16), u64> = HashMap::new();
-    let mut forward = amount;
-    for i in 1..hops.len() {
-        let prev = hops[i - 1];
-        let hop = hops[i];
-        if hop.asset_id != prev.asset_id {
-            if let Some(stored) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
-                let key = (stored.owner, stored.asset_lo, stored.asset_hi);
-                let relay = pools.entry(key).or_insert(stored);
-                forward = relay
-                    .apply_out(prev.asset_id, forward)
-                    .ok_or(Unpriced::TooSmall)?;
-            } else {
-                let pol = FxOffer::get_path_assert(prev.account, prev.asset_id, hop.asset_id);
-                pol.assert_live();
-                let key = (prev.account, prev.asset_id, hop.asset_id);
-                let used = spent.get(&key).copied().unwrap_or(0);
-                if forward > pol.remaining.value.saturating_sub(used) {
-                    return Err(Unpriced::OverCap);
-                }
-                spent.insert(key, used + forward);
-                forward = try_apply_rate(forward, pol.fee_fixed.value, pol.fx_rate)
-                    .ok_or(Unpriced::TooSmall)?;
-            }
-        }
-        let offer = ForwardOffer::get_live(prev.account, hop.account, hop.asset_id);
-        forward = try_apply_hop_fee(forward, offer.fee_fixed.value, offer.fee_percent)
-            .ok_or(Unpriced::TooSmall)?;
-    }
-    Ok(forward)
 }
 
 const PRICE_CHANGED: &str = "path price changed since the quote";
@@ -103,9 +108,10 @@ const PRICE_CHANGED: &str = "path price changed since the quote";
 /// Run a path draw. Returns the last-hop amount.
 ///
 /// `expected[i]` is what hop `i` was quoted to draw, in that hop's asset and
-/// after fees. Each hop is priced live and must draw exactly that. A fee, FX
-/// rate or relay reserve replaced since the quote changes a draw and aborts
-/// here, rather than filling at a worse price inside `min_return`.
+/// after fees. The whole path is priced live first, and every hop must draw
+/// exactly that. A fee, FX rate or relay reserve replaced since the quote
+/// changes a draw and aborts here, rather than filling at a worse price
+/// inside `min_return`.
 pub(crate) fn execute_path(
     sender: AccountNumber,
     hops: Vec<PathHop>,
@@ -118,61 +124,30 @@ pub(crate) fn execute_path(
         hops.len() == expected.len(),
         "route amounts do not match its hops"
     );
-    let mut path_debtor = sender;
-    let mut forward = amount;
-    let first_asset = hops[0].asset_id;
-    let mut prev_asset = first_asset;
-    let last_index = hops.len() - 1;
-    // The same account once per asset. The sender may be the last hop only
-    // when that asset differs from the first: those two claims do not net
-    // away. A same-asset return spends a depleting line and then unwinds
-    // the draw. A return that continues draws the sender a second time.
-    let mut seen: Vec<(AccountNumber, u16)> = Vec::new();
+    assert_path_shape(sender, &hops);
+    let read = read_path(&hops, now().seconds).unwrap_or_else(|e| panic!("{e}"));
+    let priced = read
+        .terms
+        .forward(amount.value)
+        .unwrap_or_else(|stop| panic!("{stop}"));
+    assert!(priced.draws == expected, "{PRICE_CHANGED}");
 
-    for (i, hop) in hops.into_iter().enumerate() {
-        let PathHop {
-            account: next_creditor,
-            asset_id,
-        } = hop;
-        assert!(next_creditor != path_debtor, "path cannot draw on self");
-        assert!(
-            next_creditor != sender || (i == last_index && asset_id != first_asset),
-            "path cannot route back through the sender"
-        );
-        assert!(
-            !seen.contains(&(next_creditor, asset_id)),
-            "path cannot revisit an account in the same asset"
-        );
-        seen.push((next_creditor, asset_id));
-
-        if i == 0 {
-            Connection::get_live(next_creditor, path_debtor, asset_id).draw(forward, sender);
-            assert!(forward.value == expected[0], "{PRICE_CHANGED}");
-            prev_asset = asset_id;
-            path_debtor = next_creditor;
-            continue;
+    let first = hops[0];
+    Connection::get_live(first.account, sender, first.asset_id).draw(amount, sender);
+    for (i, (forward, order)) in read.forwards.iter().zip(read.orders).enumerate() {
+        if let Some(mut order) = order {
+            order.spend(Quantity::new(priced.draws[i]));
         }
-
-        if asset_id != prev_asset {
-            if let Some(mut relay) = FavorRelay::get(path_debtor, prev_asset, asset_id) {
-                forward = relay.swap_out(prev_asset, forward);
-            } else {
-                let mut pol = FxOffer::get_path_assert(path_debtor, prev_asset, asset_id);
-                pol.spend(forward);
-                forward = pol.apply(forward);
-            }
-        }
-        assert!(forward.value > 0, "path hop produced nothing to forward");
-        forward = ForwardOffer::get_live(path_debtor, next_creditor, asset_id).path_draw(
-            next_creditor,
-            forward,
+        forward.path_draw(
+            hops[i + 1].account,
+            Quantity::new(priced.draws[i + 1]),
             sender,
         );
-        assert!(forward.value == expected[i], "{PRICE_CHANGED}");
-        prev_asset = asset_id;
-        path_debtor = next_creditor;
     }
-    forward
+    for (relay, &(_, reserve_lo, reserve_hi)) in read.relays.into_iter().zip(priced.pools.iter()) {
+        relay.save_reserves(reserve_lo, reserve_hi);
+    }
+    Quantity::new(priced.draws[priced.draws.len() - 1])
 }
 
 /// Execute hops, optionally tick an invoice, emit sender↔payee activity.
@@ -225,104 +200,36 @@ pub fn run_path(
     forward
 }
 
-/// What each hop of `hops` draws for a send of `amount`, as far as the path
-/// can be priced, and why the rest could not be. Never panics. A hop that
-/// cannot be priced and every hop after it read 0.
+/// What each hop of `hops` draws for a send of `amount`, at `now`. A path
+/// that cannot be priced reads 0 after the send: running it fails while
+/// pricing, before the amounts are compared.
 ///
-/// Test-only: a chain test seals a route the way the query service would. It
-/// mirrors [`execute_path`], which asserts the same numbers on every hop, so
-/// a drift between the two fails the payment tests.
+/// Test-only: a chain test seals a route the way the query service would,
+/// with the same [`Terms`] [`execute_path`] prices.
 #[cfg(test)]
-pub(crate) fn peek_hop_amounts(
-    hops: &[PathHop],
-    amount: u64,
-    now: i64,
-) -> (Vec<u64>, Result<(), Unpriced>) {
-    let mut out = vec![0_u64; hops.len()];
-    if hops.is_empty() {
-        return (out, Err(Unpriced::TooSmall));
-    }
-    out[0] = amount;
-    let mut pools: HashMap<(AccountNumber, u16, u16), FavorRelay> = HashMap::new();
-    let mut spent: HashMap<(AccountNumber, u16, u16), u64> = HashMap::new();
-    let mut forward = amount;
-    for i in 1..hops.len() {
-        let prev = hops[i - 1];
-        let hop = hops[i];
-        if hop.asset_id != prev.asset_id {
-            if let Some(stored) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
-                let key = (stored.owner, stored.asset_lo, stored.asset_hi);
-                let relay = pools.entry(key).or_insert(stored);
-                let Some(next) = relay.apply_out(prev.asset_id, forward) else {
-                    return (out, Err(Unpriced::TooSmall));
-                };
-                forward = next;
-            } else {
-                let Some(pol) = FxOffer::get_path(prev.account, prev.asset_id, hop.asset_id) else {
-                    return (out, Err(Unpriced::TooSmall));
-                };
-                let key = (prev.account, prev.asset_id, hop.asset_id);
-                let used = spent.get(&key).copied().unwrap_or(0);
-                let live = pol.expires_at.seconds == 0 || now <= pol.expires_at.seconds;
-                if !live {
-                    return (out, Err(Unpriced::TooSmall));
-                }
-                if forward > pol.remaining.value.saturating_sub(used) {
-                    return (out, Err(Unpriced::OverCap));
-                }
-                spent.insert(key, used + forward);
-                let Some(next) = try_apply_rate(forward, pol.fee_fixed.value, pol.fx_rate) else {
-                    return (out, Err(Unpriced::TooSmall));
-                };
-                forward = next;
+pub(crate) fn peek_hop_amounts(hops: &[PathHop], amount: u64, now: i64) -> Vec<u64> {
+    read_path(hops, now)
+        .ok()
+        .and_then(|read| read.terms.forward(amount).ok())
+        .map(|priced| priced.draws)
+        .unwrap_or_else(|| {
+            let mut out = vec![0; hops.len()];
+            if let Some(first) = out.first_mut() {
+                *first = amount;
             }
-        }
-        let Some(offer) = ForwardOffer::find_live(prev.account, hop.account, hop.asset_id, now)
-        else {
-            return (out, Err(Unpriced::TooSmall));
-        };
-        let Some(next) = try_apply_hop_fee(forward, offer.fee_fixed.value, offer.fee_percent)
-        else {
-            return (out, Err(Unpriced::TooSmall));
-        };
-        forward = next;
-        out[i] = forward;
-    }
-    (out, Ok(()))
+            out
+        })
 }
 
-/// [`path_required_send`] without the panics, for a path that may be broken.
+/// [`path_required_send`] at `now`, for a path that may be broken.
 #[cfg(test)]
 pub(crate) fn peek_required_send(hops: &[PathHop], target_out: u64, now: i64) -> Option<u64> {
     if hops.is_empty() {
         return None;
     }
-    if relay_used_twice(hops) {
-        return smallest_input_for_output(target_out, |a| {
-            let (amounts, priced) = peek_hop_amounts(hops, a, now);
-            priced.map(|()| amounts[amounts.len() - 1])
-        });
-    }
-    let mut need = Quantity::new(target_out);
-    for i in (1..hops.len()).rev() {
-        let prev = hops[i - 1];
-        let hop = hops[i];
-        let offer = ForwardOffer::find_live(prev.account, hop.account, hop.asset_id, now)?;
-        need = invert_hop_fee(need, offer.fee_fixed, offer.fee_percent);
-        if hop.asset_id != prev.asset_id {
-            if let Some(relay) = FavorRelay::get(prev.account, prev.asset_id, hop.asset_id) {
-                need = relay.swap_in(prev.asset_id, need);
-            } else {
-                let pol = FxOffer::get_path(prev.account, prev.asset_id, hop.asset_id)?;
-                if !(pol.expires_at.seconds == 0 || now <= pol.expires_at.seconds) {
-                    return None;
-                }
-                need = invert_rate(need, pol.fee_fixed, pol.fx_rate);
-                if need.value > pol.remaining.value {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(need.value)
+    read_path(hops, now)
+        .ok()?
+        .terms
+        .required_send(target_out)
+        .ok()
 }

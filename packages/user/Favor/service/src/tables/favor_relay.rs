@@ -1,7 +1,7 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table};
+use psibase::{services::tokens::Quantity, AccountNumber};
 
-use crate::math::{move_curve, try_swap_in};
-use crate::tables::tables::{Asset, FavorRelay, FavorRelayTable, FxOffer};
+use super::Row;
+use crate::tables::tables::{Asset, FavorRelay, FxOffer};
 
 fn ordered(a: u16, b: u16) -> (u16, u16) {
     if a < b {
@@ -12,13 +12,9 @@ fn ordered(a: u16, b: u16) -> (u16, u16) {
 }
 
 impl FavorRelay {
-    fn save(&self) {
-        FavorRelayTable::read_write().put(self).unwrap();
-    }
-
     pub fn get(owner: AccountNumber, asset_a: u16, asset_b: u16) -> Option<Self> {
         let (lo, hi) = ordered(asset_a, asset_b);
-        FavorRelayTable::read().get_index_pk().get(&(owner, lo, hi))
+        Self::by_pk(&(owner, lo, hi))
     }
 
     pub fn upsert(
@@ -54,55 +50,11 @@ impl FavorRelay {
         .save();
     }
 
-    pub fn remove(&self) {
-        FavorRelayTable::read_write().erase(&(self.owner, self.asset_lo, self.asset_hi));
-    }
-
-    fn reserves_for(&self, from_asset: u16) -> (u64, u64) {
-        if from_asset == self.asset_lo {
-            (self.reserve_lo.value, self.reserve_hi.value)
-        } else if from_asset == self.asset_hi {
-            (self.reserve_hi.value, self.reserve_lo.value)
-        } else {
-            panic!("relay does not price this asset");
-        }
-    }
-
-    fn store(&mut self, from_asset: u16, reserve_in: u64, reserve_out: u64) {
-        if from_asset == self.asset_lo {
-            self.reserve_lo = Quantity::new(reserve_in);
-            self.reserve_hi = Quantity::new(reserve_out);
-        } else {
-            self.reserve_hi = Quantity::new(reserve_in);
-            self.reserve_lo = Quantity::new(reserve_out);
-        }
-    }
-
-    /// Move this copy's reserves. Does not save. `None` when the curve cannot pay.
-    ///
-    /// The fee is a smaller output debt. It is not added to the reserve.
-    pub(crate) fn apply_out(&mut self, from_asset: u16, amount_in: u64) -> Option<u64> {
-        let (reserve_in, reserve_out) = self.reserves_for(from_asset);
-        let (out, reserve_in, reserve_out) = move_curve(reserve_in, reserve_out, amount_in, 0)?;
-        self.store(from_asset, reserve_in, reserve_out);
-        Some(out)
-    }
-
-    /// Price `amount_in` of `from_asset` and move the virtual reserves.
-    pub fn swap_out(&mut self, from_asset: u16, amount_in: Quantity) -> Quantity {
-        let out = self
-            .apply_out(from_asset, amount_in.value)
-            .expect("relay swap produced nothing");
+    /// Store the virtual reserves a path moved this pool to. The path's
+    /// pricing ([`crate::pricing`]) computed them.
+    pub(crate) fn save_reserves(mut self, reserve_lo: u64, reserve_hi: u64) {
+        self.reserve_lo = Quantity::new(reserve_lo);
+        self.reserve_hi = Quantity::new(reserve_hi);
         self.save();
-        out.into()
-    }
-
-    /// Smallest `from_asset` input that yields at least `amount_out` of the other asset.
-    /// Does not move reserves. `amount_out` is in the asset that is not `from_asset`.
-    pub fn swap_in(&self, from_asset: u16, amount_out: Quantity) -> Quantity {
-        let (reserve_in, reserve_out) = self.reserves_for(from_asset);
-        let amount_in = try_swap_in(reserve_in, reserve_out, amount_out.value, 0)
-            .expect("relay cannot produce that output");
-        amount_in.into()
     }
 }

@@ -1,15 +1,15 @@
 use psibase::{
     services::tokens::{Quantity, Wrapper as Tokens},
-    AccountNumber, ServiceWrapper, Table,
+    AccountNumber, ServiceWrapper,
 };
 
 use super::vault::{debit_into_sub, pay_from_sub, RELAY_MEMO};
 use super::{
-    apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, ActivityKind, Connection,
+    apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, ActivityKind, Connection, Row,
 };
 use crate::math::try_swap_out;
 use crate::tables::tables::ForwardOffer;
-use crate::tables::tables::{Asset, TokenRelay, TokenRelayTable};
+use crate::tables::tables::{Asset, TokenRelay};
 
 impl TokenRelay {
     /// Tokens in the pool's sub-account `{owner}/{asset_id}/{token_id}`. Zero
@@ -20,14 +20,8 @@ impl TokenRelay {
             .unwrap_or_else(|| Quantity::new(0))
     }
 
-    fn save(&self) {
-        TokenRelayTable::read_write().put(self).unwrap();
-    }
-
     pub fn get(owner: AccountNumber, asset_id: u16, token_id: u32) -> Option<Self> {
-        TokenRelayTable::read()
-            .get_index_pk()
-            .get(&(owner, asset_id, token_id))
+        Self::by_pk(&(owner, asset_id, token_id))
     }
 
     pub fn get_assert(owner: AccountNumber, asset_id: u16, token_id: u32) -> Self {
@@ -87,7 +81,7 @@ impl TokenRelay {
         if left.value > 0 {
             pay_from_sub(self.pair_sub(), self.owner, self.token_id, left, RELAY_MEMO);
         }
-        TokenRelayTable::read_write().erase(&(self.owner, self.asset_id, self.token_id));
+        self.erase();
     }
 
     /// Favor a taker owes for drawing `face` from the owner's pool, once the

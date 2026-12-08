@@ -1,26 +1,22 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Memo, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, Memo, TimePointSec};
 
-use super::{assert_account_exists, emit_pair_activity, expires_live, now, ActivityKind};
-use crate::tables::tables::{Asset, InitRow, PayRequest, RequestTab};
+use super::{assert_account_exists, emit_pair_activity, expires_live, now, ActivityKind, Row};
+use crate::tables::tables::{Asset, InitRow, PayRequest};
 
 impl PayRequest {
     pub const INVOICE: u8 = 1;
     pub const PLEASE_BOOK: u8 = 2;
 
-    fn save(&self) {
-        RequestTab::read_write().put(self).unwrap();
-    }
-
     fn persist_or_erase(&self) {
         if self.remaining.value == 0 {
-            RequestTab::read_write().erase(&self.id);
+            self.erase();
         } else {
             self.save();
         }
     }
 
     pub fn get(id: u32) -> Option<Self> {
-        RequestTab::read().get_index_pk().get(&id)
+        Self::by_pk(&id)
     }
 
     pub fn get_assert(id: u32) -> Self {
@@ -111,7 +107,7 @@ impl PayRequest {
             row.id,
             &row.memo.to_string(),
         );
-        RequestTab::read_write().erase(&id);
+        row.erase();
     }
 
     /// Live remaining for an invoice path. Same checks as fulfill; no mutate.

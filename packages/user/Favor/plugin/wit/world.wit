@@ -179,8 +179,8 @@ interface api {
 
     /// Buy claims on `debtor` from `seller` under seller's **sell** offer.
     /// `max-cost` is the cap you sign on the claim you will owe the seller.
-    /// A positive bound rejects a replaced offer that costs more. Zero does
-    /// not cap. New exposure needs your credit line to `debtor` and is
+    /// It rejects a replaced offer that costs more, and zero is refused.
+    /// New exposure needs your credit line to `debtor` and is
     /// capped by that line. The cost is a 0% draw on the seller's credit
     /// line to you, capped by what they already owe you plus that line's
     /// headroom. A cost that only pays down what they owe you needs no line.
@@ -343,7 +343,8 @@ interface api {
     ) -> result<_, error>;
 
     /// Pay the oldest due period. `route` is a fresh sealed quote from the
-    /// stored payer to the stored payee. Caller is the payer or the payee.
+    /// stored payer to the stored payee, starting and ending in the series
+    /// asset. Hops between may convert. Caller is the payer or the payee.
     /// The payer quotes exact-out: she pays the fees, up to max-spend. The
     /// payee quotes exact-in for the amount: the payer sends exactly that and
     /// the payee receives it less fees. The payee's route must start at the

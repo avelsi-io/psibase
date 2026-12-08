@@ -52,9 +52,9 @@ mod tests {
         let mut random = [0_u8; 24 + 12 * 48];
         random[0] = 1;
         let last = *hops.last().expect("hops");
-        // What each hop will draw. A hop that cannot be priced reads 0: the
-        // payment fails at that hop before the amount is compared.
-        let (amounts, _) = crate::tables::peek_hop_amounts(&hops, amount_in, chain_seconds(chain));
+        // What each hop will draw. A path that cannot be priced reads 0 after
+        // the send: the payment fails pricing before the amounts are compared.
+        let amounts = crate::tables::peek_hop_amounts(&hops, amount_in, chain_seconds(chain));
         crate::route::seal(
             &TEST_ROUTE_KEY,
             crate::route::RouteTerms {
@@ -1421,6 +1421,145 @@ mod tests {
         Ok(())
     }
 
+    /// Alice pays Steve in USD through two conversions. Gary takes her USD
+    /// and owes Hans EUR, keeping 2%. Hans takes that EUR and owes Steve USD.
+    /// No route stays in USD.
+    fn fx_round_trip_net(
+        chain: &psibase::Chain,
+    ) -> (
+        AccountNumber,
+        AccountNumber,
+        AccountNumber,
+        AccountNumber,
+        u16,
+        u16,
+    ) {
+        Wrapper::push(chain).init().get().unwrap();
+        let alice = account!("alice");
+        let gary = account!("gary");
+        let hans = account!("hans");
+        let steve = account!("steve");
+        for a in [alice, gary, hans, steve] {
+            chain.new_account(a).unwrap();
+        }
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let eur = Asset::get_by_symbol_assert(account!("eur")).id;
+        for (creditor, debtor, asset) in [(gary, alice, usd), (hans, gary, eur), (steve, hans, usd)]
+        {
+            Wrapper::push_from(chain, creditor)
+                .st_crd_lne(debtor, asset, Quantity::new(10_000), false)
+                .get()
+                .unwrap();
+        }
+        for (poster, from, to) in [(gary, usd, eur), (hans, eur, usd)] {
+            Wrapper::push_from(chain, poster)
+                .st_fx_ofr(
+                    from,
+                    to,
+                    true,
+                    Quantity::new(0),
+                    RATE_SCALE,
+                    Quantity::new(u64::MAX),
+                    never(),
+                    false,
+                )
+                .get()
+                .unwrap();
+        }
+        Wrapper::push_from(chain, gary)
+            .st_glb_fwd(eur, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .get()
+            .unwrap();
+        Wrapper::push_from(chain, hans)
+            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .get()
+            .unwrap();
+        ensure_route_key(chain);
+        (alice, gary, hans, steve, usd, eur)
+    }
+
+    /// The payer's run may convert between its ends: she pays USD, covering
+    /// Gary's fee, and Steve receives the USD amount.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_payer_run_may_convert_between_its_ends(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, hans, steve, usd, eur) = fx_round_trip_net(&chain);
+        let start = chain_seconds(&chain);
+        let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
+
+        let q = quote_between(&chain, alice, alice, steve, (usd, usd), 400, true);
+        assert_eq!(q.hops, 3, "gary (USD), hans (EUR), steve (USD)");
+        Wrapper::push_from(&chain, alice)
+            .run_pay_ath(id, q.route)
+            .get()?;
+        assert_eq!(pay_row(id).next_due.seconds, start + 100);
+        assert!(q.amount_in > 400, "Gary's 2% is on the send");
+        assert_eq!(exp(&chain, gary, alice, usd), q.amount_in);
+        assert!(exp(&chain, hans, gary, eur) >= 400);
+        assert!(q.amount_out >= 400);
+        assert_eq!(exp(&chain, steve, hans, usd), q.amount_out);
+        Ok(())
+    }
+
+    /// The payee's run may convert too. Alice agreed to Gary and sends
+    /// exactly 400 USD. Steve receives USD less Gary's fee.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_payee_run_may_convert_between_its_ends(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, hans, steve, usd, eur) = fx_round_trip_net(&chain);
+        Wrapper::push_from(&chain, alice)
+            .st_crd_lne(gary, usd, Quantity::new(0), false)
+            .get()?;
+        let start = chain_seconds(&chain);
+        let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
+
+        let q = quote_between(&chain, steve, alice, steve, (usd, usd), 400, false);
+        assert_eq!(q.hops, 3, "gary (USD), hans (EUR), steve (USD)");
+        Wrapper::push_from(&chain, steve)
+            .run_pay_ath(id, q.route)
+            .get()?;
+        assert_eq!(pay_row(id).next_due.seconds, start + 100);
+        assert_eq!(exp(&chain, gary, alice, usd), 400, "Alice pays the amount");
+        let eur_leg = exp(&chain, hans, gary, eur);
+        assert!(
+            eur_leg > 0 && eur_leg < 400,
+            "Gary keeps his fee: {eur_leg}"
+        );
+        assert!(q.amount_out < 400, "Steve bears the fee");
+        assert_eq!(exp(&chain, steve, hans, usd), q.amount_out);
+        Ok(())
+    }
+
+    /// The ends are still fixed: the payer is drawn, and the payee is paid,
+    /// in the series asset.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_a_pay_auth_route_must_start_and_end_in_the_series_asset(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, hans, steve, usd, eur) = fx_round_trip_net(&chain);
+        let start = chain_seconds(&chain);
+        let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
+        for hops in [
+            vec![hop(hans, eur), hop(steve, usd)],
+            vec![hop(gary, usd), hop(steve, eur)],
+        ] {
+            let refused = Wrapper::push_from(&chain, alice)
+                .run_pay_ath(id, seal(&chain, alice, hops, Quantity::new(400)))
+                .get()
+                .expect_err("an end outside the series asset");
+            assert!(
+                refused
+                    .to_string()
+                    .contains("pay auth route must start and end in the series asset"),
+                "{refused}"
+            );
+        }
+        assert_eq!(pay_row(id).next_due.seconds, start);
+        Ok(())
+    }
+
     #[psibase::test_case(packages("Favor"))]
     fn test_path_pay_same_asset_hops(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -1845,7 +1984,7 @@ mod tests {
             .st_crd_lne(cafe, aud, 90_0000.into(), false)
             .get()?;
         Wrapper::push_from(&chain, pippa)
-            .buy_claim(john, cafe, aud, 90_0000.into(), Quantity::new(0))
+            .buy_claim(john, cafe, aud, 90_0000.into(), Quantity::new(u64::MAX))
             .get()?;
 
         assert_eq!(exp(&chain, john, cafe, aud), 5_0000);
@@ -2455,13 +2594,13 @@ mod tests {
         Ok(())
     }
 
-    /// Pippa signs John's 0% ask. He replaces it with a 5% premium. The take
-    /// must not land: she would owe 105 for the same 100 face.
-    #[psibase::test_case(packages("Favor"))]
-    fn test_buy_claim_max_cost_rejects_worse_premium(
-        chain: psibase::Chain,
-    ) -> Result<(), psibase::Error> {
-        Wrapper::push(&chain).init().get()?;
+    /// Alice sells Peter her 100 claim on Bob at a 5% premium: a cost of 105.
+    /// Alice's line to Peter has room for it, so only Peter's signed cap can
+    /// stop the take.
+    fn premium_claim_sale(
+        chain: &psibase::Chain,
+    ) -> (AccountNumber, AccountNumber, AccountNumber, u16) {
+        Wrapper::push(chain).init().get().unwrap();
         let alice = account!("alice");
         let bob = account!("bob");
         let peter = account!("peter");
@@ -2469,17 +2608,21 @@ mod tests {
             chain.new_account(a).unwrap();
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
-        Wrapper::push_from(&chain, bob)
+        let line = |creditor: AccountNumber, debtor: AccountNumber, limit: u64| {
+            Wrapper::push_from(chain, creditor)
+                .st_crd_lne(debtor, usd, Quantity::new(limit), false)
+                .get()
+                .unwrap();
+        };
+        Wrapper::push_from(chain, bob)
             .deposit(alice, usd, Quantity::new(100), 0)
-            .get()?;
-        Wrapper::push_from(&chain, peter)
-            .st_crd_lne(bob, usd, Quantity::new(100), false)
-            .get()?;
-        Wrapper::push_from(&chain, bob)
-            .st_crd_lne(peter, usd, Quantity::new(0), false)
-            .get()?;
+            .get()
+            .unwrap();
+        line(peter, bob, 100);
+        line(bob, peter, 0);
+        line(alice, peter, 1_000);
         // Positive on a sell post is the seller's profit.
-        Wrapper::push_from(&chain, alice)
+        Wrapper::push_from(chain, alice)
             .st_glb_sell(
                 usd,
                 Quantity::new(0),
@@ -2487,17 +2630,52 @@ mod tests {
                 Quantity::new(u64::MAX),
                 never(),
             )
-            .get()?;
+            .get()
+            .unwrap();
+        (alice, bob, peter, usd)
+    }
 
+    /// Pippa signs John's 0% ask. He replaces it with a 5% premium. The take
+    /// must not land: she would owe 105 for the same 100 face.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_buy_claim_max_cost_rejects_worse_premium(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, bob, peter, usd) = premium_claim_sale(&chain);
         let taken = Wrapper::push_from(&chain, peter)
-            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(100))
-            .get();
+            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(104))
+            .get()
+            .expect_err("a cost of 105 clears a signed 104 cap");
         assert!(
-            taken.is_err(),
-            "worse premium cleared a signed 100 cap, got {taken:?}"
+            taken.to_string().contains("claim cost above max_cost"),
+            "{taken}"
         );
         assert_eq!(exp(&chain, alice, bob, usd), 100);
         assert_eq!(exp(&chain, peter, bob, usd), 0);
+        assert_eq!(exp(&chain, alice, peter, usd), 0);
+
+        Wrapper::push_from(&chain, peter)
+            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(105))
+            .get()?;
+        assert_eq!(exp(&chain, peter, bob, usd), 100);
+        assert_eq!(exp(&chain, alice, peter, usd), 105);
+        Ok(())
+    }
+
+    /// A zero cap would let the seller's replaced offer book any cost on the
+    /// buyer, so it is refused rather than read as no cap.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_buy_claim_refuses_a_zero_max_cost(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let (alice, bob, peter, usd) = premium_claim_sale(&chain);
+        let refused = Wrapper::push_from(&chain, peter)
+            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(0))
+            .get()
+            .expect_err("zero leaves the cost uncapped");
+        assert!(
+            refused.to_string().contains("max_cost must cap the cost"),
+            "{refused}"
+        );
+        assert_eq!(exp(&chain, alice, bob, usd), 100);
         assert_eq!(exp(&chain, alice, peter, usd), 0);
         Ok(())
     }
@@ -2963,7 +3141,7 @@ mod tests {
         // Ten takes of 101 each: 1,010 of Bob's debt.
         for _ in 0..10 {
             Wrapper::push_from(&chain, peter)
-                .buy_claim(alice, bob, usd, Quantity::new(101), Quantity::new(0))
+                .buy_claim(alice, bob, usd, Quantity::new(101), Quantity::new(u64::MAX))
                 .get()?;
         }
         let bought = exp(&chain, peter, bob, usd);
@@ -3003,7 +3181,7 @@ mod tests {
 
         assert!(
             Wrapper::push_from(&chain, mallory)
-                .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(0))
+                .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(u64::MAX))
                 .get()
                 .is_err(),
             "full unwind must not pay Alice with Mallory's unbacked IOU"
@@ -3016,7 +3194,7 @@ mod tests {
             .st_crd_lne(mallory, usd, Quantity::new(100), false)
             .get()?;
         Wrapper::push_from(&chain, mallory)
-            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(0))
+            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(u64::MAX))
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 0);
         assert_eq!(exp(&chain, mallory, bob, usd), 0);
@@ -3058,7 +3236,7 @@ mod tests {
 
         assert!(
             Wrapper::push_from(&chain, peter)
-                .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(0))
+                .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(u64::MAX))
                 .get()
                 .is_err(),
             "a cost of 100 must not clear Alice's 99 line to Peter"
@@ -3068,7 +3246,7 @@ mod tests {
         assert_eq!(exp(&chain, alice, peter, usd), 0);
 
         Wrapper::push_from(&chain, peter)
-            .buy_claim(alice, bob, usd, Quantity::new(99), Quantity::new(0))
+            .buy_claim(alice, bob, usd, Quantity::new(99), Quantity::new(u64::MAX))
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 1);
         assert_eq!(exp(&chain, peter, bob, usd), 99);
@@ -3076,7 +3254,7 @@ mod tests {
 
         assert!(
             Wrapper::push_from(&chain, peter)
-                .buy_claim(alice, bob, usd, Quantity::new(1), Quantity::new(0))
+                .buy_claim(alice, bob, usd, Quantity::new(1), Quantity::new(u64::MAX))
                 .get()
                 .is_err(),
             "Alice's line to Peter is full"
@@ -3118,7 +3296,7 @@ mod tests {
 
         assert!(
             Wrapper::push_from(&chain, peter)
-                .buy_claim(alice, bob, usd, Quantity::new(150), Quantity::new(0))
+                .buy_claim(alice, bob, usd, Quantity::new(150), Quantity::new(u64::MAX))
                 .get()
                 .is_err(),
             "only 100 of the cost unwinds; the other 50 needs Alice's line"
@@ -3128,7 +3306,7 @@ mod tests {
         assert_eq!(exp(&chain, peter, alice, usd), 100);
 
         Wrapper::push_from(&chain, peter)
-            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(0))
+            .buy_claim(alice, bob, usd, Quantity::new(100), Quantity::new(u64::MAX))
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 50);
         assert_eq!(exp(&chain, peter, bob, usd), 100);

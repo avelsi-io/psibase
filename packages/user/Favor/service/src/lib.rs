@@ -3,6 +3,8 @@ mod iso4217;
 pub mod math;
 /// Off-chain path discovery for multi-hop `path_pay` (TokenSwap-style search).
 pub mod path_find;
+/// One pricing walk for a path, shared by the chain and the search.
+pub mod pricing;
 /// Sealed route envelopes. Search stays in the query service.
 pub mod route;
 pub mod tables;
@@ -13,7 +15,7 @@ pub mod service {
         assert_account_exists, emit_pair_activity, path_required_send, pay_from_vault, run_path,
         vault_balance, ActivityKind, Asset, BookAuth, CashQuote, ClaimOffer, Connection,
         FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow, InitTable, Pair, PayAuth,
-        PayRequest, RouteKey, RouteKeyTable, TokenRelay,
+        PayRequest, RouteKey, RouteKeyTable, Row, TokenRelay,
     };
     use psibase::{
         services::events,
@@ -168,7 +170,7 @@ pub mod service {
     #[action]
     fn rm_bk_ath(creditor: AccountNumber, asset_id: u16) {
         let debtor = get_sender();
-        BookAuth::get_assert(debtor, creditor, asset_id).remove();
+        BookAuth::get_assert(debtor, creditor, asset_id).erase();
         emit_pair_activity(
             debtor,
             debtor,
@@ -279,13 +281,13 @@ pub mod service {
             next_hop != ForwardOffer::GLOBAL,
             "use rm_glb_fwd for global forward offer"
         );
-        ForwardOffer::get_assert(get_sender(), next_hop, asset_id).remove();
+        ForwardOffer::get_assert(get_sender(), next_hop, asset_id).erase();
     }
 
     /// Remove a **global** path-forward offer.
     #[action]
     fn rm_glb_fwd(asset_id: u16) {
-        ForwardOffer::get_assert(get_sender(), ForwardOffer::GLOBAL, asset_id).remove();
+        ForwardOffer::get_assert(get_sender(), ForwardOffer::GLOBAL, asset_id).erase();
     }
 
     /// Set `allow_unknown` on a posted path-forward offer (`next_hop` 0 = global).
@@ -351,14 +353,13 @@ pub mod service {
             debtor != ClaimOffer::GLOBAL,
             "use rm_glb_buy for global buy offer"
         );
-        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::BUY).remove();
+        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::BUY).erase();
     }
 
     /// Remove a **global** buy offer.
     #[action]
     fn rm_glb_buy(asset_id: u16) {
-        ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::BUY)
-            .remove();
+        ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::BUY).erase();
     }
 
     /// Post/update a **specific** sell offer (`debtor` ≠ 0). Takers call
@@ -416,14 +417,14 @@ pub mod service {
             debtor != ClaimOffer::GLOBAL,
             "use rm_glb_sell for global sell offer"
         );
-        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::SELL).remove();
+        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::SELL).erase();
     }
 
     /// Remove a **global** sell offer.
     #[action]
     fn rm_glb_sell(asset_id: u16) {
         ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::SELL)
-            .remove();
+            .erase();
     }
 
     /// Seller (sender) sells claims on `debtor` to `buyer` under the buyer's
@@ -462,8 +463,9 @@ pub mod service {
     /// does not accept an unbacked IOU.
     ///
     /// `max_cost` is the cap the buyer signs on the new claim they owe the
-    /// seller. A positive bound rejects a replaced offer that costs more.
-    /// Zero does not cap.
+    /// seller, and rejects a replaced offer that costs more. Zero is
+    /// refused: the seller can replace their offer before this lands, so an
+    /// uncapped debt is never the default.
     #[action]
     fn buy_claim(
         seller: AccountNumber,
@@ -528,7 +530,7 @@ pub mod service {
     /// Remove one side of a from→to quote.
     #[action]
     fn rm_fx_ofr(from_asset: u16, to_asset: u16, poster_is_creditor: bool) {
-        FxOffer::get_assert(get_sender(), from_asset, to_asset, poster_is_creditor).remove();
+        FxOffer::get_assert(get_sender(), from_asset, to_asset, poster_is_creditor).erase();
     }
 
     /// Post a constant-product relay between two Favor assets.
@@ -548,7 +550,7 @@ pub mod service {
     fn rm_relay(asset_a: u16, asset_b: u16) {
         FavorRelay::get(get_sender(), asset_a, asset_b)
             .expect("relay not found")
-            .remove();
+            .erase();
     }
 
     /// Post a Favor↔token relay. `reserve_favor` is the virtual Favor reserve.
@@ -664,7 +666,7 @@ pub mod service {
     /// Remove a cash quote.
     #[action]
     fn rm_csh_qte(asset_id: u16, token_id: u32, is_out: bool) {
-        CashQuote::get_assert(get_sender(), asset_id, token_id, is_out).remove();
+        CashQuote::get_assert(get_sender(), asset_id, token_id, is_out).erase();
     }
 
     /// Tokens in `owner`'s cash vault. Read-only. The query service cannot
@@ -1116,7 +1118,8 @@ pub mod service {
     }
 
     /// Pay the oldest due period. Sender is the payer or the payee.
-    /// The stored payer is drawn. This does not fulfill an invoice.
+    /// The stored payer is drawn. This does not fulfill an invoice. The
+    /// route starts and ends in the series asset; hops between may convert.
     ///
     /// The payer's run sends what delivers `amount`, fees included, up to
     /// `max_spend`. The payee's run sends exactly `amount`, quoted exact-in,

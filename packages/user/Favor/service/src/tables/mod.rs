@@ -16,10 +16,12 @@ mod pay_request;
 mod token_relay;
 mod vault;
 
+use psibase::{Table, TableRecord};
+
 pub use connection::Connection;
 pub(crate) use helpers::{
-    apply_hop_fee, apply_rate, apply_spread, emit_path_draw, expires_live, invert_hop_fee,
-    invert_rate, live_specific_or_global, now,
+    apply_hop_fee, apply_rate, apply_spread, emit_path_draw, expires_live, invert_hop_fee, live_at,
+    live_specific_or_global, now,
 };
 pub use helpers::{
     assert_account_exists, cash_sub, emit_pair_activity, relay_sub, ActivityKind, GLOBAL,
@@ -520,3 +522,50 @@ pub mod tables {
 }
 
 pub use tables::*;
+
+/// A row of one of the service's tables. Every table reads by primary key,
+/// saves and erases the same way, so its file only holds its own rules.
+pub(crate) trait Row: TableRecord + Sized {
+    /// The table the row is stored in.
+    type Table: Table<Self>;
+
+    /// The row with primary key `key`.
+    fn by_pk(key: &Self::PrimaryKey) -> Option<Self> {
+        Self::Table::read().get_index_pk().get(key)
+    }
+
+    /// Insert or replace this row.
+    fn save(&self) {
+        Self::Table::read_write().put(self).unwrap();
+    }
+
+    /// Delete this row. It is in hand, so a table with secondary keys does
+    /// not read it back first, as `Table::erase` does.
+    fn erase(&self) {
+        Self::Table::read_write().remove(self);
+    }
+}
+
+macro_rules! rows {
+    ($($row:ident in $table:ident),* $(,)?) => {
+        $(impl Row for $row {
+            type Table = $table;
+        })*
+    };
+}
+
+rows! {
+    Asset in AssetTable,
+    BookAuth in BookAuthTab,
+    CashQuote in CashQuoteTab,
+    ClaimOffer in ClaimOfferTab,
+    FavorInvite in FavorInviteTable,
+    FavorRelay in FavorRelayTable,
+    ForwardOffer in ForwardOfferTab,
+    FxOffer in FxOfferTab,
+    InitRow in InitTable,
+    Pair in PairTable,
+    PayAuth in PayAuthTab,
+    PayRequest in RequestTab,
+    TokenRelay in TokenRelayTable,
+}

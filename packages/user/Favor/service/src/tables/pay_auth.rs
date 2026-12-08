@@ -1,15 +1,11 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
-use super::{assert_account_exists, now, path_required_send, run_path, Connection};
-use crate::tables::tables::{Asset, InitRow, PathHop, PayAuth, PayAuthTab};
+use super::{assert_account_exists, now, path_required_send, run_path, Connection, Row};
+use crate::tables::tables::{Asset, InitRow, PathHop, PayAuth};
 
 impl PayAuth {
-    fn save(&self) {
-        PayAuthTab::read_write().put(self).unwrap();
-    }
-
     pub fn get(id: u32) -> Option<Self> {
-        PayAuthTab::read().get_index_pk().get(&id)
+        Self::by_pk(&id)
     }
 
     pub fn get_assert(id: u32) -> Self {
@@ -80,9 +76,13 @@ impl PayAuth {
             last.account == row.payee,
             "pay auth last hop must be the payee"
         );
+        // The payer is drawn in the first hop's asset and the payee is paid in
+        // the last hop's, which is where `max_spend` and `amount` apply. Hops
+        // between may convert at other accounts' offers. Every hop is priced
+        // at the quote, and a conversion does not change either end.
         assert!(
-            hops.iter().all(|hop| hop.asset_id == row.asset_id),
-            "pay auth hop asset must match"
+            hops[0].asset_id == row.asset_id && last.asset_id == row.asset_id,
+            "pay auth route must start and end in the series asset"
         );
         // The payer's run is her own route: she sends what delivers `amount`,
         // fees included, up to `max_spend`. The payee's run is a route she did
@@ -143,6 +143,6 @@ impl PayAuth {
         if !force_cancel && row.is_payable(now()) {
             panic!("pay auth has a due period");
         }
-        PayAuthTab::read_write().erase(&id);
+        row.erase();
     }
 }
