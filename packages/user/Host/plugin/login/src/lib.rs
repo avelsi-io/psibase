@@ -59,6 +59,11 @@ impl Admin for HostLogin {
         session::login(&user, &app, claim.as_ref())
     }
 
+    fn refresh(app: String, claim: Option<Claim>) -> Result<(), Error> {
+        check_caller(&["supervisor"], "refresh@host:login/admin");
+        session::refresh(&app, claim.as_ref())
+    }
+
     fn logout(app: String) {
         check_caller(&[HOST_APP], "logout@host:login/admin");
         session::logout(&app);

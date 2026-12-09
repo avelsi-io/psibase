@@ -25,6 +25,20 @@ pub(crate) fn login(user: &str, app: &str, claim: Option<&Claim>) -> Result<(), 
     Ok(())
 }
 
+/// Replaces the live token of `app`'s current user once it is no longer fresh.
+pub(crate) fn refresh(app: &str, claim: Option<&Claim>) -> Result<(), Error> {
+    let Some(user) = HostAccounts::get_current_user(app) else {
+        return Ok(());
+    };
+    let stale = HostAuth::get_active_query_token(app, &user).is_some()
+        && HostAuth::get_fresh_query_token(app, &user).is_none();
+    if stale {
+        let token = query_token::mint(app, &user, claim)?;
+        HostAuth::set_session(&user, app, &token);
+    }
+    Ok(())
+}
+
 /// Clears the current user of `app` if their session has expired.
 /// The cookie expires with the token, so it needs no clearing.
 pub(crate) fn clear_expired(app: &str) {

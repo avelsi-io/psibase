@@ -33,7 +33,7 @@ interface api {
     connect-account: func() -> result<_, error>;
 }
 
-/// Callable by host (and accounts for selected inventory cleanup).
+/// Callable by host (accounts for selected inventory cleanup, supervisor for `refresh`).
 interface admin {
     use host:types/types.{error, claim};
 
@@ -44,6 +44,15 @@ interface admin {
     /// mints one with `claim`, which comes from the user's auth service.
     /// `none` is for auth services that do not sign logins.
     login-to-app: func(user: string, app: string, claim: option<claim>) -> result<_, error>;
+
+    /// Replaces the current user's query token for `app` once it was
+    /// issued at least 24 hours ago, minting with `claim`.
+    ///
+    /// Does nothing when `app` has no current user or their token has expired.
+    /// On error, the existing token stays in place.
+    ///
+    /// Callable by `supervisor`.
+    refresh: func(app: string, claim: option<claim>) -> result<_, error>;
 
     /// Logs out the current user of the specified app.
     ///

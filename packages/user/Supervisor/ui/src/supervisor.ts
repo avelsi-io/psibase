@@ -293,7 +293,8 @@ export class Supervisor implements AppInterface {
         return { user, token };
     }
 
-    // Attaches the current user's claim to the open transaction.
+    // Attaches the current user's claim to the open transaction, then refreshes
+    //  their query token with that claim once the token is a day old.
     private authorizeCurrentUser(): void {
         const { user, token } = this.getSession();
         // Preload skips auth plugins for an expired session; the user must reconnect first.
@@ -306,9 +307,17 @@ export class Supervisor implements AppInterface {
         );
         assertTruthy(account, `Account ${user} not found`);
 
-        this.supervisorCall(
+        const claim = this.supervisorCall(
             getCallArgs(account.authService, "plugin", "session", "authorize", [
                 user,
+            ]),
+        );
+
+        assertTruthy(this.parentOrigination, "Parent origination corrupted");
+        this.supervisorCall(
+            getCallArgs("host", "login", "admin", "refresh", [
+                this.parentOrigination.app,
+                claim,
             ]),
         );
     }
@@ -542,11 +551,12 @@ export class Supervisor implements AppInterface {
             const callResult = this.call(args);
 
             // A transaction the user could not authorize is still submitted, and fails on chain.
+            // A failed refresh keeps the existing query token.
             try {
                 this.authorizeCurrentUser();
             } catch (e) {
                 console.error(
-                    "Failed to authorize the current user:",
+                    "Failed to authorize the current user or refresh their query token:",
                     getRecoverableError(e)?.message ?? e,
                 );
             }
