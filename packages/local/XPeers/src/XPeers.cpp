@@ -190,7 +190,6 @@ namespace
       {
          auth = authTable.get(peer);
       }
-      // Outside the body: the header is added once however often it runs
       if (auth)
       {
          request.headers.push_back({"Authorization", "Bearer " + auth->token});
@@ -211,7 +210,6 @@ namespace
             to<XHttp>().autoClose(*requestSocket, false);
          }
 
-         // hosts and peer are copied, not moved: the body may run again
          peers.put({.socket     = socket,
                     .peerSocket = -1,
                     .nodeId     = 0,
@@ -332,7 +330,7 @@ namespace
       }
    }
 
-   void updateHosts(HostIdTable& hostIds, PeerConnection& row, std::vector<std::string>&& hosts)
+   void updateHosts(HostIdTable& hostIds, PeerConnection& row, std::vector<std::string> hosts)
    {
       for (const auto& host : row.hosts)
       {
@@ -406,8 +404,7 @@ namespace
          auto row = table.get(socket).value();
          if (!row.fixedHosts())
          {
-            // A copy, not a move: the body may run again
-            updateHosts(hostIds, row, std::vector<std::string>{msg.hosts});
+            updateHosts(hostIds, row, msg.hosts);
             table.put(row);
             getDuplicates(table, hostIds, row, messages);
          }

@@ -107,9 +107,6 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       {
          flushTransactions(reverify, invalidated, verifyId);
       }
-      // Every pass of the body starts from the sequence that was read
-      // before it and from no result: a second pass must not start after
-      // the transaction the first one found.
       result.reset();
       auto sequence = std::max(nextSequence, invalidated.endSequence);
       auto table    = Subjective{}.open<PendingTransactionTable>();
@@ -353,9 +350,6 @@ namespace
 
          PSIBASE_SUBJECTIVE_TX
          {
-            // The body may run again (a commit that cannot apply a socket
-            // change returns false): each pass starts with nothing claimed,
-            // or a socket would be listed, and answered, once per pass.
             json_clients.clear();
             bin_clients.clear();
             if (auto row_opt = clients.get(id))
@@ -539,19 +533,17 @@ namespace
          }
          else
          {
-            // The body only takes the row; what depends on it (the count)
-            // is done once, after the commit.
-            psio::shared_view_ptr<TxFailedRecord> tx;
+            psio::shared_view_ptr<TxFailedRecord> failedTx;
             PSIBASE_SUBJECTIVE_TX
             {
-               tx = failedTxs.getView(id);
-               if (tx)
-                  failedTxs.remove(*tx);
+               failedTx = failedTxs.getView(id);
+               if (failedTx)
+                  failedTxs.remove(*failedTx);
             }
-            if (tx)
+            if (failedTx)
             {
-               traceView.emplace(tx->trace());
-               traceStorage = std::move(tx).shared_data()
+               traceView.emplace(failedTx->trace());
+               traceStorage = std::move(failedTx).shared_data();
                ++stats.failed;
             }
          }
@@ -828,8 +820,6 @@ void RTransact::onBlock()
    std::size_t                       i = 0;
    for (auto id : txids)
    {
-      // Set by every pass of the body; the list is appended to once, after
-      // the commit.
       bool hasClient = false;
       PSIBASE_SUBJECTIVE_TX
       {
@@ -888,7 +878,7 @@ void RTransact::onVerify(std::uint64_t                      id,
             if (auto* vid = std::get_if<std::uint64_t>(&v))
             {
                if (*vid == id)
-                  v = token.value();  // a copy: the body may run again
+                  v = token.value();
                else
                   ready = false;
             }

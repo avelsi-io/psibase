@@ -70,9 +70,7 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
       }
       auto package =
           psio::convert_from_json<LocalPackage>(std::string(req.body.begin(), req.body.end()));
-      auto pendingTable = open<PendingLocalPackagesTable>();
-      // Built before the body, which may run again and would then put a
-      // row of moved-from members.
+      auto                pendingTable = open<PendingLocalPackagesTable>();
       PendingLocalPackage pending{
           .name        = std::move(package.name),
           .version     = std::move(package.version),

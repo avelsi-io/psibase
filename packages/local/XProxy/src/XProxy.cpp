@@ -125,8 +125,8 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest req, std::optional<std::in
             std::string_view msg = "Content-Type must be application/json\n";
             return makeError(HttpStatus::unsupportedMediaType, msg);
          }
-         auto originSubdomain = psio::convert_from_json<AccountNumber>(
-             std::string(req.body.begin(), req.body.end()));
+         auto originSubdomain =
+             psio::convert_from_json<AccountNumber>(std::string(req.body.begin(), req.body.end()));
          auto table = open<OriginServerTable>();
          PSIBASE_SUBJECTIVE_TX
          {
@@ -154,9 +154,8 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest req, std::optional<std::in
          req.removeCookie("__HOST-SESSION");
          req.removeCookie("SESSION");
          std::erase_if(req.headers, [](auto& header) { return header.matches("authorization"); });
-         auto reply = from(HttpServer::service)
-                          .to<ServerInterface>(*registered)
-                          .serveSys(req, socket, user);
+         auto reply =
+             from(HttpServer::service).to<ServerInterface>(*registered).serveSys(req, socket, user);
 
          if (!to<XHttp>().takeSocket(*socket, false))
             return {};
@@ -214,9 +213,7 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest req, std::optional<std::in
 void XProxy::onReply(std::int32_t socket, psibase::HttpReply reply)
 {
    check(getSender() == XHttp::service, "Wrong sender");
-   auto table = open<ProxyTable>();
-   // The reply is sent once, after the commit: a send is not undone when the
-   // body runs again.
+   auto                    table = open<ProxyTable>();
    std::optional<ProxyRow> row;
    PSIBASE_SUBJECTIVE_TX
    {
@@ -268,7 +265,6 @@ void XProxy::onError(std::int32_t socket, std::optional<psibase::HttpReply> repl
       std::string_view msg{"Bad Gateway"};
       reply = makeError(HttpStatus::badGateway, msg);
    }
-   // As in onReply: the reply is sent once, after the commit.
    std::optional<ProxyRow> row;
    PSIBASE_SUBJECTIVE_TX
    {
