@@ -19,6 +19,8 @@ type TextFieldProps = Omit<
     description?: string;
     startContent?: React.ReactNode;
     endContent?: React.ReactNode;
+    /** Rewrites the value before it is stored, for example lowercasing an account name. */
+    normalize?: (value: string) => string;
 };
 
 export const TextField = ({
@@ -27,6 +29,7 @@ export const TextField = ({
     rightLabel,
     startContent,
     endContent,
+    normalize,
     ...props
 }: TextFieldProps) => {
     const field = useFieldContext<string>();
@@ -51,7 +54,24 @@ export const TextField = ({
                 value={field.state.value}
                 name={field.name}
                 onChange={(e) => {
-                    field.handleChange(e.target.value);
+                    const input = e.currentTarget;
+                    const raw = input.value;
+                    const composing =
+                        "isComposing" in e.nativeEvent &&
+                        Boolean(e.nativeEvent.isComposing);
+                    const next = normalize && !composing ? normalize(raw) : raw;
+                    const start = input.selectionStart;
+                    const end = input.selectionEnd;
+                    field.handleChange(next);
+                    // Case folding keeps the same length, but React still
+                    // drops the caret to the end when the controlled value
+                    // differs from what the keypress inserted.
+                    if (next !== raw && start !== null && end !== null) {
+                        const delta = next.length - raw.length;
+                        requestAnimationFrame(() => {
+                            input.setSelectionRange(start + delta, end + delta);
+                        });
+                    }
                 }}
                 onBlur={field.handleBlur}
                 aria-invalid={isError && isTouched}

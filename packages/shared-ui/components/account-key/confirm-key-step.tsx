@@ -125,7 +125,9 @@ export const ConfirmKeyStep = ({
                 }}
                 className="flex flex-col gap-6"
             >
-                <CardContent className={`flex flex-col ${contentClassName ?? ""}`}>
+                <CardContent
+                    className={`flex flex-col ${contentClassName ?? ""}`}
+                >
                     <div className="mb-6 flex-1 space-y-2">
                         <CardTitle className="text-3xl font-normal">
                             {title ?? "Sign in"}
@@ -158,6 +160,10 @@ export const ConfirmKeyStep = ({
                                         type="password"
                                         label="Private key"
                                         placeholder="Private key"
+                                        autoComplete="off"
+                                        autoCapitalize="none"
+                                        autoCorrect="off"
+                                        spellCheck={false}
                                     />
                                 );
                             }}

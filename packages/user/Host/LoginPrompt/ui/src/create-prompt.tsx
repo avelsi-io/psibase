@@ -45,9 +45,9 @@ import { Spinner } from "@shared/shadcn/ui/spinner";
 
 import { Loader } from "./components/create-prompt/loader";
 import { useConnectAccount } from "./hooks/use-connect-account";
-import { loginPromptCall } from "./lib/login-prompt";
 import { useCreateAccount } from "./hooks/use-create-account";
 import { usePurchaseAccount } from "./hooks/use-purchase-account";
+import { loginPromptCall } from "./lib/login-prompt";
 
 export const CreatePrompt = () => {
     const queryClient = useQueryClient();
@@ -383,8 +383,12 @@ export const CreatePrompt = () => {
                                         label="Account name"
                                         placeholder="Account name"
                                         autoComplete="off"
+                                        autoCapitalize="none"
                                         autoCorrect="off"
                                         spellCheck={false}
+                                        normalize={(value) =>
+                                            value.toLowerCase()
+                                        }
                                         endContent={priceEndContent()}
                                     />
                                 )}
