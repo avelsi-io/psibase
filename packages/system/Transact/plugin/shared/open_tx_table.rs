@@ -47,6 +47,9 @@ impl OpenTx {
 
     pub(crate) fn add_claim(claim: Claim) {
         let mut claims: Vec<Claim> = load(CLAIMS).unwrap_or_default();
+        if claims.contains(&claim) {
+            return;
+        }
         claims.push(claim);
         store(CLAIMS, &claims);
     }

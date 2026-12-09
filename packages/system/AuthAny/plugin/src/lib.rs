@@ -4,21 +4,10 @@ mod errors;
 use errors::ErrorType::Unauthorized;
 
 use bindings::exports::auth_any::plugin::session::Guest as Session;
-use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 use bindings::host::client::api as Client;
-use bindings::host::types::types::{self as CommonTypes, Pem};
+use bindings::host::types::types::{self as CommonTypes, Claim, Pem};
 
 struct AuthAny;
-
-impl HookUserAuth for AuthAny {
-    fn on_user_auth_claim(_: String) -> Result<Option<Claim>, CommonTypes::Error> {
-        Ok(None)
-    }
-
-    fn on_user_auth_proof(_: String, _: Vec<u8>) -> Result<Option<Proof>, CommonTypes::Error> {
-        Ok(None)
-    }
-}
 
 impl Session for AuthAny {
     fn import_credential(
@@ -31,9 +20,9 @@ impl Session for AuthAny {
         Ok(())
     }
 
-    fn login_claim(_account_name: String) -> Result<Option<Claim>, CommonTypes::Error> {
-        if Client::get_sender() != "host" {
-            return Err(Unauthorized("session::login_claim").into());
+    fn authorize(_account_name: String) -> Result<Option<Claim>, CommonTypes::Error> {
+        if !matches!(Client::get_sender().as_str(), "host" | "supervisor") {
+            return Err(Unauthorized("session::authorize").into());
         }
         Ok(None)
     }

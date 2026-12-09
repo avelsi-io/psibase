@@ -54,7 +54,9 @@ interface api {
     /// `host:crypto/keyvault.import-key-transient`) must contain the matching
     /// private key.
     ///
-    /// May be called any number of times during transaction construction.
+    /// May be called any number of times during transaction construction. A
+    /// claim with the same verify service and raw data as one already attached
+    /// is skipped.
     add-signature: func(claim: claim) -> result<_, error>;
 
     /// Set or clear the propose-latch.
@@ -119,20 +121,6 @@ world imports {
 //   - The transact plugin will always call the hook handler at:
 //     `<service>:plugin/transact-hook-<hook_name>`
 //     Therefore, If you use any of these hooks, your plugin must be called "plugin".
-
-// All user auth service plugins must include this world.
-world hook-user-auth {
-    export transact-hook-user-auth: interface {
-        use host:types/types.{error, claim};
-        use types.{proof};
-
-        /// Gets the claim needed to satisfy the authorization of the logged-in user
-        on-user-auth-claim: func(account-name: string) -> result<option<claim>, error>;
-
-        /// Provides proof of the user claim.
-        on-user-auth-proof: func(account-name: string, transaction-hash: list<u8>) -> result<option<proof>, error>;
-    }
-}
 
 world hook-actions-sender {
     import hooks;

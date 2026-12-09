@@ -1,5 +1,4 @@
 use crate::bindings::host::http::api as Server;
-use crate::bindings::host::client::api as Client;
 use crate::bindings::host::types::types as CommonTypes;
 use crate::bindings::host::types::types::Pem;
 use crate::errors::ErrorType::*;
@@ -52,8 +51,4 @@ pub fn get_accounts_with_key(public_key: &str) -> Result<Vec<String>, CommonType
         }
     }
     Ok(accounts)
-}
-
-pub fn from_transact() -> bool {
-    Client::get_sender() == psibase::services::transact::SERVICE.to_string()
 }

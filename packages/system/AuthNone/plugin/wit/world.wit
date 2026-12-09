@@ -6,8 +6,8 @@ interface session {
     /// Always fails: `auth-none` accounts cannot be added to a device.
     import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
 
-    /// Always fails: `auth-none` accounts cannot log in.
-    login-claim: func(account-name: string) -> result<option<claim>, error>;
+    /// Always fails: `auth-none` accounts cannot authorize transactions or log in.
+    authorize: func(account-name: string) -> result<option<claim>, error>;
 }
 
 world imports {

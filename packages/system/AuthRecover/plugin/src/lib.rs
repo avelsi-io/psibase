@@ -6,12 +6,11 @@ use helpers::*;
 use bindings::exports::auth_recover::plugin::{
     actions::Guest as Actions, keyvault::Guest as KeyVault, session::Guest as Session,
 };
-use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 use psibase_plugin::host::client;
 
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::transact::plugin::api as Transact;
-use psibase_plugin::types as HostTypes;
+use psibase_plugin::types::{self as HostTypes, Claim};
 
 use psibase::services::auth_recover::Wrapper as MyService;
 use psibase_plugin::{
@@ -38,29 +37,6 @@ impl TrustConfig for AuthRecoverPlugin {
     }
 }
 
-impl HookUserAuth for AuthRecoverPlugin {
-    fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
-        if !from_transact() {
-            return Err(ErrorType::Unauthorized("on_user_auth_claim").into());
-        }
-
-        Ok(Some(pubkey_claim(&account_name)?))
-    }
-
-    fn on_user_auth_proof(
-        account_name: String,
-        transaction_hash: Vec<u8>,
-    ) -> Result<Option<Proof>, HostTypes::Error> {
-        if !from_transact() {
-            return Err(ErrorType::Unauthorized("get_proofs").into());
-        }
-
-        let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
-        let signature = HostCrypto::sign(&transaction_hash, &public_key)?;
-        Ok(Some(Proof { signature }))
-    }
-}
-
 impl Session for AuthRecoverPlugin {
     fn import_credential(
         account_name: String,
@@ -77,14 +53,14 @@ impl Session for AuthRecoverPlugin {
         Ok(())
     }
 
-    fn login_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
-        if client::get_sender() != "host" {
-            return Err(ErrorType::Unauthorized("session::login_claim").into());
+    fn authorize(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
+        if !matches!(client::get_sender().as_str(), "host" | "supervisor") {
+            return Err(ErrorType::Unauthorized("session::authorize").into());
         }
 
-        // Only for minting the query token; transactions still take the user
-        // claim from hook-user-auth.
-        Ok(Some(pubkey_claim(&account_name)?))
+        let claim = pubkey_claim(&account_name)?;
+        Transact::add_signature(&claim)?;
+        Ok(Some(claim))
     }
 }
 

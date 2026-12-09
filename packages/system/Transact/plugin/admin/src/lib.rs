@@ -63,16 +63,14 @@ impl Admin for TransactAdmin {
         VirtualServer::auto_fill_gas_tank(&actions[0].sender.to_string())?;
         actions.extend(take_open_actions()?);
 
-        let (tx, extra_claims) = make_transaction(actions, 3);
+        let tx = make_transaction(actions, 3);
 
+        let packed_tx = tx.packed();
         let signed_tx = SignedTransaction {
-            transaction: Hex::from(tx.packed()),
-            proofs: get_proofs(&Sha256::digest(&tx.packed()).into(), &extra_claims)?,
+            proofs: get_proofs(&Sha256::digest(&packed_tx).into(), &tx.claims)?,
+            transaction: Hex::from(packed_tx),
             subjectiveData: None,
         };
-        if signed_tx.proofs.len() != tx.claims.len() {
-            return Err(ClaimProofMismatch.into());
-        }
 
         // TODO (idea): on_hook_pre_publish(signed_tx) -> bool
         // Could allow a user to inspect a final transaction rather than publish

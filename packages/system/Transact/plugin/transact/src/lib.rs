@@ -53,13 +53,14 @@ psibase::define_trust! {
 //                                    otherwise the logged-in user is used by default.
 // 4. add-signature                 - callers may append extra claims (e.g. invite credentials)
 //
-// 5. finish-tx
-// 6.   on-user-claim               - the user auth plugin adds the user claim
-// 7.   construct transaction       - includes any claims from add-signature
+// 5. session.authorize             - the supervisor has the logged-in user's auth plugin
+//                                    attach the user claim via add-signature
+//
+// 6. finish-tx
+// 7.   construct transaction       - the claims are exactly those from add-signature
 // 8.   hash-transaction
-// 9.   on-user-auth-proof          - the user auth plugin adds the user proof
-// 10.  sign extra claims           - proofs for add-signature claims via host:crypto
-// 11.  publish transaction
+// 9.   sign claims                 - one proof per claim via host:crypto
+// 10.  publish transaction
 
 struct TransactPlugin {}
 

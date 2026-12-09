@@ -43,12 +43,12 @@ impl AuthService {
         }
     }
 
-    fn login_claim(&self, account: &str) -> Result<Option<Claim>, Error> {
+    fn authorize(&self, account: &str) -> Result<Option<Claim>, Error> {
         match self {
-            Self::AuthSig => AuthSig::login_claim(account),
-            Self::AuthAny => AuthAny::login_claim(account),
-            Self::AuthNone => AuthNone::login_claim(account),
-            Self::AuthRecover => AuthRecover::login_claim(account),
+            Self::AuthSig => AuthSig::authorize(account),
+            Self::AuthAny => AuthAny::authorize(account),
+            Self::AuthNone => AuthNone::authorize(account),
+            Self::AuthRecover => AuthRecover::authorize(account),
         }
     }
 }
@@ -79,8 +79,9 @@ pub fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, 
     }
 }
 
-/// Logs `account` into `app` with the login claim from the account's auth service.
+/// Attaches `account`'s claim to the open transaction and logs `account` into
+/// `app` with that claim.
 pub fn login(account: &str, app: &str) -> Result<(), Error> {
-    let claim = AuthService::of(account)?.login_claim(account)?;
+    let claim = AuthService::of(account)?.authorize(account)?;
     HostLoginAdmin::login_to_app(account, app, claim.as_ref())
 }

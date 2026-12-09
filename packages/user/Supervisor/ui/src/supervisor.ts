@@ -293,6 +293,26 @@ export class Supervisor implements AppInterface {
         return { user, token };
     }
 
+    // Attaches the current user's claim to the open transaction.
+    private authorizeCurrentUser(): void {
+        const { user, token } = this.getSession();
+        // Preload skips auth plugins for an expired session; the user must reconnect first.
+        if (!user || !token) {
+            return;
+        }
+
+        const account = this.supervisorCall(
+            getCallArgs("accounts", "query", "api", "get-account", [user]),
+        );
+        assertTruthy(account, `Account ${user} not found`);
+
+        this.supervisorCall(
+            getCallArgs(account.authService, "plugin", "session", "authorize", [
+                user,
+            ]),
+        );
+    }
+
     // Cleanly tear down the supervisor, free any resources, etc.
     private shutdown(): string[] {
         return this.plugins.disposeAll();
@@ -520,6 +540,16 @@ export class Supervisor implements AppInterface {
             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
             //   preloaded.
             const callResult = this.call(args);
+
+            // A transaction the user could not authorize is still submitted, and fails on chain.
+            try {
+                this.authorizeCurrentUser();
+            } catch (e) {
+                console.error(
+                    "Failed to authorize the current user:",
+                    getRecoverableError(e)?.message ?? e,
+                );
+            }
 
             // Closes the current tx context. If actions were added, tx is submitted.
             const txResult = this.supervisorCall(

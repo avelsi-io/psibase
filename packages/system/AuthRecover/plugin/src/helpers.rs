@@ -1,9 +1,8 @@
-use crate::bindings::exports::transact_hook_user_auth::Claim;
 use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::errors::ErrorType::*;
-use psibase_plugin::host::{client, server};
+use psibase_plugin::host::server;
 use psibase_plugin::types as CommonTypes;
-use psibase_plugin::types::Pem;
+use psibase_plugin::types::{Claim, Pem};
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug)]
@@ -48,8 +47,4 @@ pub fn to_claim(pubkey: Vec<u8>) -> Claim {
 
 pub fn pubkey_claim(account_name: &str) -> Result<Claim, CommonTypes::Error> {
     Ok(to_claim(HostCrypto::to_der(&get_pubkey(account_name)?)?))
-}
-
-pub fn from_transact() -> bool {
-    client::get_sender() == psibase::services::transact::SERVICE.to_string()
 }

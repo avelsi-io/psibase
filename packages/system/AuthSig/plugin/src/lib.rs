@@ -12,7 +12,7 @@ use trust::*;
 use bindings::host::client::api as Client;
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::host::types::types as HostTypes;
-use bindings::host::types::types::{Keypair, Pem};
+use bindings::host::types::types::{Claim, Keypair, Pem};
 use bindings::transact::plugin::api as Transact;
 
 // Exported interfaces
@@ -20,7 +20,6 @@ use bindings::exports::auth_sig::plugin::{
     actions::Guest as Actions, api::Guest as Api, keyvault::Guest as KeyVault,
     queries::Guest as Queries, session::Guest as Session,
 };
-use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
 // Services
 use psibase::services::auth_sig::action_structs as MyService;
@@ -54,34 +53,11 @@ psibase::define_trust! {
 
 struct AuthSig;
 
-fn pubkey_claim(account_name: &str) -> Result<Claim, Error> {
+fn pubkey_claim(account_name: &str) -> Result<Claim, HostTypes::Error> {
     Ok(Claim {
         verify_service: psibase::services::verify_sig::SERVICE.to_string(),
         raw_data: AuthSig::to_der(get_pubkey(account_name)?)?,
     })
-}
-
-impl HookUserAuth for AuthSig {
-    fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, Error> {
-        if !from_transact() {
-            return Err(Unauthorized("on_user_auth_claim".to_string()).into());
-        }
-
-        Ok(Some(pubkey_claim(&account_name)?))
-    }
-
-    fn on_user_auth_proof(
-        account_name: String,
-        transaction_hash: Vec<u8>,
-    ) -> Result<Option<Proof>, Error> {
-        if !from_transact() {
-            return Err(Unauthorized("get_proofs".to_string()).into());
-        }
-
-        let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
-        let signature = AuthSig::sign(transaction_hash, public_key)?;
-        Ok(Some(Proof { signature }))
-    }
 }
 
 impl Session for AuthSig {
@@ -97,14 +73,14 @@ impl Session for AuthSig {
         Ok(())
     }
 
-    fn login_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
-        if Client::get_sender() != "host" {
-            return Err(Unauthorized("session::login_claim".to_string()).into());
+    fn authorize(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
+        if !matches!(Client::get_sender().as_str(), "host" | "supervisor") {
+            return Err(Unauthorized("session::authorize".to_string()).into());
         }
 
-        // Only for minting the query token; transactions still take the user
-        // claim from hook-user-auth.
-        Ok(Some(pubkey_claim(&account_name)?))
+        let claim = pubkey_claim(&account_name)?;
+        Transact::add_signature(&claim)?;
+        Ok(Some(claim))
     }
 }
 

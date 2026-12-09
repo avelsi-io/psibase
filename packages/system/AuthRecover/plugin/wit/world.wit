@@ -42,10 +42,11 @@ interface session {
     /// Can only be called by `host`.
     import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
 
-    /// Returns the claim that signs `account-name`'s login.
+    /// Attaches the user's claim to the open transaction and returns it, so the
+    /// host can mint or refresh the user's query token.
     ///
-    /// Can only be called by `host`.
-    login-claim: func(account-name: string) -> result<option<claim>, error>;
+    /// Callable by `host` and `supervisor`.
+    authorize: func(account-name: string) -> result<option<claim>, error>;
 }
 
 world imports {

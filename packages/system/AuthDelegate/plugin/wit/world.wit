@@ -27,7 +27,7 @@ interface session {
     import-credential: func(account-name: string, private-key: pem) -> result<_, error>;
 
     /// Not yet implemented.
-    login-claim: func(account-name: string) -> result<option<claim>, error>;
+    authorize: func(account-name: string) -> result<option<claim>, error>;
 }
 
 world imports {

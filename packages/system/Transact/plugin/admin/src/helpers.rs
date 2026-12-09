@@ -1,10 +1,7 @@
-use crate::bindings::accounts::query::api::get_account;
 use crate::bindings::host::accounts::api::get_current_user;
 use crate::bindings::host::crypto::keyvault as HostCrypto;
 use crate::bindings::host::http::api as Server;
-use crate::bindings::host::types::types::{self as HostTypes, BodyTypes, PluginRef};
-use crate::bindings::transact::admin::hook_handlers::*;
-use crate::bindings::transact::plugin::types::{Claim, Proof};
+use crate::bindings::host::types::types::{self as HostTypes, BodyTypes};
 use crate::errors::ErrorType::*;
 use crate::open_tx_table::OpenTx;
 use crate::types::FromExpirationTime;
@@ -16,46 +13,14 @@ fn sign_with_claim(claim: &psibase::Claim, tx_hash: &[u8]) -> Result<Vec<u8>, Ho
     HostCrypto::sign(tx_hash, &claim.rawData)
 }
 
-impl From<Claim> for psibase::Claim {
-    fn from(claim: Claim) -> Self {
-        psibase::Claim {
-            service: claim.verify_service.parse().unwrap(),
-            rawData: Hex::from(claim.raw_data.clone()),
-        }
-    }
-}
-
-fn user_auth_claim(user: &str) -> Result<Option<Claim>, HostTypes::Error> {
-    let auth_service_acc = get_account(&user.to_string())?.unwrap().auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
-    on_user_auth_claim(plugin_ref, user)
-}
-
-fn user_auth_proof(user: &str, tx_hash: &[u8; 32]) -> Result<Option<Proof>, HostTypes::Error> {
-    let auth_service_acc = get_account(&user.to_string())?.unwrap().auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
-    on_user_auth_proof(plugin_ref, user, tx_hash)
-}
-
 pub fn get_proofs(
     tx_hash: &[u8; 32],
-    extra_claims: &[psibase::Claim],
+    claims: &[psibase::Claim],
 ) -> Result<Vec<Hex<Vec<u8>>>, HostTypes::Error> {
-    // User auth claims come from hook-user-auth. Extra signatures added via
-    // add-signature (e.g. invite credentials) are appended after.
-    let mut proofs = vec![];
-
-    if let Some(user) = get_current_user() {
-        if let Some(proof) = user_auth_proof(&user, tx_hash)? {
-            proofs.push(Hex::from(proof.signature));
-        }
-    }
-
-    for claim in extra_claims {
-        proofs.push(Hex::from(sign_with_claim(claim, tx_hash)?));
-    }
-
-    Ok(proofs)
+    claims
+        .iter()
+        .map(|claim| sign_with_claim(claim, tx_hash).map(Hex::from))
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -111,27 +76,13 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
     Ok(OpenTx::take_actions())
 }
 
-pub fn make_transaction(
-    actions: Vec<psibase::Action>,
-    expiration_seconds: u64,
-) -> (Transaction, Vec<psibase::Claim>) {
-    let extra_claims = OpenTx::take_claims();
-    let mut claims = Vec::new();
-
-    if let Some(user) = get_current_user() {
-        if let Some(claim) = user_auth_claim(&user).expect("Failed to retrieve user auth claim") {
-            claims.push(psibase::Claim::from(claim));
-        }
-    }
-
-    claims.extend(extra_claims.iter().cloned());
-
+pub fn make_transaction(actions: Vec<psibase::Action>, expiration_seconds: u64) -> Transaction {
     let tapos = Tapos::from_expiration_time(expiration_seconds);
 
     let t = Transaction {
         tapos,
         actions,
-        claims,
+        claims: OpenTx::take_claims(),
     };
 
     let simple_tx: SimpleTx = t.clone().into();
@@ -140,7 +91,7 @@ pub fn make_transaction(
         serde_json::to_string_pretty(&simple_tx).unwrap()
     );
 
-    (t, extra_claims)
+    t
 }
 
 pub trait Publish {
