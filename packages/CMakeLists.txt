@@ -56,6 +56,12 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(TokenStream)
     add_usr_cargo_psibase_test(TokenSwap)
     add_usr_cargo_psibase_test(Tokens)
+
+    add_test(
+        NAME supervisor-ui-vitest
+        COMMAND yarn workspace @psibase/supervisor-ui test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
 endif()
 
 if(DEFINED IS_WASM)
