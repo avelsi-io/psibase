@@ -299,9 +299,123 @@ pub fn try_invert_hop_fee(amount_out: u64, fee_fixed: u64, fee_percent_ppm: u32)
     })
 }
 
+/// `a * b / c`, rounded down. `None` on a zero `c` or a result past `u64`.
+fn mul_div(a: u64, b: u64, c: u64) -> Option<u64> {
+    if c == 0 {
+        return None;
+    }
+    u64::try_from((a as u128).checked_mul(b as u128)? / c as u128).ok()
+}
+
+
+/// The `shares / total` slice of `amount`, rounded down. What a holder of
+/// `shares` is entitled to of a pool's tokens or of its Favor reserve.
+pub fn pool_slice(amount: u64, shares: u64, total_shares: u64) -> Option<u64> {
+    mul_div(amount, shares, total_shares)
+}
+
+/// Shares and virtual Favor that adding `tokens_in` to a pool creates, at the
+/// pool's price. Both round down, so the pool keeps the fraction and the
+/// price moves by no more than rounding. `None` when either is zero.
+pub fn pool_deposit(
+    total_shares: u64,
+    tokens_held: u64,
+    reserve_favor: u64,
+    tokens_in: u64,
+) -> Option<(u64, u64)> {
+    let shares = mul_div(total_shares, tokens_in, tokens_held)?;
+    let favor = mul_div(reserve_favor, tokens_in, tokens_held)?;
+    (shares > 0 && favor > 0).then_some((shares, favor))
+}
+
+/// Pay `owed` Favor with pool shares: the shares to move from the provider to
+/// the owner, and what they do not cover.
+///
+/// Each share moved discharges `reserve_favor / total_shares` of the debt:
+/// its tokens are worth that at the pool's price, and its slice of the Favor
+/// reserve leaves with it. The shares round up, so the owner is never paid
+/// short by rounding. When the provider's shares are not enough, all of them
+/// move and the rest of `owed` is returned as the shortfall. That includes a
+/// debt so large the shares it would take do not fit in `u64`. If the shares
+/// are worth nothing at the pool's price once rounded, none move: giving up
+/// every token for no credit is worse than booking the debt alone. `None`
+/// only for an empty reserve or share count.
+pub fn pool_pay_in_shares(
+    owed: u64,
+    shares: u64,
+    total_shares: u64,
+    reserve_favor: u64,
+) -> Option<(u64, u64)> {
+    if reserve_favor == 0 || total_shares == 0 {
+        return None;
+    }
+    // u64 * u64 fits u128, so only the comparison can fall outside u64.
+    let need = (owed as u128 * total_shares as u128).div_ceil(reserve_favor as u128);
+    if need <= shares as u128 {
+        return Some((need as u64, 0));
+    }
+    let covered = mul_div(shares, reserve_favor, total_shares)?;
+    if covered == 0 {
+        return Some((0, owed));
+    }
+    Some((shares, owed.saturating_sub(covered)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 200 tokens and 200 Favor in 200 shares. Adding 100 tokens adds 100
+    /// shares and 100 Favor, so the price stays 1.
+    #[test]
+    fn pool_deposit_keeps_the_price() {
+        assert_eq!(pool_deposit(200, 200, 200, 100), Some((100, 100)));
+        // 300 tokens and 133 Favor after a dump: the same 100 tokens buy
+        // fewer shares and less Favor.
+        assert_eq!(pool_deposit(200, 300, 133, 100), Some((66, 44)));
+        // Too small to make a share or a unit of Favor.
+        assert_eq!(pool_deposit(200, 300_000, 200, 1), None);
+        assert_eq!(pool_deposit(200, 0, 200, 1), None);
+    }
+
+    /// A debt the shares can cover is paid with just enough of them, rounded
+    /// up. 300 tokens / 13_333 Favor (two decimals), 200 shares, a provider
+    /// with 100 shares settled at a slice of 10_000. Their
+    /// slice is 6_666, so they owe 3_334. Paying in shares moves 51 of their
+    /// 100 (50.0 exactly, rounded up) and leaves nothing owed.
+    #[test]
+    fn pool_pays_a_settle_in_shares() {
+        assert_eq!(pool_slice(13_333, 100, 200), Some(6_666));
+        assert_eq!(pool_pay_in_shares(3_334, 100, 200, 13_333), Some((51, 0)));
+        // An exact case: 100 owed at 1 Favor per share is 100 shares.
+        assert_eq!(pool_pay_in_shares(100, 150, 200, 200), Some((100, 0)));
+    }
+
+    /// A dump past half the provider's entry: their shares cover only part,
+    /// and the rest is the shortfall. 500 tokens / 80 Favor, 200 shares, 100
+    /// of them the provider's settled at 100: slice 40, owed 60. All
+    /// 100 shares cover 40, leaving 20.
+    #[test]
+    fn pool_settle_beyond_the_shares_leaves_a_shortfall() {
+        assert_eq!(pool_slice(80, 100, 200), Some(40));
+        assert_eq!(pool_pay_in_shares(60, 100, 200, 80), Some((100, 20)));
+        assert_eq!(pool_pay_in_shares(1, 1, 200, 0), None);
+        // The shares it would take do not fit in u64: still all shares and a
+        // shortfall, not a failure. Slice of 2 at 1 per share covers 2.
+        assert_eq!(
+            pool_pay_in_shares(u64::MAX, 2, u64::MAX, u64::MAX),
+            Some((2, u64::MAX - 2))
+        );
+        // Shares that cover nothing once rounded do not move. 100,000,000 of
+        // 10,100,000,000 shares against a reserve of 100 are worth 0.99
+        // Favor, so the 100 owed is all booked and the provider keeps their
+        // shares.
+        assert_eq!(
+            pool_pay_in_shares(100, 100_000_000, 10_100_000_000, 100),
+            Some((0, 100))
+        );
+        assert_eq!(pool_pay_in_shares(1_000, 5, u64::MAX, 1), Some((0, 1_000)));
+    }
 
     #[test]
     fn hop_fee_five_percent() {

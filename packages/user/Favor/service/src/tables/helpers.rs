@@ -30,6 +30,12 @@ pub enum ActivityKind {
     PathDraw,
     PathPay,
     PleaseBook,
+    /// A provider adds tokens to someone's token pool.
+    PoolAdd,
+    /// A provider's share of a token pool is settled with its owner.
+    PoolSettle,
+    /// A provider takes tokens out of a token pool.
+    PoolWithdraw,
     /// Taker sells tokens into a pool.
     RelayIn,
     /// Taker draws Favor and receives tokens from a pool.
@@ -59,6 +65,9 @@ impl ActivityKind {
             Self::PathDraw => "path_draw",
             Self::PathPay => "path_pay",
             Self::PleaseBook => "please_book",
+            Self::PoolAdd => "pool_add",
+            Self::PoolSettle => "pool_settle",
+            Self::PoolWithdraw => "pool_withdraw",
             Self::RelayIn => "relay_in",
             Self::RelayOut => "relay_out",
             Self::ReqCancel => "req_cancel",

@@ -24,6 +24,9 @@ const PAYMENT_KINDS = new Set([
     "relay",
     "relay_out",
     "relay_in",
+    "pool_add",
+    "pool_settle",
+    "pool_withdraw",
     "take",
     "fulfill",
 ]);
@@ -87,6 +90,12 @@ export function kindLabel(kind: string): string {
         case "relay_out":
         case "relay_in":
             return "Swap";
+        case "pool_add":
+            return "Pool deposit";
+        case "pool_settle":
+            return "Pool settle";
+        case "pool_withdraw":
+            return "Pool withdrawal";
         case "credit_line":
             return "Credit line";
         case "book":
@@ -343,6 +352,69 @@ export function describeEvent(
                     ? `${qty(e.netted, sym)} of what was owed was cancelled out`
                     : `With ${other}`;
             return { title, detail };
+        }
+        case "pool_add": {
+            const title = !you
+                ? `${actor} added tokens to your pool`
+                : e.counterparty === viewer
+                  ? "You added tokens to your pool"
+                  : `You added tokens to ${other}'s pool`;
+            return {
+                title,
+                detail: `Worth ${qty(e.amount, sym)} at the pool's price`,
+            };
+        }
+        case "pool_withdraw": {
+            // The owner closing the pool pays every contributor out.
+            const closed = memo?.startsWith("pool closed") ?? false;
+            const title = closed
+                ? you
+                    ? `You closed your pool and paid ${other} out`
+                    : `${actor} closed their pool and paid you out`
+                : !you
+                  ? `${actor} withdrew tokens from your pool`
+                  : e.counterparty === viewer
+                    ? "You withdrew tokens from your pool"
+                    : `You withdrew tokens from ${other}'s pool`;
+            return {
+                title,
+                detail: `Worth ${qty(e.amount, sym)} at the pool's price`,
+            };
+        }
+        case "pool_settle": {
+            // Memo: `{debtor} owes {creditor}`, then for a provider's debt
+            // `: {shares} shares, {raw} as debt`.
+            const debtorIsYou = memo?.split(" ")[0] === viewer;
+            const paid = memo?.match(/: (\d+) shares, (\d+) as debt/);
+            const sharesMoved = paid ? BigInt(paid[1]) : 0n;
+            const debtRaw = paid ? BigInt(paid[2]) : humanToRaw(e.amount, prec);
+            const cancelled =
+                nettedRaw > 0n
+                    ? `${qty(e.netted, sym)} of what was owed was cancelled out`
+                    : "";
+            if (sharesMoved > 0n && debtRaw === 0n) {
+                return {
+                    title: debtorIsYou
+                        ? `You paid ${other} ${qty(e.amount, sym)} from your pool stake`
+                        : `${other} paid you ${qty(e.amount, sym)} from their pool stake`,
+                    detail: "Pool settled",
+                };
+            }
+            const debt = qty(rawToFixed(debtRaw, prec), sym);
+            return {
+                title: debtorIsYou
+                    ? `Pool settled: you owe ${other} ${debt}`
+                    : `Pool settled: ${other} owes you ${debt}`,
+                detail:
+                    [
+                        sharesMoved > 0n
+                            ? "The rest was paid from the pool stake"
+                            : "",
+                        cancelled,
+                    ]
+                        .filter(Boolean)
+                        .join(" · "),
+            };
         }
         case "invoice": {
             const who =

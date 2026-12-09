@@ -574,10 +574,116 @@ pub mod service {
         );
     }
 
-    /// Delete the sender's token relay. Tokens still in the pair return to the sender.
+    /// Delete the sender's token relay. Other providers are settled first,
+    /// with what they owe booked as a debt, and paid all their tokens. The
+    /// tokens left return to the sender.
     #[action]
     fn rm_tok_relay(asset_id: u16, token_id: u32) {
         TokenRelay::get_assert(get_sender(), asset_id, token_id).remove();
+    }
+
+    /// Let other accounts add tokens to the sender's token pool, or stop new
+    /// adds. Only accounts the sender has lined, in any asset, can add.
+    /// Providers already in stay in.
+    #[action]
+    fn st_pool_open(asset_id: u16, token_id: u32, open: bool) {
+        TokenRelay::set_open(get_sender(), asset_id, token_id, open);
+    }
+
+    /// Add `amount_tokens` to `owner`'s token pool at its price, for shares.
+    ///
+    /// The virtual Favor reserve grows by the same proportion, so the price
+    /// does not move and nothing is owed yet. The owner stays the only
+    /// issuer: takers owe the owner or are owed by them. The sender shares the
+    /// result, settled with the owner (`settle_pool`, and on withdrawal).
+    /// The tokens come from the sender's credit to Favor, as for
+    /// `st_tok_relay`. The owner may always add; anyone else needs the pool
+    /// open and the owner to have lined them. Shares are `amount_tokens` over the tokens the pool holds, so
+    /// `min_shares` guards against sales landing first. `max_favor` caps the
+    /// Favor slice the new shares start at, which a higher price raises.
+    #[action]
+    fn add_pool_liq(
+        owner: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        amount_tokens: Quantity,
+        min_shares: u64,
+        max_favor: Quantity,
+    ) -> u64 {
+        TokenRelay::add_liquidity(
+            owner,
+            get_sender(),
+            asset_id,
+            token_id,
+            amount_tokens,
+            min_shares,
+            max_favor,
+        )
+    }
+
+    /// Settle `provider`'s stake in the sender's pool, or the sender's own
+    /// stake in `owner`'s pool: one of `owner` and `provider` is the sender.
+    ///
+    /// Books the change in the provider's slice of the pool's Favor since
+    /// they added or last settled, and nothing else. If takers drew Favor for
+    /// tokens the owner owes the provider their part. If takers sold tokens
+    /// in, the provider owes the owner.
+    ///
+    /// The owner settling books that as a debt, which a later settle
+    /// reverses: a price moved for the settle and moved back nets to nothing.
+    /// The provider settling pays in shares instead, at most `max_shares`, so
+    /// the tokens stay in the pool; what their shares do not cover is booked
+    /// as a debt, at most `max_debt`. Neither can be reversed once the shares
+    /// are gone, so the provider bounds both. Both are ignored when the owner
+    /// settles.
+    #[action]
+    fn settle_pool(
+        owner: AccountNumber,
+        provider: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        max_shares: u64,
+        max_debt: Quantity,
+    ) {
+        TokenRelay::settle_provider(
+            owner,
+            provider,
+            get_sender(),
+            asset_id,
+            token_id,
+            max_shares,
+            max_debt,
+        );
+    }
+
+    /// Take up to `shares` of the sender's stake in `owner`'s token pool out as
+    /// tokens. A provider other than the owner settles their whole stake
+    /// first, paying what they owe in shares, at most `max_settle_shares`,
+    /// with at most `max_settle_debt` booked for what the shares do not cover.
+    /// Those bounds are separate from `shares`: a small withdrawal still
+    /// settles everything owed. More than they hold withdraws all of it.
+    /// `min_tokens` floors the tokens paid; zero lets a stake the settle takes
+    /// entirely leave with nothing. The last share out closes the pool.
+    #[action]
+    fn rm_pool_liq(
+        owner: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        shares: u64,
+        max_settle_shares: u64,
+        max_settle_debt: Quantity,
+        min_tokens: Quantity,
+    ) -> Quantity {
+        TokenRelay::withdraw_liquidity(
+            owner,
+            get_sender(),
+            asset_id,
+            token_id,
+            shares,
+            max_settle_shares,
+            max_settle_debt,
+            min_tokens,
+        )
     }
 
     /// Draw `amount_favor` on `owner` and receive tokens from their relay.

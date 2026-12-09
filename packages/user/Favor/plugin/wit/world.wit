@@ -429,8 +429,56 @@ interface api {
         reserve-tokens: string,
     ) -> result<_, error>;
 
-    /// Delete the sender's token relay. Tokens still in the pair return to the sender.
+    /// Delete the sender's token relay. Other providers are settled first,
+    /// with what they owe booked as a debt, and paid all their tokens. The
+    /// tokens left return to the sender.
     remove-token-relay: func(asset-id: u16, token-id: u32) -> result<_, error>;
+
+    /// Let accounts the sender has lined add tokens to the sender's token
+    /// pool, or stop new adds. Providers already in stay in.
+    set-pool-open: func(asset-id: u16, token-id: u32, open: bool) -> result<_, error>;
+
+    /// Add `amount-tokens` (human decimal) to `owner`'s token pool for
+    /// shares, at its price. The tokens come from the sender's credit to
+    /// Favor, which the UI makes first. `min-shares` is a raw integer.
+    /// `max-favor` (human decimal of the pool's asset) caps the Favor slice
+    /// the new shares start at.
+    add-pool-liquidity: func(
+        owner: string,
+        asset-id: u16,
+        token-id: u32,
+        amount-tokens: string,
+        min-shares: string,
+        max-favor: string,
+    ) -> result<_, error>;
+
+    /// Settle `provider`'s stake in `owner`'s pool; the sender is one of
+    /// them. The owner settling books a debt. The provider settling pays in
+    /// shares, at most `max-shares` (raw integer), with at most `max-debt`
+    /// (human decimal of the pool's asset) booked for what they do not cover.
+    settle-pool: func(
+        owner: string,
+        provider: string,
+        asset-id: u16,
+        token-id: u32,
+        max-shares: string,
+        max-debt: string,
+    ) -> result<_, error>;
+
+    /// Take up to `shares` (raw integer) of the sender's stake in `owner`'s
+    /// pool out as tokens. A provider settles their whole stake first, moving
+    /// at most `max-settle-shares` (raw) and booking at most
+    /// `max-settle-debt` (human decimal of the pool's asset). `min-tokens`
+    /// (human decimal) floors the tokens paid.
+    remove-pool-liquidity: func(
+        owner: string,
+        asset-id: u16,
+        token-id: u32,
+        shares: string,
+        max-settle-shares: string,
+        max-settle-debt: string,
+        min-tokens: string,
+    ) -> result<_, error>;
 
     /// Draw Favor on `owner`'s relay and receive tokens from their pair.
     /// The curve prices `amount-favor`. A live global forward on that IOU

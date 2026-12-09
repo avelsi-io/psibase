@@ -20,7 +20,11 @@ import {
     fetchRequests,
     fetchClaimOffers,
     fetchInvites,
+    fetchMyPoolStakes,
+    fetchPoolStakes,
     fetchTokenPrecision,
+    fetchTokenSwapPairs,
+    type TokenSwapPair,
     type ActivityEvent,
     type FavorInvite,
     type FavorRelay,
@@ -35,6 +39,7 @@ import {
     type Obligation,
     type PayAuth,
     type PayRequest,
+    type PoolStake,
 } from "@/lib/graphql";
 import { QueryKey } from "@/lib/query-keys";
 
@@ -185,16 +190,58 @@ export function useFavorRelays(
     });
 }
 
-/** Favor↔token relays. Omit `owner` for every relay. */
+/**
+ * Favor↔token relays you may see: yours and your neighbours'. Omit `owner`
+ * for all of them. Signed in only.
+ */
 export function useTokenRelays(
     owner?: string | null,
 ): UseQueryResult<TokenRelay[], Error> {
+    const { data: user } = useCurrentUser();
     const all = owner === undefined;
     const key = all ? "*" : (owner ?? "");
     return useQuery({
-        queryKey: QueryKey.tokenRelays(key),
+        queryKey: QueryKey.tokenRelays(user, key),
         queryFn: () => fetchTokenRelays(all ? undefined : owner ?? undefined),
-        enabled: all || !!owner?.trim(),
+        enabled: !!user && (all || !!owner?.trim()),
+    });
+}
+
+/**
+ * IOU and token pairs some pool swaps, for the swap page. Unlike
+ * `useTokenRelays`, this covers pools beyond your neighbours, and names none.
+ */
+export function useTokenSwapPairs(): UseQueryResult<TokenSwapPair[], Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.tokenSwapPairs(user),
+        queryFn: fetchTokenSwapPairs,
+        enabled: !!user,
+    });
+}
+
+/** Stakes in one pool: every one if it is yours, else only your own. */
+export function usePoolStakes(
+    owner: string | undefined,
+    assetId: number,
+    tokenId: number,
+    enabled = true,
+): UseQueryResult<PoolStake[], Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.poolStakes(user, owner ?? "", assetId, tokenId),
+        queryFn: () => fetchPoolStakes(owner!, assetId, tokenId),
+        enabled: !!user && !!owner && enabled,
+    });
+}
+
+/** Your stakes in other people's token pools. */
+export function useMyPoolStakes(): UseQueryResult<PoolStake[], Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.myPoolStakes(user),
+        queryFn: fetchMyPoolStakes,
+        enabled: !!user,
     });
 }
 

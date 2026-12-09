@@ -13,6 +13,7 @@ mod pair;
 mod path;
 mod pay_auth;
 mod pay_request;
+mod token_pool;
 mod token_relay;
 mod vault;
 
@@ -470,6 +471,10 @@ pub mod tables {
     /// `reserve_favor` is the virtual Favor reserve. The token reserve is the
     /// balance in `{owner}/{asset_id}/{token_id}`, filled when the pool is
     /// posted. One owner has one pool per pair.
+    ///
+    /// Others may add tokens for shares ([`PoolShare`]). The owner is still
+    /// the only issuer: takers owe the owner or are owed by them, and a
+    /// provider settles their part with the owner.
     #[table(name = "TokenRelayTable", index = 12)]
     #[derive(
         Default, Pack, Unpack, ToSchema, SimpleObject, Serialize, Deserialize, Debug, Clone,
@@ -479,12 +484,67 @@ pub mod tables {
         pub asset_id: u16,
         pub token_id: u32,
         pub reserve_favor: Quantity,
+        /// Sum of every [`PoolShare::shares`] in the pool. `None` until the
+        /// pool is first added to or opened: until then the owner holds it
+        /// all, and the first use gives them `SHARES_PER_TOKEN` (1,000,000)
+        /// shares per token then held, capped near `MAX_INITIAL_SHARES`.
+        /// Optional so rows posted before shares existed still read.
+        pub total_shares: Option<u64>,
+        /// Accounts other than the owner may add tokens. `None` is closed.
+        pub open: Option<bool>,
+        /// The owner's forward fees on sales into a shared pool, as virtual
+        /// Favor. A sale moves the curve by its whole output but the owner
+        /// owes the seller less; this holds the difference. It counts in each
+        /// share's Favor slice and not in the curve, so providers are billed
+        /// only what the owner owes and the owner keeps the fee. `None` is 0.
+        pub fee_favor: Option<u64>,
     }
 
     impl TokenRelay {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u16, u32) {
             (self.owner, self.asset_id, self.token_id)
+        }
+    }
+
+    /// One provider's stake in a [`TokenRelay`]. The owner has one too.
+    ///
+    /// `shares` claim that slice of the pool's tokens and of its Favor.
+    /// `settled_slice` is the provider's slice of that Favor when they and the
+    /// owner were last square: when they added, or last settled. It is a
+    /// reference point, not a debt. A settle books the difference between the
+    /// slice now and `settled_slice`, and nothing else: an unrelated debt
+    /// between the two does not enter it. `booked` is how much of the pair's balance the pool put
+    /// there.
+    #[table(name = "PoolShareTab", index = 15)]
+    #[derive(
+        Default, Pack, Unpack, ToSchema, SimpleObject, Serialize, Deserialize, Debug, Clone,
+    )]
+    pub struct PoolShare {
+        pub owner: AccountNumber,
+        pub asset_id: u16,
+        pub token_id: u32,
+        pub provider: AccountNumber,
+        pub shares: u64,
+        /// Raw Favor units.
+        pub settled_slice: u64,
+        /// Net Favor this stake's settles have booked between owner and
+        /// provider, in raw units. `> 0`: the provider owes the owner. `< 0`:
+        /// the owner owes the provider. Settles paid in shares do not touch
+        /// the pair, so they do not count.
+        pub booked: i64,
+    }
+
+    impl PoolShare {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u16, u32, AccountNumber) {
+            (self.owner, self.asset_id, self.token_id, self.provider)
+        }
+
+        /// A provider's stakes across every pool.
+        #[secondary_key(1)]
+        fn by_provider(&self) -> (AccountNumber, AccountNumber, u16, u32) {
+            (self.provider, self.owner, self.asset_id, self.token_id)
         }
     }
 
@@ -567,5 +627,6 @@ rows! {
     Pair in PairTable,
     PayAuth in PayAuthTab,
     PayRequest in RequestTab,
+    PoolShare in PoolShareTab,
     TokenRelay in TokenRelayTable,
 }

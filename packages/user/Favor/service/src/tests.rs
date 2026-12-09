@@ -4,8 +4,8 @@
 mod tests {
     use crate::tables::{
         Asset, BookAuth, CashQuote, ClaimOffer, FavorInvite, FavorInviteTable, FavorRelay, FxOffer,
-        InitTable, Pair, PairTable, PathHop, PayAuth, PayAuthTab, PayRequest, TokenRelay,
-        PPM_SCALE, RATE_SCALE,
+        InitTable, Pair, PairTable, PathHop, PayAuth, PayAuthTab, PayRequest, PoolShare,
+        TokenRelay, PPM_SCALE, RATE_SCALE,
     };
     use crate::Wrapper;
     use psibase::fracpack::Pack;
@@ -6817,7 +6817,7 @@ mod tests {
             )
             .get()?;
 
-        let pools = favor_gql(&chain, "{ tokenRelays { owner tokenReserve } }")?;
+        let pools = favor_gql_as(&chain, john, "{ tokenRelays { owner tokenReserve } }")?;
         assert_eq!(gql_error(&pools), "(no error)", "{pools}");
         assert_eq!(
             pools.pointer("/data/tokenRelays/0/tokenReserve"),
@@ -13067,6 +13067,1127 @@ mod tests {
             .get()?;
         assert_eq!(both(&chain, a, b, usd), (0, 0));
         assert_eq!(remaining(), 100);
+        Ok(())
+    }
+
+    // ---- Shared token pools ----------------------------------------------
+
+    /// Shares a pool starts with per token held (`SHARES_PER_TOKEN`).
+    const PER_TOKEN: u64 = 1_000_000;
+
+    struct PoolNet {
+        john: AccountNumber,
+        brandon: AccountNumber,
+        dan: AccountNumber,
+        aud: u16,
+        gas: u32,
+    }
+
+    /// `from` hands `to` some tokens, the way a person would: credit, then
+    /// the receiver takes it.
+    fn give_tokens(
+        chain: &psibase::Chain,
+        from: AccountNumber,
+        to: AccountNumber,
+        token_id: u32,
+        amount: u64,
+    ) {
+        psibase::services::tokens::Wrapper::push_from(chain, from)
+            .credit(
+                token_id,
+                to,
+                Quantity::new(amount),
+                "give".to_string().try_into().unwrap(),
+            )
+            .get()
+            .unwrap();
+        psibase::services::tokens::Wrapper::push_from(chain, to)
+            .debit(
+                token_id,
+                from,
+                Quantity::new(amount),
+                "take".to_string().try_into().unwrap(),
+            )
+            .get()
+            .unwrap();
+    }
+
+    /// John's pool of 10,000 AUD against 10,000 gas, open, with Brandon
+    /// adding another 10,000 gas: 20,000 / 20,000, half the shares each. Dan
+    /// holds `dan_tokens` gas to trade with.
+    fn shared_pool(chain: &psibase::Chain, dan_tokens: u64) -> PoolNet {
+        Wrapper::push(chain).init().get().unwrap();
+        let net = PoolNet {
+            john: account!("john"),
+            brandon: account!("brandon"),
+            dan: account!("dan"),
+            aud: Asset::get_by_symbol_assert(account!("aud")).id,
+            gas: 0,
+        };
+        for a in [net.john, net.brandon, net.dan] {
+            chain.new_account(a).unwrap();
+        }
+        let gas = mint_gas(chain, net.john, net.john, 20_000 + dan_tokens);
+        let net = PoolNet { gas, ..net };
+        post_token_pool(chain, net.john, net.aud, gas, 10_000, 10_000);
+        give_tokens(chain, net.john, net.brandon, gas, 10_000);
+        if dan_tokens > 0 {
+            give_tokens(chain, net.john, net.dan, gas, dan_tokens);
+        }
+        Wrapper::push_from(chain, net.john)
+            .st_pool_open(net.aud, gas, true)
+            .get()
+            .unwrap();
+        // John knows Brandon: a 0 line is enough consent to let him in.
+        Wrapper::push_from(chain, net.john)
+            .st_crd_lne(net.brandon, net.aud, Quantity::new(0), false)
+            .get()
+            .unwrap();
+        credit_relay(chain, net.brandon, gas, 10_000);
+        let shares = Wrapper::push_from(chain, net.brandon)
+            .add_pool_liq(
+                net.john,
+                net.aud,
+                gas,
+                Quantity::new(10_000),
+                10_000 * PER_TOKEN,
+                Quantity::new(10_000),
+            )
+            .get()
+            .unwrap();
+        assert_eq!(shares, 10_000 * PER_TOKEN);
+        net
+    }
+
+    fn stake(net: &PoolNet, provider: AccountNumber) -> Option<PoolShare> {
+        PoolShare::get(net.john, net.aud, net.gas, provider)
+    }
+
+    fn reserve_favor(net: &PoolNet) -> u64 {
+        TokenRelay::get(net.john, net.aud, net.gas)
+            .unwrap()
+            .reserve_favor
+            .value
+    }
+
+    /// Dan sells `amount` gas into John's pool. John owes him the Favor.
+    fn dan_dumps(chain: &psibase::Chain, net: &PoolNet, amount: u64) {
+        credit_relay(chain, net.dan, net.gas, amount);
+        Wrapper::push_from(chain, net.dan)
+            .tok_relay_in(
+                net.john,
+                net.aud,
+                net.gas,
+                Quantity::new(amount),
+                Quantity::new(1),
+            )
+            .get()
+            .unwrap();
+    }
+
+    /// Adding keeps the price and books nothing. Others need the pool open;
+    /// the owner can always top up.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_add_needs_it_open_and_books_nothing(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let brandon = account!("brandon");
+        chain.new_account(john).unwrap();
+        chain.new_account(brandon).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 40_000);
+        post_token_pool(&chain, john, aud, gas, 10_000, 10_000);
+        give_tokens(&chain, john, brandon, gas, 10_000);
+        credit_relay(&chain, brandon, gas, 10_000);
+
+        let closed = Wrapper::push_from(&chain, brandon)
+            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(u64::MAX))
+            .get()
+            .expect_err("a closed pool takes no other provider");
+        assert!(closed.to_string().contains("not open"), "{closed}");
+
+        // The owner tops up their own pool without opening it.
+        credit_relay(&chain, john, gas, 10_000);
+        let shares = Wrapper::push_from(&chain, john)
+            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(u64::MAX))
+            .get()?;
+        assert_eq!(shares, 10_000 * PER_TOKEN);
+        assert_eq!(pair_bal(&chain, john, aud, gas), 20_000);
+        assert_eq!(
+            TokenRelay::get(john, aud, gas).unwrap().reserve_favor.value,
+            20_000
+        );
+
+        Wrapper::push_from(&chain, john)
+            .st_pool_open(aud, gas, true)
+            .get()?;
+        // Open is open to accounts John has lined, and he has not lined Brandon.
+        let unknown = Wrapper::push_from(&chain, brandon)
+            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(u64::MAX))
+            .get()
+            .expect_err("an open pool still needs the owner's line");
+        assert!(unknown.to_string().contains("has not lined you"), "{unknown}");
+        // A line in any asset will do.
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(brandon, usd, Quantity::new(0), false)
+            .get()?;
+        // A price bound the add would break fails it.
+        let pricey = Wrapper::push_from(&chain, brandon)
+            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(9_999))
+            .get()
+            .expect_err("max_favor caps the entry slice");
+        assert!(pricey.to_string().contains("max_favor"), "{pricey}");
+        let shares = Wrapper::push_from(&chain, brandon)
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(10_000),
+                10_000 * PER_TOKEN,
+                Quantity::new(10_000),
+            )
+            .get()?;
+        assert_eq!(shares, 10_000 * PER_TOKEN);
+        assert_eq!(pair_bal(&chain, john, aud, gas), 30_000);
+        assert_eq!(
+            TokenRelay::get(john, aud, gas).unwrap().total_shares,
+            Some(30_000 * PER_TOKEN)
+        );
+        let b = PoolShare::get(john, aud, gas, brandon).unwrap();
+        assert_eq!((b.shares, b.settled_slice), (10_000 * PER_TOKEN, 10_000));
+        // Nobody owes anybody for adding.
+        assert_eq!(exp(&chain, john, brandon, aud), 0);
+        assert_eq!(exp(&chain, brandon, john, aud), 0);
+
+        // Only the two parties settle, and the owner not with themselves.
+        let stranger = account!("dan");
+        chain.new_account(stranger).unwrap();
+        let err = Wrapper::push_from(&chain, stranger)
+            .settle_pool(john, brandon, aud, gas, u64::MAX, Quantity::new(u64::MAX))
+            .get()
+            .expect_err("a stranger cannot settle");
+        assert!(err.to_string().contains("only the pool owner or the provider"), "{err}");
+        let err = Wrapper::push_from(&chain, john)
+            .settle_pool(john, john, aud, gas, u64::MAX, Quantity::new(u64::MAX))
+            .get()
+            .expect_err("no settling with yourself");
+        assert!(err.to_string().contains("themselves"), "{err}");
+        Ok(())
+    }
+
+    /// A dump: Dan sells 10,000 gas, John owes him 6,666. Brandon's slice of
+    /// the reserve fell from 10,000 to 6,667, so he owes John 3,333. Brandon
+    /// settles himself and pays in shares: just under half of his move to
+    /// John (3,333 at 13,334 per 20,000 tokens' worth of shares, rounded up),
+    /// the tokens stay in the pool, and no debt is booked between them.
+    /// Withdrawing then pays him his remaining 7,501 gas.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_settle_after_a_dump_pays_in_shares(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 10_000);
+        dan_dumps(&chain, &net, 10_000);
+        assert_eq!(exp(&chain, net.dan, net.john, net.aud), 6_666);
+        assert_eq!(reserve_favor(&net), 13_334);
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 30_000);
+
+        // His bound holds: paying takes 4,999,250,038 shares, one fewer fails.
+        let err = Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                4_999_250_037,
+                Quantity::new(u64::MAX),
+            )
+            .get()
+            .expect_err("max_shares bounds a settle paid in shares");
+        assert!(err.to_string().contains("max_shares"), "{err}");
+
+        Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                4_999_250_038,
+                Quantity::new(0),
+            )
+            .get()?;
+        let b = stake(&net, net.brandon).unwrap();
+        // Paid in shares: nothing went onto the pair.
+        assert_eq!(
+            (b.shares, b.settled_slice, b.booked),
+            (5_000_749_962, 3_333, 0)
+        );
+        assert_eq!(stake(&net, net.john).unwrap().shares, 14_999_250_038);
+        assert_eq!(
+            TokenRelay::get(net.john, net.aud, net.gas).unwrap().total_shares,
+            Some(20_000 * PER_TOKEN)
+        );
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 0);
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 30_000);
+        assert!(activity_nodes(&chain, net.brandon).iter().any(|row| {
+            row.get("kind").and_then(|k| k.as_str()) == Some("pool_settle")
+        }));
+
+        // Settling again finds nothing new.
+        Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .get()?;
+        assert_eq!(stake(&net, net.brandon).unwrap().shares, 5_000_749_962);
+
+        let out = Wrapper::push_from(&chain, net.brandon)
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                0,
+                Quantity::new(0),
+                Quantity::new(7_501),
+            )
+            .get()?;
+        assert_eq!(out.value, 7_501);
+        assert!(stake(&net, net.brandon).is_none());
+        assert_eq!(shared_from_favor(&chain, net.gas, net.brandon), 7_501);
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 22_499);
+        assert_eq!(reserve_favor(&net), 10_001);
+        assert_eq!(
+            TokenRelay::get(net.john, net.aud, net.gas).unwrap().total_shares,
+            Some(14_999_250_038)
+        );
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
+        Ok(())
+    }
+
+    /// John owes Brandon 5,000 for something else. After the dump John
+    /// settles, which books Brandon's 3,333 as a debt, and it nets: John owes
+    /// him 1,667. Brandon keeps all his shares, with his settled slice reset.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_owner_settle_is_a_debt_that_nets_against_what_they_owe(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 10_000);
+        Wrapper::push_from(&chain, net.john)
+            .deposit(net.brandon, net.aud, Quantity::new(5_000), 0)
+            .get()?;
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 5_000);
+        dan_dumps(&chain, &net, 10_000);
+
+        Wrapper::push_from(&chain, net.john)
+            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .get()?;
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 1_667);
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
+        let b = stake(&net, net.brandon).unwrap();
+        assert_eq!(
+            (b.shares, b.settled_slice, b.booked),
+            (10_000 * PER_TOKEN, 6_667, 3_333)
+        );
+        // The settled amount came from the pool alone: the 5,000 did not enter it.
+        Ok(())
+    }
+
+    /// The other way: Dan buys gas with 5,000 AUD of John's credit. The
+    /// reserve rises to 25,000 and Brandon's slice to 12,500, so John owes
+    /// him 2,500. Withdrawing settles that and pays 8,000 gas.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_withdraw_settles_what_the_owner_owes(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 0);
+        Wrapper::push_from(&chain, net.john)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, net.dan)
+            .tok_relay_out(
+                net.john,
+                net.aud,
+                net.gas,
+                Quantity::new(5_000),
+                Quantity::new(4_000),
+                Quantity::new(5_000),
+            )
+            .get()?;
+        assert_eq!(exp(&chain, net.john, net.dan, net.aud), 5_000);
+        assert_eq!(reserve_favor(&net), 25_000);
+
+        let out = Wrapper::push_from(&chain, net.brandon)
+            .rm_pool_liq(net.john, net.aud, net.gas, u64::MAX, u64::MAX, Quantity::new(u64::MAX), Quantity::new(1))
+            .get()?;
+        assert_eq!(out.value, 8_000);
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 2_500);
+        assert_eq!(shared_from_favor(&chain, net.gas, net.brandon), 8_000);
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 8_000);
+        assert_eq!(reserve_favor(&net), 12_500);
+        Ok(())
+    }
+
+    /// A dump too big for Brandon's shares: 60,000 gas leaves the reserve at
+    /// 5,000, Brandon's slice at 2,500 against a 10,000 settled slice. All his shares
+    /// cover 2,500 of the 7,500; the other 5,000 is booked as his debt. He
+    /// signed for it, so it needs his debt bound: 4,999 is refused.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_settle_past_the_shares_books_the_shortfall(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 60_000);
+        dan_dumps(&chain, &net, 60_000);
+        assert_eq!(reserve_favor(&net), 5_000);
+
+        let err = Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                Quantity::new(4_999),
+            )
+            .get()
+            .expect_err("max_debt bounds the shortfall");
+        assert!(err.to_string().contains("max_debt"), "{err}");
+        assert_eq!(stake(&net, net.brandon).unwrap().shares, 10_000 * PER_TOKEN);
+
+        Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                Quantity::new(5_000),
+            )
+            .get()?;
+        assert!(stake(&net, net.brandon).is_none());
+        assert_eq!(stake(&net, net.john).unwrap().shares, 20_000 * PER_TOKEN);
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 5_000);
+
+        let err = Wrapper::push_from(&chain, net.brandon)
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                u64::MAX,
+                Quantity::new(u64::MAX),
+                Quantity::new(0),
+            )
+            .get()
+            .expect_err("no stake left to withdraw");
+        assert!(err.to_string().contains("not a provider"), "{err}");
+        Ok(())
+    }
+
+    /// The same deep dump through a withdrawal: the settle takes every share
+    /// and books the 5,000 shortfall, and he leaves with no tokens. That only
+    /// happens if he allows it with a `min_tokens` of 0.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_underwater_withdrawal_leaves_with_nothing(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 60_000);
+        dan_dumps(&chain, &net, 60_000);
+        let withdraw = |min_tokens: u64| {
+            Wrapper::push_from(&chain, net.brandon)
+                .rm_pool_liq(
+                    net.john,
+                    net.aud,
+                    net.gas,
+                    u64::MAX,
+                    u64::MAX,
+                    Quantity::new(5_000),
+                    Quantity::new(min_tokens),
+                )
+                .get()
+        };
+        let err = withdraw(1).expect_err("he asked for at least one token");
+        assert!(err.to_string().contains("min_tokens"), "{err}");
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
+
+        assert_eq!(withdraw(0)?.value, 0);
+        assert!(stake(&net, net.brandon).is_none());
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 5_000);
+        assert_eq!(shared_from_favor(&chain, net.gas, net.brandon), 0);
+        Ok(())
+    }
+
+    /// Closing a pool settles and pays every other provider before the owner
+    /// takes the rest, and leaves no share rows behind. The owner is closing,
+    /// so Brandon's 3,333 is booked as a debt and he is paid all his shares:
+    /// half of the 30,000 gas.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_close_pays_providers_first(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 10_000);
+        dan_dumps(&chain, &net, 10_000);
+        Wrapper::push_from(&chain, net.john)
+            .rm_tok_relay(net.aud, net.gas)
+            .get()?;
+        assert!(TokenRelay::get(net.john, net.aud, net.gas).is_none());
+        assert!(stake(&net, net.brandon).is_none());
+        assert!(stake(&net, net.john).is_none());
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 0);
+        assert_eq!(shared_from_favor(&chain, net.gas, net.brandon), 15_000);
+        assert_eq!(shared_from_favor(&chain, net.gas, net.john), 15_000);
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_333);
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 0);
+        // John closed it, so history names him as the one who paid Brandon out.
+        let paid_out: Vec<_> = activity_nodes(&chain, net.brandon)
+            .into_iter()
+            .filter(|row| row["kind"] == "pool_withdraw")
+            .collect();
+        assert_eq!(paid_out.len(), 1, "{paid_out:?}");
+        assert_eq!(paid_out[0]["actor"], "john", "{paid_out:?}");
+
+        // The pair can be posted again from scratch.
+        take_from_favor(&chain, net.john, net.gas, 15_000);
+        post_token_pool(&chain, net.john, net.aud, net.gas, 5_000, 5_000);
+        assert_eq!(
+            TokenRelay::get(net.john, net.aud, net.gas).unwrap().total_shares,
+            None
+        );
+        Ok(())
+    }
+
+    /// The owner cannot take a provider's shares at a price they move and
+    /// move back. Dan dumps, John settles while the price is down, and Dan
+    /// buys back with what John owes him. The settle was a 3,333 debt, not
+    /// shares, so Brandon's next settle reverses it: nobody owes anything and
+    /// Brandon still holds all his shares.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_owner_cannot_take_shares_at_a_moved_price(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 10_000);
+        dan_dumps(&chain, &net, 10_000);
+        Wrapper::push_from(&chain, net.john)
+            .settle_pool(net.john, net.brandon, net.aud, net.gas, u64::MAX, Quantity::new(u64::MAX))
+            .get()?;
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_333);
+        let b = stake(&net, net.brandon).unwrap();
+        assert_eq!((b.shares, b.booked), (10_000 * PER_TOKEN, 3_333));
+
+        // Dan spends the 6,666 John owes him to buy the gas back.
+        Wrapper::push_from(&chain, net.john)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(0), false)
+            .get()?;
+        Wrapper::push_from(&chain, net.dan)
+            .tok_relay_out(
+                net.john,
+                net.aud,
+                net.gas,
+                Quantity::new(6_666),
+                Quantity::new(1),
+                Quantity::new(6_666),
+            )
+            .get()?;
+        assert_eq!(exp(&chain, net.dan, net.john, net.aud), 0);
+        assert_eq!(reserve_favor(&net), 20_000);
+
+        Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .get()?;
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 0);
+        let b = stake(&net, net.brandon).unwrap();
+        assert_eq!(
+            (b.shares, b.settled_slice, b.booked),
+            (10_000 * PER_TOKEN, 10_000, 0)
+        );
+        Ok(())
+    }
+
+    /// John's 10% forward keeps 667 of a 6,666 sale: Dan is owed 5,999. The
+    /// curve still moves by 6,666, but Brandon is billed half of the 5,999
+    /// John owes, not half of 6,666.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_providers_are_not_billed_the_owners_forward_fee(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 10_000);
+        Wrapper::push_from(&chain, net.john)
+            .st_glb_fwd(net.aud, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .get()?;
+        dan_dumps(&chain, &net, 10_000);
+        assert_eq!(exp(&chain, net.dan, net.john, net.aud), 5_999);
+        assert_eq!(reserve_favor(&net), 13_334);
+        let relay = TokenRelay::get(net.john, net.aud, net.gas).unwrap();
+        assert_eq!(relay.fee_favor, Some(667));
+
+        Wrapper::push_from(&chain, net.john)
+            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .get()?;
+        // Slice of 14,001 is 7,000 against a 10,000 settled slice.
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_000);
+        assert_eq!(stake(&net, net.brandon).unwrap().booked, 3_000);
+
+        // Withdrawing takes his slice of the kept fee with his shares.
+        let out = Wrapper::push_from(&chain, net.brandon)
+            .rm_pool_liq(net.john, net.aud, net.gas, u64::MAX, u64::MAX, Quantity::new(u64::MAX), Quantity::new(1))
+            .get()?;
+        assert_eq!(out.value, 15_000);
+        let relay = TokenRelay::get(net.john, net.aud, net.gas).unwrap();
+        assert_eq!((relay.reserve_favor.value, relay.fee_favor), (6_667, Some(334)));
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_000);
+        Ok(())
+    }
+
+    /// A small withdrawal still settles the whole stake, so its share bound is
+    /// separate from how much is withdrawn. After the dump Brandon owes 3,333,
+    /// which takes 4,999,250,038 shares. Withdrawing 100 tokens' worth of
+    /// shares with a bound one lower fails and moves nothing; with that bound
+    /// it settles, then pays 150 gas.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_partial_withdrawal_bounds_the_settle(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 10_000);
+        dan_dumps(&chain, &net, 10_000);
+        let withdraw = |max_shares: u64, min_tokens: u64| {
+            Wrapper::push_from(&chain, net.brandon)
+                .rm_pool_liq(
+                    net.john,
+                    net.aud,
+                    net.gas,
+                    100 * PER_TOKEN,
+                    max_shares,
+                    Quantity::new(0),
+                    Quantity::new(min_tokens),
+                )
+                .get()
+        };
+        let err = withdraw(4_999_250_037, 100)
+            .expect_err("the settle would move more shares than allowed");
+        assert!(err.to_string().contains("max_shares"), "{err}");
+        assert_eq!(stake(&net, net.brandon).unwrap().shares, 10_000 * PER_TOKEN);
+
+        assert_eq!(withdraw(4_999_250_038, 150)?.value, 150);
+        assert_eq!(stake(&net, net.brandon).unwrap().shares, 4_900_749_962);
+        assert_eq!(stake(&net, net.john).unwrap().shares, 14_999_250_038);
+        Ok(())
+    }
+
+    /// A stake too small to be worth a token does not block closing. A buy
+    /// leaves 7,693 gas under 10,000,000,000 shares, so Brandon's one gas buys
+    /// 1,299,883 shares (rounded down), and his slice of the 7,694 gas is then
+    /// 0. Closing still pays everyone out.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_dust_stake_does_not_block_closing(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let brandon = account!("brandon");
+        let dan = account!("dan");
+        for a in [john, brandon, dan] {
+            chain.new_account(a).unwrap();
+        }
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 10_001);
+        post_token_pool(&chain, john, aud, gas, 10_000, 10_000);
+        Wrapper::push_from(&chain, john)
+            .st_pool_open(aud, gas, true)
+            .get()?;
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(dan, aud, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, dan)
+            .tok_relay_out(
+                john,
+                aud,
+                gas,
+                Quantity::new(3_000),
+                Quantity::new(2_307),
+                Quantity::new(3_000),
+            )
+            .get()?;
+        assert_eq!(pair_bal(&chain, john, aud, gas), 7_693);
+
+        give_tokens(&chain, john, brandon, gas, 1);
+        credit_relay(&chain, brandon, gas, 1);
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(brandon, aud, Quantity::new(0), false)
+            .get()?;
+        let shares = Wrapper::push_from(&chain, brandon)
+            .add_pool_liq(john, aud, gas, Quantity::new(1), 1, Quantity::new(1))
+            .get()?;
+        assert_eq!(shares, 1_299_883);
+
+        Wrapper::push_from(&chain, john)
+            .rm_tok_relay(aud, gas)
+            .get()?;
+        assert!(TokenRelay::get(john, aud, gas).is_none());
+        assert!(PoolShare::get(john, aud, gas, brandon).is_none());
+        assert_eq!(pair_bal(&chain, john, aud, gas), 0);
+        assert_eq!(shared_from_favor(&chain, gas, john), 7_694);
+        Ok(())
+    }
+
+    /// A depositor starts square, whatever the rounding: their settled slice
+    /// is what their new shares actually hold, so the owner has nothing to
+    /// book against them. 100 tokens against 1,000,000,000 Favor, a sale of
+    /// 1,000,000 tokens, then an add of 100,000. One share per token would
+    /// mint 9 shares holding 9,081 for 9,998 Favor added, a 917 gap. Fine
+    /// shares mint 9,999,000, which hold the 9,998.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_deposit_starts_square(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let john = account!("john");
+        let brandon = account!("brandon");
+        let dan = account!("dan");
+        for a in [john, brandon, dan] {
+            chain.new_account(a).unwrap();
+        }
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 100 + 1_000_000 + 100_000);
+        post_token_pool(&chain, john, aud, gas, 1_000_000_000, 100);
+        give_tokens(&chain, john, dan, gas, 1_000_000);
+        give_tokens(&chain, john, brandon, gas, 100_000);
+        Wrapper::push_from(&chain, john)
+            .st_pool_open(aud, gas, true)
+            .get()?;
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(brandon, aud, Quantity::new(0), false)
+            .get()?;
+        assert_eq!(
+            TokenRelay::get(john, aud, gas).unwrap().total_shares,
+            Some(100 * PER_TOKEN)
+        );
+
+        credit_relay(&chain, dan, gas, 1_000_000);
+        Wrapper::push_from(&chain, dan)
+            .tok_relay_in(john, aud, gas, Quantity::new(1_000_000), Quantity::new(1))
+            .get()?;
+        assert_eq!(
+            TokenRelay::get(john, aud, gas).unwrap().reserve_favor.value,
+            99_991
+        );
+
+        credit_relay(&chain, brandon, gas, 100_000);
+        let shares = Wrapper::push_from(&chain, brandon)
+            .add_pool_liq(john, aud, gas, Quantity::new(100_000), 1, Quantity::new(u64::MAX))
+            .get()?;
+        assert_eq!(shares, 9_999_000);
+        let b = PoolShare::get(john, aud, gas, brandon).unwrap();
+        assert_eq!(b.settled_slice, 9_998);
+
+        Wrapper::push_from(&chain, john)
+            .settle_pool(john, brandon, aud, gas, 0, Quantity::new(0))
+            .get()?;
+        assert_eq!(exp(&chain, john, brandon, aud), 0);
+        assert_eq!(exp(&chain, brandon, john, aud), 0);
+        assert_eq!(PoolShare::get(john, aud, gas, brandon).unwrap().booked, 0);
+        Ok(())
+    }
+
+    /// Pools are listed only to their owner and the owner's immediate
+    /// neighbours. A stranger sees none, cannot quote one, and cannot read its
+    /// stakes; signed out, nobody lists any. A provider sees only their own
+    /// stake; the owner sees all of them.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_listing_is_private_to_neighbours(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 0);
+        let stranger = account!("stranger");
+        chain.new_account(stranger).unwrap();
+        let list = r#"{ tokenRelays { owner open canAdd youLinedOwner totalShares } }"#;
+
+        let signed_out = favor_gql(&chain, list)?;
+        assert!(gql_error(&signed_out).contains("sign in"), "{signed_out}");
+        let theirs = favor_gql_as(&chain, stranger, list)?;
+        assert_eq!(
+            theirs.pointer("/data/tokenRelays"),
+            Some(&serde_json::json!([])),
+            "{theirs}"
+        );
+        let quote = favor_gql_as(
+            &chain,
+            stranger,
+            &format!(
+                r#"{{ tokenSwapQuote(owner: "john", assetId: {}, tokenId: {}, amount: "100", tokensIn: false) {{ tokens }} }}"#,
+                net.aud, net.gas
+            ),
+        )?;
+        assert!(gql_error(&quote).contains("does not exist"), "{quote}");
+        // The swap page can still offer the pair: it names no pool.
+        let pairs = favor_gql_as(&chain, stranger, "{ tokenSwapPairs { assetId tokenId } }")?;
+        assert_eq!(
+            pairs.pointer("/data/tokenSwapPairs"),
+            Some(&serde_json::json!([{ "assetId": net.aud, "tokenId": net.gas }])),
+            "{pairs}"
+        );
+
+        // Brandon is John's neighbour: John lined him. He can add, but has
+        // not lined John himself yet.
+        let his = favor_gql_as(&chain, net.brandon, list)?;
+        assert_eq!(
+            his.pointer("/data/tokenRelays/0"),
+            Some(&serde_json::json!({
+                "owner": "john",
+                "open": true,
+                "canAdd": true,
+                "youLinedOwner": false,
+                "totalShares": (20_000 * PER_TOKEN).to_string(),
+            })),
+            "{his}"
+        );
+        Wrapper::push_from(&chain, net.brandon)
+            .st_crd_lne(net.john, net.aud, Quantity::new(0), false)
+            .get()?;
+        let his = favor_gql_as(&chain, net.brandon, list)?;
+        assert_eq!(
+            his.pointer("/data/tokenRelays/0/youLinedOwner"),
+            Some(&serde_json::json!(true)),
+            "{his}"
+        );
+
+        let stakes = format!(
+            r#"{{ poolStakes(owner: "john", assetId: {}, tokenId: {}) {{ provider position }} }}"#,
+            net.aud, net.gas
+        );
+        let count = |who: AccountNumber| -> Result<usize, psibase::Error> {
+            let reply = favor_gql_as(&chain, who, &stakes)?;
+            Ok(reply
+                .pointer("/data/poolStakes")
+                .and_then(|v| v.as_array())
+                .map(|v| v.len())
+                .unwrap_or(usize::MAX))
+        };
+        assert_eq!(count(net.john)?, 2);
+        assert_eq!(count(net.brandon)?, 1);
+        assert_eq!(count(stranger)?, 0);
+
+        let mine = favor_gql_as(
+            &chain,
+            net.brandon,
+            "{ myPoolStakes { owner provider tokens position booked } }",
+        )?;
+        assert_eq!(
+            mine.pointer("/data/myPoolStakes/0"),
+            Some(&serde_json::json!({
+                "owner": "john",
+                "provider": "brandon",
+                "tokens": "1.0000",
+                "position": "0",
+                "booked": "0",
+            })),
+            "{mine}"
+        );
+        Ok(())
+    }
+
+    /// A token swap is priced against the best pool without naming it. A buy
+    /// comes back as a sealed route with no owner; a sell names the owner
+    /// only because the action needs it, and only pools of your immediate
+    /// neighbours sell to you.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_swap_plan_does_not_name_the_pool_on_a_buy(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 1_000);
+        ensure_route_key(&chain);
+        let stranger = account!("stranger");
+        chain.new_account(stranger).unwrap();
+        Wrapper::push_from(&chain, net.john)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(100_000), false)
+            .get()?;
+        let plan = |who: AccountNumber, amount: &str, sell: bool| {
+            favor_gql_as(
+                &chain,
+                who,
+                &format!(
+                    r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "{amount}", sell: {sell}) {{ sell route hopCount owed tokens owner }} }}"#,
+                    net.aud, net.gas
+                ),
+            )
+        };
+
+        // 0.1000 AUD into 20,000 / 20,000: 1,000 in gives 952 out.
+        let buy = plan(net.dan, "0.1000", false)?;
+        assert_eq!(gql_error(&buy), "(no error)", "{buy}");
+        let buy = buy.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(buy["owner"], serde_json::Value::Null, "{buy}");
+        assert!(buy["route"].as_str().is_some_and(|r| !r.is_empty()), "{buy}");
+        assert_eq!(buy["hopCount"], serde_json::json!(1));
+        assert_eq!(buy["tokens"], serde_json::json!("952"));
+        assert_eq!(buy["owed"], serde_json::json!("1000"));
+
+        let sell = plan(net.dan, "0.1000", true)?;
+        assert_eq!(gql_error(&sell), "(no error)", "{sell}");
+        let sell = sell.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(sell["owner"], serde_json::json!("john"), "{sell}");
+        assert_eq!(sell["route"], serde_json::Value::Null);
+        assert_eq!(sell["owed"], serde_json::json!("952"));
+
+        // A stranger has no neighbour with a pool to sell to.
+        let none = plan(stranger, "0.1000", true)?;
+        assert!(gql_error(&none).contains("no pool you can reach"), "{none}");
+        Ok(())
+    }
+
+    /// John's pool with Brandon in it, for the edge cases below. John opens it
+    /// and lines Brandon, who adds `provider_tokens`. Dan holds `extra`.
+    fn review_pool(
+        chain: &psibase::Chain,
+        reserve_favor: u64,
+        owner_tokens: u64,
+        provider_tokens: u64,
+        extra: u64,
+    ) -> PoolNet {
+        Wrapper::push(chain).init().get().unwrap();
+        let (john, brandon, dan) = (account!("john"), account!("brandon"), account!("dan"));
+        for a in [john, brandon, dan] {
+            chain.new_account(a).unwrap();
+        }
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(chain, john, john, owner_tokens + provider_tokens + extra);
+        post_token_pool(chain, john, aud, gas, reserve_favor, owner_tokens);
+        give_tokens(chain, john, brandon, gas, provider_tokens);
+        if extra > 0 {
+            give_tokens(chain, john, dan, gas, extra);
+        }
+        Wrapper::push_from(chain, john)
+            .st_pool_open(aud, gas, true)
+            .get()
+            .unwrap();
+        Wrapper::push_from(chain, john)
+            .st_crd_lne(brandon, aud, Quantity::new(0), false)
+            .get()
+            .unwrap();
+        credit_relay(chain, brandon, gas, provider_tokens);
+        Wrapper::push_from(chain, brandon)
+            .add_pool_liq(john, aud, gas, Quantity::new(provider_tokens), 1, Quantity::new(u64::MAX))
+            .get()
+            .unwrap();
+        PoolNet {
+            john,
+            brandon,
+            dan,
+            aud,
+            gas,
+        }
+    }
+
+    /// Shares worth nothing once rounded do not move. 10,000 tokens against
+    /// 10,000 Favor; Brandon adds 100 tokens. A sale of 1,010,000 tokens
+    /// leaves the reserve at 100: his slice is 0 and he owes 100, but his
+    /// shares still claim 10,100 tokens. Settling books the 100 and moves no
+    /// shares, so withdrawing still pays him the 10,100.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_settle_moves_no_shares_worth_nothing(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = review_pool(&chain, 10_000, 10_000, 100, 1_010_000);
+        dan_dumps(&chain, &net, 1_010_000);
+        assert_eq!(reserve_favor(&net), 100);
+
+        Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                Quantity::new(100),
+            )
+            .get()?;
+        let b = stake(&net, net.brandon).unwrap();
+        assert_eq!((b.shares, b.booked), (100 * PER_TOKEN, 100));
+        assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 100);
+
+        let out = Wrapper::push_from(&chain, net.brandon)
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                0,
+                Quantity::new(0),
+                Quantity::new(10_100),
+            )
+            .get()?;
+        assert_eq!(out.value, 10_100);
+        Ok(())
+    }
+
+    /// A gain the pair's i64 cannot hold is booked as far as it fits and the
+    /// rest stays unsettled, so nothing panics and the pool can still close.
+    /// 16 tokens at a reserve of 2^62, Brandon adds 16, John
+    /// withdraws all his shares. Dan buys i64::MAX of Favor, then another
+    /// 2^62. Brandon's gain is then 2^62 past i64::MAX.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_gain_past_i64_books_what_fits(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = review_pool(&chain, 1 << 62, 16, 16, 0);
+        Wrapper::push_from(&chain, net.john)
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                0,
+                Quantity::new(0),
+                Quantity::new(16),
+            )
+            .get()?;
+        assert_eq!(reserve_favor(&net), 1 << 62);
+
+        Wrapper::push_from(&chain, net.john)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(u64::MAX), false)
+            .get()?;
+        let buy = |favor: u64| {
+            Wrapper::push_from(&chain, net.dan)
+                .tok_relay_out(
+                    net.john,
+                    net.aud,
+                    net.gas,
+                    Quantity::new(favor),
+                    Quantity::new(1),
+                    Quantity::new(favor),
+                )
+                .get()
+        };
+        buy(i64::MAX as u64)?;
+        // A second buy on top of i64::MAX would overflow Dan's own debt, so a
+        // second taker makes it.
+        let other = account!("other");
+        chain.new_account(other).unwrap();
+        Wrapper::push_from(&chain, net.john)
+            .st_crd_lne(other, net.aud, Quantity::new(u64::MAX), false)
+            .get()?;
+        Wrapper::push_from(&chain, other)
+            .tok_relay_out(
+                net.john,
+                net.aud,
+                net.gas,
+                Quantity::new(1 << 62),
+                Quantity::new(1),
+                Quantity::new(1 << 62),
+            )
+            .get()?;
+        assert_eq!(reserve_favor(&net), u64::MAX);
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 5);
+
+        // Settling books i64::MAX and leaves 2^62 for later. Again, no room:
+        // nothing booked, and still no failure.
+        for _ in 0..2 {
+            Wrapper::push_from(&chain, net.brandon)
+                .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(0))
+                .get()?;
+        }
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), i64::MAX as u64);
+        let b = stake(&net, net.brandon).unwrap();
+        assert_eq!(b.booked, -i64::MAX);
+        assert_eq!(b.settled_slice, (1u64 << 62) + i64::MAX as u64);
+
+        // Room made outside the pool is used by the next settle. The running
+        // `booked` total is already at its limit and saturates; it must not
+        // fail a settle the pair can hold.
+        Wrapper::push_from(&chain, net.brandon)
+            .forgive(net.john, net.aud, Quantity::new(1_000))
+            .get()?;
+        Wrapper::push_from(&chain, net.brandon)
+            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(0))
+            .get()?;
+        assert_eq!(exp(&chain, net.brandon, net.john, net.aud), i64::MAX as u64);
+        let b = stake(&net, net.brandon).unwrap();
+        assert_eq!(b.booked, i64::MIN);
+        assert_eq!(b.settled_slice, (1u64 << 62) + i64::MAX as u64 + 1_000);
+
+        // He cannot withdraw past what the pair can hold...
+        let err = Wrapper::push_from(&chain, net.brandon)
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                0,
+                Quantity::new(0),
+                Quantity::new(0),
+            )
+            .get()
+            .expect_err("withdrawing would drop the unbooked gain");
+        assert!(err.to_string().contains("at its limit"), "{err}");
+
+        // ...but the owner can always close, paying him the 5 tokens left.
+        Wrapper::push_from(&chain, net.john)
+            .rm_tok_relay(net.aud, net.gas)
+            .get()?;
+        assert!(TokenRelay::get(net.john, net.aud, net.gas).is_none());
+        assert!(stake(&net, net.brandon).is_none());
+        assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 0);
+        assert_eq!(shared_from_favor(&chain, net.gas, net.brandon), 5);
+        Ok(())
+    }
+
+    /// A buy may not push the reserve and the kept fees past u64 together:
+    /// the shares claim their sum, so every later settle, add, withdrawal and
+    /// close would fail. A reserve of u64::MAX - 5,000 against 100 tokens. A sale of 1 token under a forward with a fixed fee
+    /// of 1 keeps 1 as fees. Buying back enough to put the reserve on
+    /// u64::MAX is refused; one less fits, and the pool still closes.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_pool_buy_cannot_overflow_reserve_plus_fees(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let (john, dan) = (account!("john"), account!("dan"));
+        chain.new_account(john).unwrap();
+        chain.new_account(dan).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(&chain, john, john, 101);
+        let start = u64::MAX - 5_000;
+        post_token_pool(&chain, john, aud, gas, start, 100);
+        give_tokens(&chain, john, dan, gas, 1);
+        Wrapper::push_from(&chain, john)
+            .st_pool_open(aud, gas, true)
+            .get()?;
+        Wrapper::push_from(&chain, john)
+            .st_glb_fwd(aud, Quantity::new(1), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, john)
+            .st_crd_lne(dan, aud, Quantity::new(100_000), false)
+            .get()?;
+
+        credit_relay(&chain, dan, gas, 1);
+        Wrapper::push_from(&chain, dan)
+            .tok_relay_in(john, aud, gas, Quantity::new(1), Quantity::new(1))
+            .get()?;
+        let out = start / 101;
+        let relay = TokenRelay::get(john, aud, gas).unwrap();
+        assert_eq!((relay.reserve_favor.value, relay.fee_favor), (start - out, Some(1)));
+
+        let buy = |favor: u64| {
+            Wrapper::push_from(&chain, dan)
+                .tok_relay_out(
+                    john,
+                    aud,
+                    gas,
+                    Quantity::new(favor),
+                    Quantity::new(1),
+                    Quantity::new(favor + 1),
+                )
+                .get()
+        };
+        let err = buy(out + 5_000).expect_err("reserve plus fees would pass u64");
+        assert!(err.to_string().contains("relay reserve overflow"), "{err}");
+
+        buy(out + 4_999)?;
+        let relay = TokenRelay::get(john, aud, gas).unwrap();
+        assert_eq!(relay.reserve_favor.value, u64::MAX - 1);
+        Wrapper::push_from(&chain, john)
+            .rm_tok_relay(aud, gas)
+            .get()?;
+        assert!(TokenRelay::get(john, aud, gas).is_none());
         Ok(())
     }
 }

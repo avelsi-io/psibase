@@ -191,6 +191,16 @@ impl Pair {
         netted.into()
     }
 
+    /// The most [`Self::credit`] can book for `creditor` on `debtor` in one
+    /// call without the `i64` balance overflowing: what the reverse claim
+    /// absorbs plus what is left below `i64::MAX`, capped at `i64::MAX`.
+    pub fn room(creditor: AccountNumber, debtor: AccountNumber, asset_id: u16) -> u64 {
+        let max = i64::MAX as u64;
+        let toward = Self::exposure(creditor, debtor, asset_id).value;
+        let reverse = Self::exposure(debtor, creditor, asset_id).value;
+        max.saturating_sub(toward).saturating_add(reverse).min(max)
+    }
+
     /// Book `amount` with no line check. Returns what the reverse claim absorbed.
     pub fn credit(
         creditor: AccountNumber,

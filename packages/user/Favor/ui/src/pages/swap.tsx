@@ -17,7 +17,7 @@ import {
     useCreditLines,
     useObligations,
     useTokenPrecisionMap,
-    useTokenRelays,
+    useTokenSwapPairs,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
 
@@ -100,7 +100,7 @@ export function SwapPage() {
 
     const { data: lines, isSuccess: linesReady } = useCreditLines();
     const { data: obligations, isSuccess: obligationsReady } = useObligations();
-    const { data: pools = [] } = useTokenRelays();
+    const { data: swapPairs = [] } = useTokenSwapPairs();
     const [offerLineOpen, setOfferLineOpen] = useState(false);
 
     const { mutate: quotePath, isPending: quoting } = useQuotePath();
@@ -206,19 +206,13 @@ export function SwapPage() {
             payToken: null,
         });
 
+    // Tokens some pool swaps, without saying whose or how many.
     const tokenOptions = useMemo<TokenOption[]>(() => {
-        const counts = new Map<number, number>();
-        for (const pool of pools) {
-            counts.set(pool.tokenId, (counts.get(pool.tokenId) ?? 0) + 1);
-        }
-        return [...counts.entries()]
-            .sort((a, b) => a[0] - b[0])
-            .map(([id, n]) => ({
-                id,
-                label: tokenLabel(id),
-                detail: `${n} pool${n === 1 ? "" : "s"}`,
-            }));
-    }, [pools]);
+        const ids = [...new Set(swapPairs.map((pair) => pair.tokenId))];
+        return ids
+            .sort((a, b) => a - b)
+            .map((id) => ({ id, label: tokenLabel(id), detail: "" }));
+    }, [swapPairs]);
 
     const [payAmount, setPayAmount] = useState("");
     const [quote, setQuote] = useState<PathQuote | null>(null);
@@ -592,15 +586,16 @@ export function SwapPage() {
                                     {receiveShown} {receiveSymbol}
                                 </span>
                             </div>
-                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                <span>Pool</span>
-                                <span className="text-right">
-                                    {plan.owner}
-                                    {plan.side === "buy" && plan.hopCount > 1
-                                        ? ` · ${plan.hopCount} hops`
-                                        : ""}
-                                </span>
-                            </div>
+                            {plan.side === "buy" ? (
+                                <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+                                    <span>Route</span>
+                                    <span className="text-right">
+                                        {plan.hopCount > 1
+                                            ? `${plan.hopCount} hops`
+                                            : "Direct"}
+                                    </span>
+                                </div>
+                            ) : null}
                             <div className="text-muted-foreground flex justify-between gap-3 text-xs">
                                 <span>At least</span>
                                 <span className="text-right font-mono">
