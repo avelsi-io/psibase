@@ -69,8 +69,7 @@ export function BookExpenseDialog({
                 <DialogHeader>
                     <DialogTitle>Book expense onto {auth.debtor}</DialogTitle>
                     <DialogDescription>
-                        {`They authorized you to record that they owe you, up to ${remaining} ${symbol}.` +
-                            " This writes the IOU immediately."}
+                        {`Record that they owe you, up to the ${remaining} ${symbol} they authorized. It is booked right away.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form

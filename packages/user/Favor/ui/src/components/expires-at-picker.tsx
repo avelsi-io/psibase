@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 
 import { CalendarIcon } from "lucide-react";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
-import { Calendar } from "@shared/shadcn/ui/calendar";
+
 import {
     Dialog,
     DialogContent,
@@ -15,6 +15,12 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@shared/shadcn/ui/label";
 import { ScrollArea, ScrollBar } from "@shared/shadcn/ui/scroll-area";
+
+// The calendar and its date libraries are only needed once "Specific time"
+// is picked, so they are their own chunk.
+const Calendar = lazy(() =>
+    import("@shared/shadcn/ui/calendar").then((m) => ({ default: m.Calendar })),
+);
 
 /** Unix seconds; `0` means never expires. */
 export type ExpiresAtSeconds = number;
@@ -213,15 +219,24 @@ export function ExpiresAtPicker({
                     ) : (
                         <div className="space-y-3">
                             <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                                <Calendar
-                                    mode="single"
-                                    selected={day}
-                                    onSelect={(d) => {
-                                        if (d) setDay(startOfLocalDay(d));
-                                    }}
-                                    disabled={{ before: todayStart }}
-                                    initialFocus
-                                />
+                                <Suspense
+                                    fallback={
+                                        <div
+                                            aria-hidden
+                                            className="h-[300px] w-[250px]"
+                                        />
+                                    }
+                                >
+                                    <Calendar
+                                        mode="single"
+                                        selected={day}
+                                        onSelect={(d) => {
+                                            if (d) setDay(startOfLocalDay(d));
+                                        }}
+                                        disabled={{ before: todayStart }}
+                                        initialFocus
+                                    />
+                                </Suspense>
                                 <div className="flex h-[300px] divide-x border-t sm:border-t-0 sm:border-l">
                                     <ScrollArea className="w-full sm:w-auto">
                                         <div className="flex p-2 sm:flex-col">

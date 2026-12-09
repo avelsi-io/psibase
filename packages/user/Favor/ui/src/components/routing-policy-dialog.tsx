@@ -320,9 +320,7 @@ export function RoutingPolicyDialog({
                                     </strong>
                                 </>
                             ) : null}
-                            . You can set this up before they give you a credit
-                            line, but a forwarded payment still needs one, or a
-                            debt they owe you. Your forwarding fee applies.
+                            , for your forwarding fee.
                         </DialogDescription>
                     </DialogHeader>
                     <form
@@ -577,9 +575,7 @@ export function RoutingPolicyDialog({
                         ) : (
                             " for this asset"
                         )}
-                        . You can set this up anytime. When a payment is
-                        forwarded, the next person still needs a credit line
-                        to you.
+                        , for your forwarding fee.
                     </DialogDescription>
                 </DialogHeader>
                 <form

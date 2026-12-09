@@ -270,23 +270,23 @@ export function TakeTradeDialog({
     } else if (policy && buying && obligationsLoading) {
         description = "Checking what you already owe them.";
     } else if (policy && rebookOnly && immediate) {
-        description = `You owe ${display} ${owedHuman} ${fromSymbol}. Fill up to that to settle it in ${toSymbol} at their price. This offer only settles debt: it can't open a new trade.`;
+        description = `Settle up to the ${owedHuman} ${fromSymbol} you owe ${display} in ${toSymbol}, at their price.`;
     } else if (policy && buying && immediate) {
-        description = `You owe ${display} ${owedHuman} ${fromSymbol}. Fill up to that to settle it in ${toSymbol} at their price. Anything more opens a new trade.`;
+        description = `Settle the ${owedHuman} ${fromSymbol} you owe ${display} in ${toSymbol} at their price; filling more opens a new trade.`;
     } else if (policy && buying) {
-        description = `You owe ${display} the ${fromSymbol} you take, and they owe you ${toSymbol}, both at their order rate. This needs a ${fromSymbol} line from them and a ${toSymbol} line from you.`;
+        description = `You'll owe ${display} the ${fromSymbol} you take, and they'll owe you ${toSymbol}, at their rate.`;
     } else if (policy && selling && obligationsError) {
         description = "Couldn't load what they owe you.";
     } else if (policy && selling && obligationsLoading) {
         description = "Checking what they already owe you.";
     } else if (policy && selling && claimRaw === 0n) {
-        description = `${display} does not owe you ${fromSymbol}. A sell only rebooks a debt they already owe you.`;
+        description = `${display} doesn't owe you any ${fromSymbol}, so there is nothing to sell.`;
     } else if (policy && selling) {
         description = `This rebooks ${fromSymbol} ${display} already owes you into ${toSymbol} at their price.`;
     } else if (quote?.isOut) {
         description = `You owe ${display} ${fromSymbol} and receive ${toSymbol} from their vault.`;
     } else if (quote) {
-        description = `You sell ${fromSymbol} from your wallet. ${display} owes you ${toSymbol}.`;
+        description = `Sell ${fromSymbol} from your wallet; ${display} will owe you ${toSymbol}.`;
     }
 
     const submitRef = useRef<() => Promise<void>>(async () => {});

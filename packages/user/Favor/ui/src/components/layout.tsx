@@ -30,7 +30,10 @@ export const Layout = () => {
     return (
         <SidebarProvider>
             <AppSidebar variant="inset" />
-            <SidebarInset>
+            {/* min-w-0: a flex child otherwise grows to its widest content,
+                so a wide table widened the whole page instead of scrolling
+                in its own box. */}
+            <SidebarInset className="min-w-0">
                 <header className="flex h-14 shrink-0 items-center gap-2 transition-[width,height] ease-linear sm:h-16 group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
                     <div className="flex items-center gap-2 px-3 sm:px-4">
                         <SidebarTrigger className="-ml-1" />

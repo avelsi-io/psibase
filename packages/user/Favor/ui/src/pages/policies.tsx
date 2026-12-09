@@ -164,6 +164,15 @@ export function PoliciesPage() {
             precisionOf(to),
         )} ${symbolOf(to)}`;
 
+    // Fees are rare, so they ride along in the price cell instead of taking a
+    // column of zeros.
+    const feeNote = (feeFixed: string, symbol: string) =>
+        Number(feeFixed || "0") !== 0 ? (
+            <div className="text-muted-foreground text-xs">
+                + {displayAmount(feeFixed)} {symbol} fee
+            </div>
+        ) : null;
+
     const empty =
         !loadError &&
         orders.length === 0 &&
@@ -197,16 +206,13 @@ export function PoliciesPage() {
                     <Table>
                         <TableHeader>
                             <TableRow>
-                                <TableHead>Applies to</TableHead>
+                                <TableHead>Type</TableHead>
                                 <TableHead>Pair</TableHead>
                                 <TableHead className="text-right">
                                     Price
                                 </TableHead>
                                 <TableHead className="text-right">
                                     Quantity
-                                </TableHead>
-                                <TableHead className="text-right">
-                                    Fee
                                 </TableHead>
                                 <TableHead className="text-right">
                                     Expires
@@ -218,7 +224,7 @@ export function PoliciesPage() {
                             {empty ? (
                                 <TableRow>
                                     <TableCell
-                                        colSpan={7}
+                                        colSpan={6}
                                         className="text-muted-foreground text-sm"
                                     >
                                         None yet. Place an order to let people
@@ -230,7 +236,9 @@ export function PoliciesPage() {
                                 if (order.kind === "two-way") {
                                     return (
                                         <TableRow key={order.key}>
-                                            <TableCell>Two-way rate</TableCell>
+                                            <TableCell title="Two-way rate">
+                                                Two-way
+                                            </TableCell>
                                             <TableCell>
                                                 {symbolOf(order.a)} ⇄{" "}
                                                 {symbolOf(order.b)}
@@ -265,16 +273,14 @@ export function PoliciesPage() {
                                                     {symbolOf(order.b)}
                                                 </div>
                                             </TableCell>
-                                            <TableCell className="text-right">
-                                                In the rate
-                                            </TableCell>
+
                                             <TableCell className="text-right text-sm">
                                                 {formatExpiresAt(
                                                     order.forward.expiresAt,
                                                 )}
                                             </TableCell>
                                             <TableCell className="text-right">
-                                                <div className="flex flex-wrap justify-end gap-2">
+                                                <div className="flex justify-end gap-2">
                                                     <Button
                                                         type="button"
                                                         variant="outline"
@@ -324,12 +330,20 @@ export function PoliciesPage() {
                                 const p = order.row;
                                 return (
                                     <TableRow key={order.key}>
-                                        <TableCell>
+                                        <TableCell
+                                            title={
+                                                !p.posterIsCreditor
+                                                    ? "Settles debts you owe"
+                                                    : p.rebookOnly
+                                                      ? "Settles debts owed to you"
+                                                      : "Settles debts owed to you, and opens new trades"
+                                            }
+                                        >
                                             {!p.posterIsCreditor
-                                                ? "Settles debts you owe"
+                                                ? "Repay"
                                                 : p.rebookOnly
-                                                  ? "Settles debts owed to you"
-                                                  : "Debts owed to you, and new trades"}
+                                                  ? "Convert"
+                                                  : "Public"}
                                         </TableCell>
                                         <TableCell>
                                             {symbolOf(p.fromAsset)} →{" "}
@@ -341,20 +355,20 @@ export function PoliciesPage() {
                                                 p.toAsset,
                                                 p.fxRate,
                                             )}
+                                            {feeNote(
+                                                p.feeFixed,
+                                                symbolOf(p.fromAsset),
+                                            )}
                                         </TableCell>
                                         <TableCell className="text-right font-mono text-sm">
                                             {displayAmount(p.remaining)}{" "}
-                                            {symbolOf(p.fromAsset)}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {displayAmount(p.feeFixed)}{" "}
                                             {symbolOf(p.fromAsset)}
                                         </TableCell>
                                         <TableCell className="text-right text-sm">
                                             {formatExpiresAt(p.expiresAt)}
                                         </TableCell>
                                         <TableCell className="text-right">
-                                            <div className="flex flex-wrap justify-end gap-2">
+                                            <div className="flex justify-end gap-2">
                                                 <Button
                                                     type="button"
                                                     variant="outline"
@@ -423,8 +437,8 @@ export function PoliciesPage() {
                                     >
                                         <TableCell>
                                             {o.isSell
-                                                ? "Sells claims"
-                                                : "Buys claims"}
+                                                ? "Sell claims"
+                                                : "Buy claims"}
                                         </TableCell>
                                         <TableCell>
                                             {o.isGlobal
@@ -437,18 +451,16 @@ export function PoliciesPage() {
                                                 : Number(pct) > 0
                                                   ? `${pct}% fee`
                                                   : `${pct.replace("-", "")}% discount`}
+                                            {feeNote(o.feeFixed, sym)}
                                         </TableCell>
                                         <TableCell className="text-right font-mono text-sm">
                                             {displayAmount(o.remaining)} {sym}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {displayAmount(o.feeFixed)} {sym}
                                         </TableCell>
                                         <TableCell className="text-right text-sm">
                                             {formatExpiresAt(o.expiresAt)}
                                         </TableCell>
                                         <TableCell className="text-right">
-                                            <div className="flex flex-wrap justify-end gap-2">
+                                            <div className="flex justify-end gap-2">
                                                 <Button
                                                     type="button"
                                                     variant="outline"
@@ -491,28 +503,30 @@ export function PoliciesPage() {
                                     <TableRow
                                         key={`cash-${q.isOut ? 1 : 0}-${q.assetId}-${q.tokenId}`}
                                     >
-                                        <TableCell>
-                                            {q.isOut
-                                                ? "Buy IOU with tokens"
-                                                : "Sell IOU for tokens"}
+                                        <TableCell
+                                            title={
+                                                q.isOut
+                                                    ? "Buy IOU with tokens"
+                                                    : "Sell IOU for tokens"
+                                            }
+                                        >
+                                            {q.isOut ? "Buy IOU" : "Sell IOU"}
                                         </TableCell>
                                         <TableCell>
                                             {from} → {to}
                                         </TableCell>
                                         <TableCell className="text-right font-mono text-sm">
                                             {price}
+                                            {feeNote(q.feeFixed, from)}
                                         </TableCell>
                                         <TableCell className="text-right font-mono text-sm">
                                             {displayAmount(q.remaining)} {from}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {displayAmount(q.feeFixed)} {from}
                                         </TableCell>
                                         <TableCell className="text-right text-sm">
                                             {formatExpiresAt(q.expiresAt)}
                                         </TableCell>
                                         <TableCell className="text-right">
-                                            <div className="flex flex-wrap justify-end gap-2">
+                                            <div className="flex justify-end gap-2">
                                                 <Button
                                                     type="button"
                                                     variant="outline"

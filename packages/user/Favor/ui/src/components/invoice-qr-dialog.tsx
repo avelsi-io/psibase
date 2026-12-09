@@ -1,5 +1,5 @@
 import { Copy, QrCode } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
+import { QRCodeSVG } from "@/components/lazy-qr";
 
 import { displayAmount } from "@/lib/amount";
 import type { PayRequest } from "@/lib/graphql";
@@ -64,7 +64,7 @@ export function InvoiceQrDialog({
                                 </span>
                                 {request.memo
                                     ? ` · ${request.memo}`
-                                    : ""}. They do not need your account name.
+                                    : ""}.
                             </>
                         ) : (
                             "Select an invoice to share."

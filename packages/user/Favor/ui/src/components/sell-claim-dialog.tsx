@@ -551,16 +551,8 @@ export function SellClaimDialog({
                                 <span className="text-foreground font-medium">
                                     {target.debtor}
                                 </span>{" "}
-                                ({target.symbol}). A new draw needs{" "}
-                                {target.debtor} to know you — a line from
-                                them to you in any currency — and
-                                your credit line to them. Unwinding what
-                                you already owe them needs neither. You get
-                                the claim on {target.debtor}; the seller
-                                receives face after their spread as a claim
-                                on you. That cost needs the seller's credit
-                                line to you, unless it only pays down what
-                                they already owe you.
+                                ({target.symbol}) from a seller, who is
+                                paid with a claim on you.
                             </>
                             ) : (
                             <>
@@ -568,14 +560,8 @@ export function SellClaimDialog({
                                 <span className="text-foreground font-medium">
                                     {target.debtor}
                                 </span>{" "}
-                                ({target.symbol}) to a buyer with a live
-                                buy-claim offer. A new draw needs{" "}
-                                {target.debtor} to know the buyer — a line
-                                from {target.debtor} to them in any currency — and the
-                                buyer's credit line. Unwinding what the
-                                buyer already owes needs neither. You
-                                receive a claim on the buyer for face after
-                                their spread.
+                                ({target.symbol}) to a buyer, and get a
+                                claim on the buyer in return.
                             </>
                             )
                         ) : (
@@ -609,8 +595,8 @@ export function SellClaimDialog({
                             ) : options.length === 0 ? (
                                 <p className="text-muted-foreground text-sm">
                                     {takingAsk
-                                        ? `None of your contacts or connections (or the typed account) currently have a live sell-claim offer on ${target.debtor} in ${target.symbol} you can take. A new draw needs ${target.debtor} to know you (a line to you in any currency); unwinding what you already owe them does not. The cost needs the seller's credit line to you, unless it only pays down what they already owe you.`
-                                        : `None of your contacts or connections (or the typed account) currently have a live buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. A new draw needs ${target.debtor} to know the buyer (a line to them in any currency); unwinding what the buyer already owes does not.`}
+                                        ? `No one you can reach has a sell-claim offer on ${target.debtor} in ${target.symbol} you can take. ${target.debtor} needs a line to you (any currency), and the seller a credit line to you.`
+                                        : `No one you can reach has a buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. ${target.debtor} needs a line to the buyer (any currency).`}
                                 </p>
                             ) : (
                                 <ul className="max-h-48 space-y-1.5 overflow-y-auto">

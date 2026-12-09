@@ -1,5 +1,5 @@
 import { Copy, QrCode } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
+import { QRCodeSVG } from "@/components/lazy-qr";
 
 import { displayAmount } from "@/lib/amount";
 

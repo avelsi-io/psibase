@@ -2,21 +2,17 @@ import { createBrowserRouter, Navigate } from "react-router-dom";
 
 import { Layout } from "@/components/layout";
 import { LoginGate } from "@/components/login-gate";
-import { InvitePage } from "@/pages/invite";
 
-import { AccountDetailPage } from "@/pages/account-detail";
 import { AccountsPage } from "@/pages/accounts";
-import { HistoryPage } from "@/pages/history";
-import { PayeesPage } from "@/pages/payees";
-import { PoliciesPage } from "@/pages/policies";
-import { RequestsPage } from "@/pages/requests";
-import { SwapPage } from "@/pages/swap";
-import { TokensPage } from "@/pages/tokens";
 
 function withGate(page: React.ReactNode) {
     return <LoginGate>{page}</LoginGate>;
 }
 
+// Accounts is where everyone lands, so it ships in the main bundle. Every
+// other page is its own chunk, fetched the first time it is visited. Route
+// `lazy` loads it before the navigation commits, so there is no loading flash
+// and the view transition still runs.
 export const router = createBrowserRouter([
     {
         path: "/",
@@ -24,17 +20,64 @@ export const router = createBrowserRouter([
         children: [
             { index: true, element: <Navigate to="/accounts" replace /> },
             { path: "accounts", element: withGate(<AccountsPage />) },
-            { path: "swap", element: withGate(<SwapPage />) },
+            {
+                path: "swap",
+                lazy: async () => {
+                    const { SwapPage } = await import("@/pages/swap");
+                    return { element: withGate(<SwapPage />) };
+                },
+            },
             {
                 path: "accounts/:account",
-                element: withGate(<AccountDetailPage />),
+                lazy: async () => {
+                    const { AccountDetailPage } = await import(
+                        "@/pages/account-detail"
+                    );
+                    return { element: withGate(<AccountDetailPage />) };
+                },
             },
-            { path: "history", element: withGate(<HistoryPage />) },
-            { path: "payees", element: withGate(<PayeesPage />) },
-            { path: "invite", element: <InvitePage /> },
-            { path: "requests", element: withGate(<RequestsPage />) },
-            { path: "tokens", element: withGate(<TokensPage />) },
-            { path: "trade", element: withGate(<PoliciesPage />) },
+            {
+                path: "history",
+                lazy: async () => {
+                    const { HistoryPage } = await import("@/pages/history");
+                    return { element: withGate(<HistoryPage />) };
+                },
+            },
+            {
+                path: "payees",
+                lazy: async () => {
+                    const { PayeesPage } = await import("@/pages/payees");
+                    return { element: withGate(<PayeesPage />) };
+                },
+            },
+            {
+                path: "invite",
+                lazy: async () => {
+                    const { InvitePage } = await import("@/pages/invite");
+                    return { element: <InvitePage /> };
+                },
+            },
+            {
+                path: "requests",
+                lazy: async () => {
+                    const { RequestsPage } = await import("@/pages/requests");
+                    return { element: withGate(<RequestsPage />) };
+                },
+            },
+            {
+                path: "tokens",
+                lazy: async () => {
+                    const { TokensPage } = await import("@/pages/tokens");
+                    return { element: withGate(<TokensPage />) };
+                },
+            },
+            {
+                path: "trade",
+                lazy: async () => {
+                    const { PoliciesPage } = await import("@/pages/policies");
+                    return { element: withGate(<PoliciesPage />) };
+                },
+            },
         ],
     },
 ]);

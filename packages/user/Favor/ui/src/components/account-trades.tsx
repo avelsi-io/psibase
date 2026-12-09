@@ -61,6 +61,15 @@ export function AccountTrades({
     const error = policiesError || quotesError;
     const empty = policies.length === 0 && quotes.length === 0;
 
+    // Fees are rare, so they ride along in the price cell instead of taking a
+    // column of zeros.
+    const feeNote = (feeFixed: string, symbol: string) =>
+        Number(feeFixed || "0") !== 0 ? (
+            <div className="text-muted-foreground text-xs">
+                + {displayAmount(feeFixed)} {symbol} fee
+            </div>
+        ) : null;
+
     if (loading) return null;
     if (!error && empty && mine.length === 0) return null;
 
@@ -110,7 +119,7 @@ export function AccountTrades({
                     <Table>
                         <TableHeader>
                             <TableRow>
-                                <TableHead>Applies to</TableHead>
+                                <TableHead>Type</TableHead>
                                 <TableHead>Pair</TableHead>
                                 <TableHead className="text-right">
                                     Price
@@ -118,10 +127,6 @@ export function AccountTrades({
                                 <TableHead className="text-right">
                                     Quantity
                                 </TableHead>
-                                <TableHead className="text-right">
-                                    Fee
-                                </TableHead>
-
                                 <TableHead className="text-right">
                                     Expires
                                 </TableHead>
@@ -133,12 +138,20 @@ export function AccountTrades({
                                 <TableRow
                                     key={`${p.fromAsset}-${p.toAsset}-${p.posterIsCreditor ? 1 : 0}`}
                                 >
-                                    <TableCell>
+                                    <TableCell
+                                        title={
+                                            !p.posterIsCreditor
+                                                ? "Settles debts they owe"
+                                                : p.rebookOnly
+                                                  ? "Settles debts owed to them"
+                                                  : "Debts owed to them, and new trades"
+                                        }
+                                    >
                                         {!p.posterIsCreditor
-                                            ? "Settles debts they owe"
+                                            ? "Repay"
                                             : p.rebookOnly
-                                              ? "Settles debts owed to them"
-                                              : "Debts owed to them, and new trades"}
+                                              ? "Convert"
+                                              : "Public"}
                                     </TableCell>
                                     <TableCell>
                                         {symbolOf(p.fromAsset)} /{" "}
@@ -151,16 +164,15 @@ export function AccountTrades({
                                             precisionOf(p.toAsset),
                                         )}{" "}
                                         {symbolOf(p.toAsset)}
+                                        {feeNote(
+                                            p.feeFixed,
+                                            symbolOf(p.fromAsset),
+                                        )}
                                     </TableCell>
                                     <TableCell className="text-right font-mono">
                                         {displayAmount(p.remaining)}{" "}
                                         {symbolOf(p.fromAsset)}
                                     </TableCell>
-                                    <TableCell className="text-right font-mono">
-                                        {displayAmount(p.feeFixed)}{" "}
-                                        {symbolOf(p.fromAsset)}
-                                    </TableCell>
-
                                     <TableCell className="text-right text-sm">
                                         {formatExpiresAt(p.expiresAt)}
                                     </TableCell>
@@ -201,10 +213,14 @@ export function AccountTrades({
                                     <TableRow
                                         key={`cash-${q.isOut ? 1 : 0}-${q.assetId}-${q.tokenId}`}
                                     >
-                                        <TableCell>
-                                            {q.isOut
-                                                ? "They buy IOUs with tokens"
-                                                : "They sell IOUs for tokens"}
+                                        <TableCell
+                                            title={
+                                                q.isOut
+                                                    ? "They buy IOUs with tokens"
+                                                    : "They sell IOUs for tokens"
+                                            }
+                                        >
+                                            {q.isOut ? "Buys IOU" : "Sells IOU"}
                                         </TableCell>
                                         <TableCell>
                                             {q.isOut
@@ -213,16 +229,15 @@ export function AccountTrades({
                                         </TableCell>
                                         <TableCell className="text-right font-mono">
                                             {price}
+                                            {feeNote(
+                                                q.feeFixed,
+                                                q.isOut ? favorLabel : tokenLabel,
+                                            )}
                                         </TableCell>
                                         <TableCell className="text-right font-mono">
                                             {displayAmount(q.remaining)}{" "}
                                             {q.isOut ? favorLabel : tokenLabel}
                                         </TableCell>
-                                        <TableCell className="text-right font-mono">
-                                            {displayAmount(q.feeFixed)}{" "}
-                                            {q.isOut ? favorLabel : tokenLabel}
-                                        </TableCell>
-
                                         <TableCell className="text-right text-sm">
                                             {formatExpiresAt(q.expiresAt)}
                                         </TableCell>

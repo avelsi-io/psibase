@@ -1,4 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import { ArrowLeftRight } from "lucide-react";
 
 import { AssetField } from "@/components/form-fields";
 import {
@@ -12,6 +14,7 @@ import {
     formatFxToRate,
     formatRawAmount,
     humanToRaw,
+    invertQuotedRate,
 } from "@/lib/amount";
 
 import { amountFieldValidator, useAppForm } from "@/lib/form";
@@ -136,13 +139,18 @@ export function OfferRepayDialog({
         !!editPolicy && editPolicy.posterIsCreditor && !editPolicy.rebookOnly;
     const showDebtNote = BigInt(owedRaw || "0") > 0n && !isPublicEdit;
     const otherAssets = assets.filter((a) => a.id !== fromAsset);
+    // The chain takes "to per 1 from". Flipped, the rate field holds the
+    // inverse, "from per 1 to", and is converted back on submit. The trade
+    // itself does not change.
+    const [rateFlipped, setRateFlipped] = useState(false);
     // useAppForm keeps the first onSubmit. The open offer changes after that.
     const submitRef = useRef({
         fromAsset,
         posterIsCreditor,
         editPolicy,
+        rateFlipped,
     });
-    submitRef.current = { fromAsset, posterIsCreditor, editPolicy };
+    submitRef.current = { fromAsset, posterIsCreditor, editPolicy, rateFlipped };
 
     const form = useAppForm({
         defaultValues: {
@@ -153,6 +161,17 @@ export function OfferRepayDialog({
         onSubmit: async ({ value }) => {
             if (value.toAsset === undefined) return;
             const current = submitRef.current;
+            const typedRate = value.toRate.trim();
+            const toRate = current.rateFlipped
+                ? invertQuotedRate(
+                      typedRate,
+                      precisionOf(value.toAsset),
+                      fromPrecision,
+                  )
+                : typedRate;
+            if (!toRate) {
+                throw new Error("That rate is too small to post.");
+            }
             await new Promise<void>((resolve, reject) => {
                 post.mutate(
                     {
@@ -160,8 +179,7 @@ export function OfferRepayDialog({
                         toAsset: value.toAsset!,
                         posterIsCreditor: current.posterIsCreditor,
                         feeFixed: current.editPolicy?.feeFixed ?? "0",
-                        toRate: value.toRate.trim(),
-
+                        toRate,
                         remaining: value.remaining.trim(),
                         expiresAtSeconds: current.editPolicy?.expiresAt ?? 0,
                         // Settling a debt never opens a trade or prices a path.
@@ -185,6 +203,7 @@ export function OfferRepayDialog({
 
     useEffect(() => {
         if (!open) return;
+        setRateFlipped(false);
         if (editPolicy && editPolicy.fromAsset === fromAsset) {
             form.reset({
                 toAsset: editPolicy.toAsset,
@@ -229,13 +248,13 @@ export function OfferRepayDialog({
                     <DialogDescription>
                         {editPolicy
                             ? isPublicEdit
-                              ? `Change the rate or budget of this public order. It can still open new trades and price payments you forward. The budget is shared by everyone who takes it.`
+                              ? `Change the rate or budget of this public order.`
                               : posterIsCreditor
-                                ? `Change the rate or budget for this pair. The budget is still the cap for everyone who owes you ${fromSymbol}.`
-                                : `Change the rate or budget for this pair. The budget is still the cap for everyone who holds ${fromSymbol} on you.`
+                                ? `Change the rate or budget for converting ${fromSymbol} owed to you.`
+                                : `Change the rate or budget for repaying ${fromSymbol} you owe.`
                             : posterIsCreditor
-                              ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate. It only settles debt someone already owes you: it can't open a new trade, and forwarding doesn't use it. The budget starts at this claim and is shared by everyone who owes you ${fromSymbol}. Posting replaces the offer you already have for this pair. It does not expire unless you set one.`
-                              : `${counterparty} can turn what you owe them in ${fromSymbol} into the asset you pick, at your rate. The budget starts at this claim and is the cap for everyone who holds ${fromSymbol} on you. Posting replaces the rate you already have for debt you owe. It does not expire unless you set one.`}
+                              ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate.`
+                              : `${counterparty} can turn what you owe them in ${fromSymbol} into the asset you pick, at your rate.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -290,13 +309,20 @@ export function OfferRepayDialog({
                                         posterIsCreditor,
                                     );
                                     if (!existing) return;
+                                    const forward = formatFxToRate(
+                                        existing.fxRate,
+                                        fromPrecision,
+                                        precisionOf(id),
+                                    );
                                     form.setFieldValue(
                                         "toRate",
-                                        formatFxToRate(
-                                            existing.fxRate,
-                                            fromPrecision,
-                                            precisionOf(id),
-                                        ),
+                                        rateFlipped
+                                            ? (invertQuotedRate(
+                                                  forward,
+                                                  fromPrecision,
+                                                  precisionOf(id),
+                                              ) ?? "")
+                                            : forward,
                                     );
                                 }}
                             />
@@ -316,30 +342,111 @@ export function OfferRepayDialog({
                                 toAsset,
                                 posterIsCreditor,
                             );
+                            // The rate field is in whichever asset is on top.
+                            const ratePrecision = rateFlipped
+                                ? fromPrecision
+                                : toPrecision;
+                            const amountValidator = amountFieldValidator(
+                                ratePrecision,
+                                { allowZero: false },
+                            );
+                            const postedRate = (typed: string) =>
+                                rateFlipped
+                                    ? invertQuotedRate(
+                                          typed,
+                                          toPrecision,
+                                          fromPrecision,
+                                      )
+                                    : typed;
+                            const rateValidator = ({
+                                value,
+                            }: {
+                                value: string;
+                            }) =>
+                                amountValidator({ value }) ??
+                                (postedRate(String(value).trim())
+                                    ? undefined
+                                    : `Too small to post as ${toSymbol} per 1 ${fromSymbol}`);
+                            const flipRate = () => {
+                                const typed = String(
+                                    form.state.values.toRate ?? "",
+                                ).trim();
+                                const next =
+                                    typed && !amountValidator({ value: typed })
+                                        ? rateFlipped
+                                            ? invertQuotedRate(
+                                                  typed,
+                                                  toPrecision,
+                                                  fromPrecision,
+                                              )
+                                            : invertQuotedRate(
+                                                  typed,
+                                                  fromPrecision,
+                                                  toPrecision,
+                                              )
+                                        : null;
+                                setRateFlipped(!rateFlipped);
+                                form.setFieldValue("toRate", next ?? "");
+                            };
                             return (
                                 <>
                                     <form.AppField
                                         name="toRate"
                                         validators={{
-                                            onChange: amountFieldValidator(
-                                                toPrecision,
-                                                { allowZero: false },
-                                            ),
-                                            onSubmit: amountFieldValidator(
-                                                toPrecision,
-                                                { allowZero: false },
-                                            ),
+                                            onChange: rateValidator,
+                                            onSubmit: rateValidator,
                                         }}
-                                        children={(field) => (
-                                            <field.TextField
-                                                label={`${toSymbol} per 1 ${fromSymbol}`}
-                                                inputMode="decimal"
-                                                required
-                                                placeholder={amountPlaceholder(
-                                                    toPrecision,
-                                                )}
-                                            />
-                                        )}
+                                        children={(field) => {
+                                            const typed = String(
+                                                field.state.value ?? "",
+                                            ).trim();
+                                            // What is actually posted,
+                                            // after rounding to the
+                                            // to-asset's precision.
+                                            const posted =
+                                                rateFlipped &&
+                                                typed &&
+                                                !rateValidator({ value: typed })
+                                                    ? postedRate(typed)
+                                                    : null;
+                                            return (
+                                                <field.TextField
+                                                    label={
+                                                        rateFlipped
+                                                            ? `${fromSymbol} per 1 ${toSymbol}`
+                                                            : `${toSymbol} per 1 ${fromSymbol}`
+                                                    }
+                                                    rightLabel={
+                                                        <Button
+                                                            type="button"
+                                                            variant="ghost"
+                                                            size="sm"
+                                                            className="text-muted-foreground h-6 gap-1 px-1.5 text-xs"
+                                                            aria-pressed={
+                                                                rateFlipped
+                                                            }
+                                                            title="Quote the rate the other way round. The trade stays the same."
+                                                            onClick={flipRate}
+                                                        >
+                                                            <ArrowLeftRight className="size-3.5" />
+                                                            {rateFlipped
+                                                                ? `${toSymbol} per ${fromSymbol}`
+                                                                : `${fromSymbol} per ${toSymbol}`}
+                                                        </Button>
+                                                    }
+                                                    description={
+                                                        posted
+                                                            ? `Posted as ${posted} ${toSymbol} per 1 ${fromSymbol}.`
+                                                            : undefined
+                                                    }
+                                                    inputMode="decimal"
+                                                    required
+                                                    placeholder={amountPlaceholder(
+                                                        ratePrecision,
+                                                    )}
+                                                />
+                                            );
+                                        }}
                                     />
                                     {existing ? (
                                         <p className="text-muted-foreground text-xs">
@@ -579,10 +686,10 @@ export function TakeConvertDialog({
                 <DialogHeader>
                     <DialogTitle>Convert this claim</DialogTitle>
                     <DialogDescription>
-                        Take {counterpartyLabel ?? counterparty}&apos;s quote.
-                        This rebooks the {fromSymbol}{" "}
-                        {posterIsCreditor ? "you owe them" : "they owe you"}{" "}
-                        into the asset they priced. The rate is theirs.
+                        Turn the {fromSymbol}{" "}
+                        {posterIsCreditor ? "you owe" : "owed to you by"}{" "}
+                        {counterpartyLabel ?? counterparty} into the asset they
+                        priced, at their rate.
                     </DialogDescription>
                 </DialogHeader>
                 <form

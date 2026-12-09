@@ -261,7 +261,6 @@ export function ActivityFeed({
                                     <TableHead className="text-right">
                                         Amount
                                     </TableHead>
-                                    <TableHead>Kind</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -304,11 +303,19 @@ export function ActivityFeed({
                                                 {formatWhen(e.blockTime) ||
                                                     "—"}
                                             </TableCell>
-                                            <TableCell className="min-w-[16rem]">
-                                                <EventTitle
-                                                    title={title}
-                                                    alert={alert}
-                                                />
+                                            <TableCell className="min-w-[12rem] whitespace-normal">
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <EventTitle
+                                                        title={title}
+                                                        alert={alert}
+                                                    />
+                                                    <KindBadge
+                                                        kind={e.kind}
+                                                        alert={alert}
+                                                        incoming={incoming}
+                                                        className="shrink-0"
+                                                    />
+                                                </div>
                                                 <p
                                                     className={cn(
                                                         "text-xs",
@@ -320,7 +327,7 @@ export function ActivityFeed({
                                                     {detail}
                                                 </p>
                                             </TableCell>
-                                            <TableCell className="font-medium">
+                                            <TableCell className="font-medium whitespace-normal">
                                                 {!isNamedAccount(
                                                     e.counterparty,
                                                 )
@@ -330,13 +337,6 @@ export function ActivityFeed({
                                             <TableCell className="text-right font-mono text-sm whitespace-nowrap">
                                                 {displayAmount(amountValue)}{" "}
                                                 {symbolOf(amountAssetId)}
-                                            </TableCell>
-                                            <TableCell>
-                                                <KindBadge
-                                                    kind={e.kind}
-                                                    alert={alert}
-                                                    incoming={incoming}
-                                                />
                                             </TableCell>
                                         </TableRow>
                                     );

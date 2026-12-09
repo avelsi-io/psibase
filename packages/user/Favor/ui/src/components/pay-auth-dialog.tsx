@@ -133,11 +133,8 @@ export function PayAuthDialog({
                 <DialogHeader>
                     <DialogTitle>Repeating payment</DialogTitle>
                     <DialogDescription>
-                        Pay {payee} this amount every period. They can collect
-                        it when it is due. Each collection draws your lines.
-                        A collection {payee} runs must start at {payee} or at
-                        someone you have a line to or owe, so add a line (even
-                        a limit of 0) to a hub before relying on it.
+                        Let {payee} collect this amount from you every period.
+                        It is paid through your credit lines.
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -222,7 +219,9 @@ export function PayAuthDialog({
                     />
                     <p className="text-muted-foreground -mt-2 text-xs">
                         Raise the max when hop fees make the draw larger than
-                        the amount they receive.
+                        the amount they receive. {payee} can only collect
+                        through someone you have a line to or owe, so add a
+                        line (even a limit of 0) to a hub first.
                     </p>
 
                     <form.AppField

@@ -164,15 +164,13 @@ export function RequestsPage() {
                 <Table>
                     <TableHeader>
                         <TableRow>
-                            <TableHead>Kind</TableHead>
+                            <TableHead>Request</TableHead>
                             <TableHead>
                                 {role === "in" ? "From" : "To"}
                             </TableHead>
-                            <TableHead>Asset</TableHead>
                             <TableHead className="text-right">
                                 Remaining
                             </TableHead>
-                            <TableHead>Memo</TableHead>
                             <TableHead className="text-right">
                                 Expires
                             </TableHead>
@@ -182,8 +180,26 @@ export function RequestsPage() {
                     <TableBody>
                         {rows.map((r) => (
                             <TableRow key={r.id}>
-                                <TableCell>{kindLabel(r.kind)}</TableCell>
-                                <TableCell>
+                                <TableCell
+                                    title={
+                                        r.kind === REQUEST_PLEASE_BOOK
+                                            ? kindLabel(r.kind)
+                                            : undefined
+                                    }
+                                >
+                                    {r.kind === REQUEST_PLEASE_BOOK
+                                        ? "Deposit"
+                                        : kindLabel(r.kind)}
+                                    {r.memo ? (
+                                        <div
+                                            className="text-muted-foreground max-w-[10rem] truncate text-xs"
+                                            title={r.memo}
+                                        >
+                                            {r.memo}
+                                        </div>
+                                    ) : null}
+                                </TableCell>
+                                <TableCell className="whitespace-normal">
                                     {role === "in"
                                         ? label(r.poster)
                                         : !r.counterparty ||
@@ -191,64 +207,63 @@ export function RequestsPage() {
                                           ? "Anyone"
                                           : label(r.counterparty)}
                                 </TableCell>
-                                <TableCell>{symbolOf(r.assetId)}</TableCell>
                                 <TableCell className="text-right font-mono">
-                                    {displayAmount(r.remaining)}
-                                </TableCell>
-                                <TableCell className="max-w-[12rem] truncate text-sm">
-                                    {r.memo || "—"}
+                                    {displayAmount(r.remaining)}{" "}
+                                    {symbolOf(r.assetId)}
                                 </TableCell>
                                 <TableCell className="text-right text-sm">
                                     {formatExpiresAt(r.expiresAt)}
                                 </TableCell>
                                 <TableCell className="text-right">
-                                    {role === "in" &&
-                                    r.kind === REQUEST_INVOICE ? (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            onClick={() => fulfillInvoice(r)}
-                                        >
-                                            Pay
-                                        </Button>
-                                    ) : null}
-                                    {role === "in" &&
-                                    r.kind === REQUEST_PLEASE_BOOK ? (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            disabled={bookingId === r.id}
-                                            onClick={() => void fulfillBook(r)}
-                                        >
-                                            {bookingId === r.id
-                                                ? "Booking…"
-                                                : "Book deposit"}
-                                        </Button>
-                                    ) : null}
-                                    {role === "out" &&
-                                    r.kind === REQUEST_INVOICE ? (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="outline"
-                                            className="mr-1"
-                                            onClick={() => setQrInvoice(r)}
-                                        >
-                                            <QrCode className="mr-1 size-4" />
-                                            QR
-                                        </Button>
-                                    ) : null}
-                                    {role === "out" ? (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="outline"
-                                            disabled={cancel.isPending}
-                                            onClick={() => void cancelRequest(r)}
-                                        >
-                                            Cancel
-                                        </Button>
-                                    ) : null}
+                                    <div className="flex justify-end gap-2">
+                                        {role === "in" &&
+                                        r.kind === REQUEST_INVOICE ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => fulfillInvoice(r)}
+                                            >
+                                                Pay
+                                            </Button>
+                                        ) : null}
+                                        {role === "in" &&
+                                        r.kind === REQUEST_PLEASE_BOOK ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                disabled={bookingId === r.id}
+                                                title="Book deposit"
+                                                onClick={() => void fulfillBook(r)}
+                                            >
+                                                {bookingId === r.id
+                                                    ? "Booking…"
+                                                    : "Book"}
+                                            </Button>
+                                        ) : null}
+                                        {role === "out" &&
+                                        r.kind === REQUEST_INVOICE ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => setQrInvoice(r)}
+                                            >
+                                                <QrCode className="mr-1 size-4" />
+                                                QR
+                                            </Button>
+                                        ) : null}
+                                        {role === "out" ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={cancel.isPending}
+                                                onClick={() => void cancelRequest(r)}
+                                            >
+                                                Cancel
+                                            </Button>
+                                        ) : null}
+                                    </div>
                                 </TableCell>
                             </TableRow>
                         ))}
@@ -331,15 +346,10 @@ export function RequestsPage() {
                             <TableHeader>
                                 <TableRow>
                                     <TableHead>With</TableHead>
-                                    <TableHead>Asset</TableHead>
                                     <TableHead className="text-right">
-                                        Each period
+                                        Amount
                                     </TableHead>
-                                    <TableHead>Every</TableHead>
                                     <TableHead>Next due</TableHead>
-                                    <TableHead className="text-right">
-                                        Unpaid
-                                    </TableHead>
                                     <TableHead />
                                 </TableRow>
                             </TableHeader>
@@ -353,56 +363,62 @@ export function RequestsPage() {
                                     const ended = seriesEnded(row);
                                     return (
                                         <TableRow key={row.id}>
-                                            <TableCell>{label(other)}</TableCell>
-                                            <TableCell>
-                                                {symbolOf(row.assetId)}
+                                            <TableCell className="whitespace-normal">
+                                                {label(other)}
                                             </TableCell>
                                             <TableCell className="text-right font-mono">
-                                                {displayAmount(row.amount)}
-                                            </TableCell>
-                                            <TableCell>
-                                                {periodLabel(row.periodSeconds)}
+                                                {displayAmount(row.amount)}{" "}
+                                                {symbolOf(row.assetId)}
+                                                <div className="text-muted-foreground font-sans text-xs">
+                                                    every{" "}
+                                                    {periodLabel(
+                                                        row.periodSeconds,
+                                                    )}
+                                                </div>
                                             </TableCell>
                                             <TableCell className="text-sm">
                                                 {ended
                                                     ? "Ended"
                                                     : formatUnix(row.nextDue)}
-                                            </TableCell>
-                                            <TableCell className="text-right">
-                                                {unpaid}
-                                            </TableCell>
-                                            <TableCell className="text-right">
                                                 {unpaid > 0 ? (
+                                                    <div className="text-xs font-medium">
+                                                        {unpaid} unpaid
+                                                    </div>
+                                                ) : null}
+                                            </TableCell>
+                                            <TableCell className="text-right">
+                                                <div className="flex justify-end gap-2">
+                                                    {unpaid > 0 ? (
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            onClick={() =>
+                                                                setCollecting(row)
+                                                            }
+                                                        >
+                                                            Collect
+                                                        </Button>
+                                                    ) : null}
                                                     <Button
                                                         type="button"
                                                         size="sm"
-                                                        className="mr-1"
-                                                        onClick={() =>
-                                                            setCollecting(row)
-                                                        }
-                                                    >
-                                                        Collect
-                                                    </Button>
-                                                ) : null}
-                                                <Button
-                                                    type="button"
-                                                    size="sm"
-                                                    variant="outline"
-                                                    onClick={() => {
-                                                        if (unpaid > 0) {
-                                                            setDropPayAuth(
+                                                        variant="outline"
+                                                        onClick={() => {
+                                                            if (unpaid > 0) {
+                                                                setDropPayAuth(
+                                                                    row,
+                                                                );
+                                                                return;
+                                                            }
+                                                            void cancelSeries(
                                                                 row,
+                                                                label(other),
                                                             );
-                                                            return;
-                                                        }
-                                                        void cancelSeries(
-                                                            row,
-                                                            label(other),
-                                                        );
-                                                    }}
-                                                >
-                                                    Cancel
-                                                </Button>
+                                                        }}
+                                                    >
+                                                        Cancel
+                                                    </Button>
+                                                </div>
                                             </TableCell>
                                         </TableRow>
                                     );
