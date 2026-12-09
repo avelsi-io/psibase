@@ -554,8 +554,6 @@ export class Supervisor implements AppInterface {
             //   preloaded.
             const callResult = this.call(args);
 
-            // A transaction the user could not authorize is still submitted, and fails on chain.
-            // A failed refresh keeps the existing query token.
             try {
                 this.authorizeCurrentUser();
             } catch (e) {
