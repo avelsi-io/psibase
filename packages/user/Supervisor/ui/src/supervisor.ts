@@ -272,9 +272,14 @@ export class Supervisor implements AppInterface {
         return ret;
     }
 
-    private getSession(): { user?: string; token?: string } {
+    private getActiveApp(): string {
         assertTruthy(this.parentOrigination, "Parent origination corrupted");
         assertTruthy(this.parentOrigination.app, "Root app unrecognized");
+        return this.embedder ?? this.parentOrigination.app;
+    }
+
+    private getSession(): { user?: string; token?: string } {
+        const activeApp = this.getActiveApp();
 
         const user = this.supervisorCall(
             getCallArgs("host", "accounts", "api", "get-current-user", []),
@@ -286,7 +291,7 @@ export class Supervisor implements AppInterface {
 
         const token = this.supervisorCall(
             getCallArgs("host", "auth", "api", "get-active-query-token", [
-                this.parentOrigination.app,
+                activeApp,
                 user,
             ]),
         );
@@ -313,10 +318,9 @@ export class Supervisor implements AppInterface {
             ]),
         );
 
-        assertTruthy(this.parentOrigination, "Parent origination corrupted");
         this.supervisorCall(
             getCallArgs("host", "login", "admin", "refresh", [
-                this.parentOrigination.app,
+                this.getActiveApp(),
                 claim,
             ]),
         );
