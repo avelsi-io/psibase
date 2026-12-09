@@ -257,14 +257,17 @@ function AddTokensForm({
             setNotice(MOVED_NOTICE);
             return;
         }
+        // The fresh read only decides whether to stop. The bounds signed are
+        // those of the quote on screen: a new tolerance around the fresh
+        // quote would accept more than the user confirmed.
         try {
             await add.mutateAsync({
                 owner: pool.owner,
                 assetId: pool.assetId,
                 tokenId: pool.tokenId,
                 amountTokens: amount,
-                minShares: next.minShares.toString(),
-                maxFavor: rawToPlain(next.maxFavor, assetPrecision),
+                minShares: shown.minShares.toString(),
+                maxFavor: rawToPlain(shown.maxFavor, assetPrecision),
             });
         } catch {
             return;
@@ -499,14 +502,15 @@ function SettleStakeBody({
             onDone();
             return;
         }
+        // Sign the bounds of the quote on screen, not of the fresh read.
         try {
             await settle.mutateAsync({
                 owner: target.owner,
                 provider: target.provider,
                 assetId: target.assetId,
                 tokenId: target.tokenId,
-                maxShares: next.maxShares.toString(),
-                maxDebt: rawToPlain(next.maxDebt, live.assetPrecision),
+                maxShares: plan.maxShares.toString(),
+                maxDebt: rawToPlain(plan.maxDebt, live.assetPrecision),
             });
         } catch {
             return;
@@ -656,20 +660,21 @@ function WithdrawStakeBody({
             setNotice(MOVED_NOTICE);
             return;
         }
+        // Sign the bounds of the quote on screen, not of the fresh read.
         try {
             await withdraw.mutateAsync({
                 owner: target.owner,
                 assetId: target.assetId,
                 tokenId: target.tokenId,
-                shares: next.requested.toString(),
-                maxSettleShares: next.settle.maxShares.toString(),
+                shares: plan.requested.toString(),
+                maxSettleShares: plan.settle.maxShares.toString(),
                 maxSettleDebt: rawToPlain(
-                    next.settle.maxDebt,
+                    plan.settle.maxDebt,
                     live.assetPrecision,
                 ),
-                minTokens: next.leavesEmpty
+                minTokens: plan.leavesEmpty
                     ? "0"
-                    : rawToPlain(next.minTokens, live.tokenPrecision),
+                    : rawToPlain(plan.minTokens, live.tokenPrecision),
             });
         } catch {
             return;

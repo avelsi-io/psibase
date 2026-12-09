@@ -13928,6 +13928,36 @@ mod tests {
         assert_eq!(sell["route"], serde_json::Value::Null);
         assert_eq!(sell["owed"], serde_json::json!("952"));
 
+        // One pool that cannot be priced does not fail the quote for the
+        // rest. Eve's pool pays 333 for these tokens and her fixed forward of
+        // 10,000 would take all of it, so a sale into it fails. The plan
+        // skips hers and still fills from John's.
+        let eve = account!("eve");
+        chain.new_account(eve).unwrap();
+        give_tokens(&chain, net.dan, eve, net.gas, 500);
+        post_token_pool(&chain, eve, net.aud, net.gas, 500, 500);
+        Wrapper::push_from(&chain, eve)
+            .st_glb_fwd(net.aud, Quantity::new(10_000), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, eve)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(0), false)
+            .get()?;
+        let sell = plan(net.dan, "0.1000", true)?;
+        assert_eq!(gql_error(&sell), "(no error)", "{sell}");
+        let sell = sell.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(sell["owner"], serde_json::json!("john"), "{sell}");
+        assert_eq!(sell["owed"], serde_json::json!("952"));
+        // Asked about that pool alone, the answer is an error, not a panic.
+        let hers = favor_gql_as(
+            &chain,
+            net.dan,
+            &format!(
+                r#"{{ tokenSwapQuote(owner: "eve", assetId: {}, tokenId: {}, amount: "1000", tokensIn: true) {{ owed }} }}"#,
+                net.aud, net.gas
+            ),
+        )?;
+        assert!(gql_error(&hers).contains("cannot fill that amount"), "{hers}");
+
         // A stranger has no neighbour with a pool to sell to.
         let none = plan(stranger, "0.1000", true)?;
         assert!(gql_error(&none).contains("no pool you can reach"), "{none}");

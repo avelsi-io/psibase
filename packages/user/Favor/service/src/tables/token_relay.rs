@@ -118,6 +118,48 @@ impl TokenRelay {
         apply_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
     }
 
+    /// The owner's live global forward on `asset_id`, if any.
+    fn live_forward(owner: AccountNumber, asset_id: u16) -> Option<ForwardOffer> {
+        ForwardOffer::get(owner, ForwardOffer::GLOBAL, asset_id).filter(|fwd| fwd.is_live())
+    }
+
+    /// [`Self::owed_with_forward`] for a quote: `None` where the swap itself
+    /// would fail, so one pool that cannot be priced does not fail a quote
+    /// that looks at several.
+    pub fn try_owed_with_forward(
+        owner: AccountNumber,
+        asset_id: u16,
+        face: Quantity,
+    ) -> Option<Quantity> {
+        match Self::live_forward(owner, asset_id) {
+            None => Some(face),
+            Some(fwd) => crate::math::try_invert_hop_fee(
+                face.value,
+                fwd.fee_fixed.value,
+                fwd.fee_percent,
+            )
+            .map(Quantity::new),
+        }
+    }
+
+    /// [`Self::owed_after_forward`] for a quote: `None` where the forward
+    /// would take the whole output and the swap would fail.
+    pub fn try_owed_after_forward(
+        owner: AccountNumber,
+        asset_id: u16,
+        face: Quantity,
+    ) -> Option<Quantity> {
+        match Self::live_forward(owner, asset_id) {
+            None => Some(face),
+            Some(fwd) => crate::math::try_apply_hop_fee(
+                face.value,
+                fwd.fee_fixed.value,
+                fwd.fee_percent,
+            )
+            .map(Quantity::new),
+        }
+    }
+
     /// `owed` is the Favor this call books before netting. A claim it unwinds counts.
     pub fn assert_max_owed(owed: Quantity, max_owed: Quantity) {
         assert!(owed.value <= max_owed.value, "relay favor above max_owed");

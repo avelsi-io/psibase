@@ -231,11 +231,11 @@ mod service {
         let tokens = pool_tokens(relay);
         if tokens_in {
             let favor_out = favor::math::try_swap_out(tokens, relay.reserve_favor.value, amount, 0)?;
-            let owed = TokenRelay::owed_after_forward(
+            let owed = TokenRelay::try_owed_after_forward(
                 relay.owner,
                 relay.asset_id,
                 Quantity::new(favor_out),
-            );
+            )?;
             Some(TokenSwapQuoteView {
                 favor: favor_out.to_string(),
                 tokens: amount.to_string(),
@@ -243,8 +243,11 @@ mod service {
             })
         } else {
             let out = favor::math::try_swap_out(relay.reserve_favor.value, tokens, amount, 0)?;
-            let owed =
-                TokenRelay::owed_with_forward(relay.owner, relay.asset_id, Quantity::new(amount));
+            let owed = TokenRelay::try_owed_with_forward(
+                relay.owner,
+                relay.asset_id,
+                Quantity::new(amount),
+            )?;
             Some(TokenSwapQuoteView {
                 favor: amount.to_string(),
                 tokens: out.to_string(),
@@ -583,7 +586,8 @@ mod service {
         /// Buying: tokens you receive. Selling: tokens you send.
         tokens: String,
         /// Selling: the pool's owner, which the action needs. Not for
-        /// display. Buying: null, the route carries it sealed.
+        /// display. Buying: null. The route's plain terms still name the
+        /// owner as payee.
         owner: Option<AccountNumber>,
     }
 
@@ -1199,8 +1203,10 @@ mod service {
         }
 
         /// The best pool for a swap between `assetId` and `tokenId`, priced
-        /// and ready to sign. You do not choose the pool and are not told
-        /// whose it is: the network fills the trade.
+        /// and ready to sign. You do not choose the pool, and the UI does not
+        /// show whose it is. That is not a secret from the client: a buy's
+        /// sealed route carries its payee, the pool's owner, in the clear, and
+        /// a direct swap leaves you owing that owner.
         ///
         /// `sell` false buys tokens with the IOU: `amount` is the IOU, in
         /// human decimals, and the plan carries a sealed route to the pool
@@ -1251,11 +1257,13 @@ mod service {
                     .filter_map(|(r, held)| {
                         let favor_out =
                             favor::math::try_swap_out(*held, r.reserve_favor.value, amount_raw, 0)?;
-                        let owed = TokenRelay::owed_after_forward(
+                        // A pool whose forward takes the whole output cannot
+                        // fill this. Skip it; the others still can.
+                        let owed = TokenRelay::try_owed_after_forward(
                             r.owner,
                             assetId,
                             Quantity::new(favor_out),
-                        );
+                        )?;
                         (owed.value > 0).then_some((r.owner, owed.value))
                     })
                     .max_by_key(|(_, owed)| *owed)
@@ -1316,8 +1324,12 @@ mod service {
                         favor::math::try_swap_out(r.reserve_favor.value, *held, favor_in, 0)?;
                     // Only a direct swap pays the owner's forward on top.
                     let owed = if direct {
-                        TokenRelay::owed_with_forward(r.owner, assetId, Quantity::new(favor_in))
-                            .value
+                        TokenRelay::try_owed_with_forward(
+                            r.owner,
+                            assetId,
+                            Quantity::new(favor_in),
+                        )?
+                        .value
                     } else {
                         route.amountIn.parse().ok()?
                     };
