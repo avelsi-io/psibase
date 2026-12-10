@@ -79,8 +79,11 @@ pub fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, 
     }
 }
 
-/// Logs `account` into `app` with the login claim from the account's auth service.
 pub fn login(account: &str, app: &str) -> Result<(), Error> {
+    if HostLoginAdmin::try_resume_recent(account, app) {
+        return Ok(());
+    }
+
     let claim = AuthService::of(account)?.login_claim(account)?;
     HostLoginAdmin::login_to_app(account, app, claim.as_ref())
 }

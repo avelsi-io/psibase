@@ -37,12 +37,17 @@ interface api {
 interface admin {
     use host:types/types.{error, claim};
 
-    /// Logs the user into the specified app and connects them to it.
+    /// Logs the user into the specified app if they have a cached session less
+    /// than a day old, and connects them to it. Returns whether it did.
+    /// Host-only.
+    try-resume-recent: func(user: string, app: string) -> bool;
+
+    /// Logs the user into the specified app with a newly minted query token,
+    /// and connects them to it.
     /// Host-only; the caller is responsible for any connection policy.
     ///
-    /// Reuses a cached query token issued less than 24 hours ago; otherwise
-    /// mints one with `claim`, which comes from the user's auth service.
-    /// `none` is for auth services that do not sign logins.
+    /// `claim` comes from the user's auth service; `none` is for auth services
+    /// that do not sign logins.
     login-to-app: func(user: string, app: string, claim: option<claim>) -> result<_, error>;
 
     /// Logs out the current user of the specified app.
