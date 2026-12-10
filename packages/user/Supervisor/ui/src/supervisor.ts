@@ -78,6 +78,30 @@ class PromptSignal extends Error {
     }
 }
 
+const AUTH_SERVICES_TTL_MS = 60_000;
+const MAX_TRACKED_CALLS = 64;
+const MAX_PATHS_PER_CALL = 16;
+
+interface AuthServicesCache {
+    user: string | undefined;
+    checkedAt: number;
+    snapshot: Map<string, Uint8Array | null>;
+}
+
+const bytesEqual = (a: Uint8Array | null, b: Uint8Array | null): boolean => {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+};
+
+interface PreloadOptions {
+    callKey?: string;
+    skipAuthServicesIfUnused?: boolean;
+}
+
 // The supervisor facilitates all communication
 export class Supervisor implements AppInterface {
     private plugins: Plugins;
@@ -89,6 +113,16 @@ export class Supervisor implements AppInterface {
     private embedder: string | undefined;
 
     private inPreload = false;
+
+    private systemPluginsLoaded = false;
+
+    private preloadReadPaths = new Set<string>();
+
+    private callReadPaths = new Map<string, Set<string>>();
+
+    private authServicesCache: AuthServicesCache | undefined;
+
+    private authServicesDirty = false;
 
     readonly hostDb = new HostDb();
 
@@ -131,6 +165,71 @@ export class Supervisor implements AppInterface {
         }
     }
 
+    // Starts downloading system plugins and their remembered dependencies
+    //   during supervisor boot, in parallel with cookie/key initialization.
+    public prefetchSystemPlugins(): void {
+        this.loader.prefetch([...systemPlugins]);
+    }
+
+    // Starts downloading plugins for a queued incoming request before it
+    //   reaches the front of the serialized execution queue.
+    public hintPlugins(plugins: QualifiedPluginId[]): void {
+        if (plugins.length === 0) return;
+        void networkNamePromise
+            .then(() => Promise.all(plugins.map(toHomepageAlias)))
+            .then((resolved) => {
+                this.loader.prefetch(resolved);
+            })
+            .catch(() => {});
+    }
+
+    private recordCallReadPaths(callKey: string, paths: Set<string>): void {
+        if (paths.size === 0) return;
+        const limited = new Set<string>();
+        for (const p of paths) {
+            if (limited.size >= MAX_PATHS_PER_CALL) break;
+            limited.add(p);
+        }
+        this.callReadPaths.delete(callKey);
+        this.callReadPaths.set(callKey, limited);
+        if (this.callReadPaths.size > MAX_TRACKED_CALLS) {
+            const oldest = this.callReadPaths.keys().next().value;
+            if (oldest !== undefined) {
+                this.callReadPaths.delete(oldest);
+            }
+        }
+    }
+
+    private recordPreloadReadPaths(paths: Set<string>): void {
+        for (const p of paths) {
+            if (this.preloadReadPaths.size >= MAX_PATHS_PER_CALL) break;
+            this.preloadReadPaths.add(p);
+        }
+    }
+
+    private phase1NeedsAuthServices(): boolean {
+        return this.loader.loadedPlugins().some((id) => {
+            if (id.service === "transact") return true;
+            const { plugin } = this.plugins.getPlugin(id);
+            return plugin.hasDynamicLink();
+        });
+    }
+
+    private canReuseAuthServices(user: string | undefined): boolean {
+        const cached = this.authServicesCache;
+        if (!cached || this.authServicesDirty) return false;
+        if (cached.user !== user) return false;
+        if (Date.now() - cached.checkedAt > AUTH_SERVICES_TTL_MS) return false;
+        if (cached.snapshot.size === 0) return false;
+        for (const [path, prevBytes] of cached.snapshot) {
+            const current = this.hostDb.peek(path);
+            if (current === undefined || !bytesEqual(current, prevBytes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // This step loads the full plugin tree (downloading + parsing + JCO transpiling)
     //
     // This does not instantiate wasms, with the exception of core system plugin wasms,
@@ -139,24 +238,49 @@ export class Supervisor implements AppInterface {
     //
     // The caller should dispose of all instantiated plugins after the entry function
     //  finishes.
-    private preload(plugins: QualifiedPluginId[]): Promise<void> {
-        return this.doPreload(plugins);
+    private preload(
+        plugins: QualifiedPluginId[],
+        options?: PreloadOptions,
+    ): Promise<void> {
+        return this.doPreload(plugins, options);
     }
 
-    private async doPreload(plugins: QualifiedPluginId[]) {
+    private async doPreload(
+        plugins: QualifiedPluginId[],
+        options?: PreloadOptions,
+    ) {
         this.inPreload = true;
         try {
             if (plugins.length === 0) {
                 return;
             }
 
+            // Start downloading app plugins + their remembered deps right away,
+            // in parallel with Phase 0 and hostdb prefetching. Any private plugin
+            // that requires a query token retries automatically in Phase 1.
+            this.loader.prefetch(plugins);
+
+            // Prefetch known hostdb keys in parallel with Phase 0 loading so
+            // getSession(), get-auth-services, and the entry call avoid
+            // sequential blocking XHRs.
+            const pathsToPrefetch = new Set(this.preloadReadPaths);
+            if (options?.callKey) {
+                for (const p of this.callReadPaths.get(options.callKey) ?? []) {
+                    pathsToPrefetch.add(p);
+                }
+            }
+            const hostDbPrefetch = this.hostDb.prefetch(pathsToPrefetch);
+
             // Phase 0: Loads systemPlugins, including those needed to get current user (host:accounts)
-            this.loader.trackPlugins([...systemPlugins]);
-            await this.loader.processPlugins();
-            await this.loader.awaitReady();
+            if (!this.systemPluginsLoaded) {
+                this.loader.trackPlugins([...systemPlugins]);
+                await this.loader.processPlugins();
+                await this.loader.awaitReady();
+                this.systemPluginsLoaded = true;
+            }
 
             // Required to instantiate system plugins to execute the plugin calls below
-            await this.plugins.instantiateAll();
+            await Promise.all([this.plugins.instantiateAll(), hostDbPrefetch]);
 
             if (isEmbedded) {
                 const promptDetails = await this.supervisorCall(
@@ -174,7 +298,9 @@ export class Supervisor implements AppInterface {
                 }
             }
 
-            const session = this.getSession();
+            const { result: session, paths: sessionPaths } =
+                this.hostDb.trackReads(() => this.getSession());
+            this.recordPreloadReadPaths(sessionPaths);
             setQueryToken(session.token);
 
             // Phase 1: Compile app plugins (NO instantiation yet — Memory deferred).
@@ -187,30 +313,61 @@ export class Supervisor implements AppInterface {
             // This sync call uses accounts:plugin (Phase 0, already instantiated).
             // Skipped when the session has expired: host:http refuses the lookup,
             //  and nothing can be signed until the user reconnects.
+            // Also skipped for entry calls whose transitive plugin graph cannot
+            //  submit transactions or dynamically link, or when connected accounts
+            //  in hostdb are unchanged since a recent check.
             const sessionExpired = !!session.user && !session.token;
-            const auth_services: string[] = sessionExpired
-                ? []
-                : this.supervisorCall(
-                      getCallArgs(
-                          "accounts",
-                          "plugin",
-                          "admin",
-                          "get-auth-services",
-                          [],
-                      ),
-                  );
+            const skipAuthServices =
+                sessionExpired ||
+                (options?.skipAuthServicesIfUnused &&
+                    !this.phase1NeedsAuthServices()) ||
+                this.canReuseAuthServices(session.user);
 
-            const addtl_plugins: QualifiedPluginId[] = [];
-            for (const service of auth_services) {
-                if (!service) continue;
+            if (!skipAuthServices) {
+                const { result: auth_services, paths: authPaths } =
+                    this.hostDb.trackReads(
+                        () =>
+                            this.supervisorCall(
+                                getCallArgs(
+                                    "accounts",
+                                    "plugin",
+                                    "admin",
+                                    "get-auth-services",
+                                    [],
+                                ),
+                            ) as string[],
+                    );
+                this.recordPreloadReadPaths(authPaths);
 
-                // Current limitation: an auth service plugin must be called "plugin" ("<service>:plugin")
-                addtl_plugins.push(pluginId(service, "plugin"));
+                const addtl_plugins: QualifiedPluginId[] = [];
+                for (const service of auth_services) {
+                    if (!service) continue;
+
+                    // Current limitation: an auth service plugin must be called "plugin" ("<service>:plugin")
+                    addtl_plugins.push(pluginId(service, "plugin"));
+                }
+                this.loader.trackPlugins(addtl_plugins);
+
+                await this.loader.processPlugins();
+                await this.loader.awaitReady();
+
+                const snapshot = new Map<string, Uint8Array | null>();
+                for (const path of authPaths) {
+                    const observed = this.hostDb.peek(path);
+                    if (observed !== undefined) {
+                        snapshot.set(
+                            path,
+                            observed === null ? null : observed.slice(),
+                        );
+                    }
+                }
+                this.authServicesCache = {
+                    user: session.user,
+                    checkedAt: Date.now(),
+                    snapshot,
+                };
+                this.authServicesDirty = false;
             }
-            this.loader.trackPlugins(addtl_plugins);
-
-            await this.loader.processPlugins();
-            await this.loader.awaitReady();
         } finally {
             this.inPreload = false;
         }
@@ -499,15 +656,20 @@ export class Supervisor implements AppInterface {
             args = await toHomepageAlias(args);
             this.setParentOrigination(callerOrigin);
 
+            const callKey = `${args.service}:${args.plugin}/${args.intf ?? ""}/${args.method}`;
+
             // This is the time-intensive step. It includes: downloading, parsing, and transpiling the
             //   each plugin component. Everything needed to prepare for instantiation and execution.
             // UIs can use `preloadPlugins` to decouple this task from the actual call to the plugin.
-            await this.preload([
-                {
-                    service: args.service,
-                    plugin: args.plugin,
-                },
-            ]);
+            await this.preload(
+                [
+                    {
+                        service: args.service,
+                        plugin: args.plugin,
+                    },
+                ],
+                { callKey, skipAuthServicesIfUnused: true },
+            );
 
             await this.plugins.instantiateAll();
 
@@ -520,7 +682,9 @@ export class Supervisor implements AppInterface {
 
             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
             //   preloaded.
-            const callResult = this.call(args);
+            const { result: callResult, paths: callPaths } =
+                this.hostDb.trackReads(() => this.call(args));
+            this.recordCallReadPaths(callKey, callPaths);
 
             // Closes the current tx context. If actions were added, tx is submitted.
             const txResult = this.supervisorCall(
@@ -560,6 +724,9 @@ export class Supervisor implements AppInterface {
                     ? new PluginErrorObject(err.producer, err.message)
                     : e;
             }
+        }
+        if (this.hostDb.hasQueuedWrites() || args.service === "accounts") {
+            this.authServicesDirty = true;
         }
         try {
             await this.flushAndReply(id, result, txSubmitted);

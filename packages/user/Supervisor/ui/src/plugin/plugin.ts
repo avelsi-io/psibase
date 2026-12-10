@@ -2,7 +2,6 @@ import {
     QualifiedPluginId,
     assertTruthy,
     pluginString,
-    siblingUrl,
 } from "@psibase/common-lib";
 
 import { kebabToCamel, kebabToPascal } from "../case";
@@ -14,7 +13,7 @@ import {
 } from "../component-loading/loader";
 import { DownloadFailed } from "../errors";
 import { HostInterface } from "../host-interface";
-import { networkName, parser, wasmFromUrl } from "../utils";
+import { parser, pluginWasmUrl, wasmFromUrlOnce } from "../utils";
 import { ComponentAPI } from "../wit-extraction";
 import { InvalidCall, PluginDownloadFailed, PluginInvalid } from "./errors";
 
@@ -62,14 +61,9 @@ export class Plugin {
 
     private async doFetchPlugin(): Promise<Uint8Array> {
         const { service, plugin } = this.id;
-        // The homepage service is served from the configured network name's
-        // subdomain. Fetching it via the "homepage" alias would redirect,
-        // which breaks authenticated (preflighted) requests.
-        const host =
-            service === "homepage" && networkName ? networkName : service;
-        const url = siblingUrl(null, host, `/${plugin}.wasm`);
+        const url = pluginWasmUrl(service, plugin);
         try {
-            this.bytes = await wasmFromUrl(url);
+            this.bytes = await wasmFromUrlOnce(url);
             return this.bytes;
         } catch (e) {
             if (e instanceof DownloadFailed) {
@@ -253,6 +247,13 @@ export class Plugin {
         }
 
         return resource[jsMethod](...params);
+    }
+
+    hasDynamicLink(): boolean {
+        if (!this.componentAPI) return true;
+        return this.componentAPI.importedFuncs.interfaces.some((intf) =>
+            intf.funcs.some((f) => f.dynamicLink),
+        );
     }
 
     getJson(): string {

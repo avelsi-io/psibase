@@ -510,7 +510,8 @@ namespace SystemService
                // Chrome bug - Devtools still shows 200 status code sometimes
                return HttpReply{
                    .status  = HttpStatus::notModified,
-                   .headers = {{"ETag", etag},
+                   .headers = {{"Cache-Control", "max-age=0, stale-while-revalidate=86400"},
+                               {"ETag", etag},
                                {"Access-Control-Allow-Origin", "*"},
                                {"Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"},
                                {"Access-Control-Allow-Headers", "*"}},
@@ -521,7 +522,16 @@ namespace SystemService
                 .status      = notFound ? HttpStatus::notFound : HttpStatus::ok,
                 .contentType = content->contentType,
                 .headers     = {{"Content-Security-Policy", cspHeader},
-                                {"Cache-Control", "no-cache"},
+                                // A cached copy is shown at once and re-checked in the
+                                // background, so a repeat visit does not wait on a
+                                // round trip per file. The cost: a change is seen on
+                                // the load after the one that fetched it. Browsers
+                                // without stale-while-revalidate re-check first, as
+                                // with no-cache.
+                                {"Cache-Control",
+                                 !notFound && useCache(content->account)
+                                     ? "max-age=0, stale-while-revalidate=86400"
+                                     : "no-cache"},
                                 {"Access-Control-Allow-Origin", "*"},
                                 {"Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"},
                                 {"Access-Control-Allow-Headers", "*"}},

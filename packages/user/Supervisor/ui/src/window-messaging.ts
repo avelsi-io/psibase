@@ -9,10 +9,12 @@ export const addCallHandler = (
     handlers: CallHandler[],
     checkType: (param: any) => boolean,
     dispatch: (param: MessageEvent<any>) => Promise<void> | void,
+    onReceive?: (param: MessageEvent<any>) => void,
 ) => {
     handlers.push({
         checkType,
         dispatch: (param) => {
+            onReceive?.(param);
             void serialize(async () => {
                 await dispatch(param);
             });

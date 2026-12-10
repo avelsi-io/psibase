@@ -1,5 +1,5 @@
 import path from "path";
-import { defineConfig } from "vite";
+import { type Plugin, defineConfig } from "vite";
 
 import {
     createPsibaseConfig,
@@ -11,12 +11,43 @@ import {
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
+// No plugin can load until the component parser and the bindgen wasm are here,
+// but the browser only finds out about them from scripts it has to download
+// first. Naming them in the page starts all of it together.
+const preloadWasm = (): Plugin => ({
+    name: "supervisor-preload-wasm",
+    transformIndexHtml: {
+        order: "post",
+        handler(_html, ctx) {
+            if (!ctx.bundle || !ctx.path.endsWith("index.html")) return;
+            const hrefs = [
+                "/common/component_parser.wasm",
+                ...Object.keys(ctx.bundle)
+                    .filter((file) => /\.core\d*\.wasm$/.test(file))
+                    .map((file) => `/${file}`),
+            ];
+            return hrefs.map((href) => ({
+                tag: "link",
+                attrs: {
+                    rel: "preload",
+                    as: "fetch",
+                    type: "application/wasm",
+                    crossorigin: true,
+                    href,
+                },
+                injectTo: "head" as const,
+            }));
+        },
+    },
+});
+
 // https://vitejs.dev/config/
 export default defineConfig((config) => ({
     plugins: [
         createSharedViteConfig(),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
+        preloadWasm(),
     ],
     build: {
         target: "esnext",

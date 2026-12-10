@@ -174,6 +174,8 @@ namespace SystemService
          {
             auto headers = allowCredentialedCorsFrom(request, "supervisor"_a);
             reflectRequestedHeaders(headers, request);
+            if (!headers.empty())
+               headers.push_back({"Access-Control-Max-Age", "86400"});
 
             return HttpReply{.headers = headers};
          }

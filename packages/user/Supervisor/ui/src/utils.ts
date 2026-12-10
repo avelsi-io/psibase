@@ -18,6 +18,62 @@ export const wasmFromUrl = async (url: string) => {
         .then((buffer) => new Uint8Array(buffer));
 };
 
+// Every plugin's wasm is requested once per page. A download started early
+//   (see `prefetchWasm`) is handed to the plugin that later asks for it.
+const wasmRequests = new Map<string, Promise<Uint8Array>>();
+
+const trackWasmRequest = (
+    url: string,
+    request: Promise<Uint8Array>,
+): Promise<Uint8Array> => {
+    wasmRequests.set(url, request);
+    request.catch(() => {
+        if (wasmRequests.get(url) === request) {
+            wasmRequests.delete(url);
+        }
+    });
+    return request;
+};
+
+// Starts a download that is expected to be needed soon. A failure is ignored
+//   here; whoever asks for the url retries it.
+export const prefetchWasm = (url: string): void => {
+    if (wasmRequests.has(url)) return;
+    trackWasmRequest(url, wasmFromUrl(url));
+};
+
+// Like `wasmFromUrl`, but uses the download already started for `url`, if any.
+export const wasmFromUrlOnce = (url: string): Promise<Uint8Array> => {
+    const started = wasmRequests.get(url);
+    if (started) {
+        // The early request may have been sent before a query token was set.
+        return started.catch(() => trackWasmRequest(url, wasmFromUrl(url)));
+    }
+    return trackWasmRequest(url, wasmFromUrl(url));
+};
+
+// Small non-sensitive hints kept between page loads so the next load can skip
+//   a round trip. Storage may be unavailable; a hint is never required.
+export const readHint = <T>(key: string): T | undefined => {
+    try {
+        const raw = window.localStorage.getItem(`supervisor.hint.${key}`);
+        return raw ? (JSON.parse(raw) as T) : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+export const writeHint = (key: string, value: unknown): void => {
+    try {
+        window.localStorage.setItem(
+            `supervisor.hint.${key}`,
+            JSON.stringify(value),
+        );
+    } catch {
+        // Nothing to do: the hint is an optimization only.
+    }
+};
+
 export const serviceFromOrigin = (callerOrigin: string): string | undefined => {
     const extractRootDomain = (origin: string): string => {
         const url = new URL(origin);
@@ -71,20 +127,49 @@ export const setQueryToken = (token: string | undefined) =>
     (queryToken = token);
 
 export let networkName: string | undefined;
+const fetchNetworkName = (): Promise<string> => {
+    const url = siblingUrl(null, "branding", "/graphql");
+    return postGraphQLGetJson<{ data?: { networkName?: string } }>(
+        url,
+        "query { networkName }",
+    ).then((res) => {
+        const name = res?.data?.networkName;
+        if (typeof name === "string" && name) {
+            writeHint("networkName", name);
+            return name;
+        }
+        return "";
+    });
+};
+
+// Every plugin call waits on the network name. It almost never changes, so the
+//   name seen on the last load is used right away and refreshed in the
+//   background. After a rename, one page load still uses the old name.
 const getNetworkName = (): Promise<string> => {
-    if (!networkName) {
-        const url = siblingUrl(null, "branding", "/graphql");
-        return postGraphQLGetJson<{ data: { networkName: string } }>(
-            url,
-            "query { networkName }",
-        ).then((res) => {
-            networkName = res.data.networkName;
-            return networkName;
-        });
+    if (networkName) return Promise.resolve(networkName);
+
+    const remembered = readHint<string>("networkName");
+    const fresh = fetchNetworkName();
+    if (typeof remembered === "string" && remembered) {
+        networkName = remembered;
+        fresh.catch(() => {});
+        return Promise.resolve(remembered);
     }
-    return Promise.resolve(networkName);
+    return fresh.then((name) => {
+        networkName = name;
+        return name;
+    });
 };
 export const networkNamePromise: Promise<string> = getNetworkName();
+
+// Where a plugin's wasm is served from.
+export const pluginWasmUrl = (service: string, plugin: string): string => {
+    // The homepage service is served from the configured network name's
+    // subdomain. Fetching it via the "homepage" alias would redirect,
+    // which breaks authenticated (preflighted) requests.
+    const host = service === "homepage" && networkName ? networkName : service;
+    return siblingUrl(null, host, `/${plugin}.wasm`);
+};
 
 export const isString = (value: any): value is string => {
     return typeof value === "string";
