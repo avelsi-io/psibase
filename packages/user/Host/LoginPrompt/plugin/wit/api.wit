@@ -32,7 +32,7 @@ interface api {
     /// * If any credentials fail validation, returns a list of tuples containing the account name
     ///   and the error that caused the failure.
     ///
-    /// Any credentials that fails validation will not be imported.
+    /// Any credentials that fail validation will not be imported.
     import-existing: func(credentials: list<credential>) -> result<_, credential-errors>;
 
     /// Creates a new account, returns the private key used to authorize it.

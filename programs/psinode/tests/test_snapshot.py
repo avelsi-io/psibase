@@ -1,12 +1,18 @@
 #!/usr/bin/python
 
 from psinode import Cluster
+from services import XAdmin
 import testutil
 import predicates
 import unittest
 import os
 
 class TestSnapshot(unittest.TestCase):
+    def make_block_signing_keys(self, prods):
+        auth = []
+        for p in prods:
+            auth.append(XAdmin(p).new_key())
+        return auth
     @testutil.psinode_test
     def test_snapshot(self, cluster):
         prods = cluster.complete(*testutil.generate_names(4))
@@ -14,12 +20,7 @@ class TestSnapshot(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         # Multisig transactions (and signed transactions in general) are not implemented in python
         a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
-        auth = []
-        for p in prods:
-            with p.post('/native/admin/keys', service='x-admin', json={"service":"verify-sig"}) as reply:
-                reply.raise_for_status()
-                print(reply.json())
-                auth.append({"name":p.producer, "auth":reply.json()[0]})
+        auth = self.make_block_signing_keys(prods)
         a.set_producers(auth[0:3], algorithm='cft')
         a.wait(predicates.producers_are(prods[0:3]))
         a.set_producers(auth, algorithm='bft')
@@ -65,6 +66,36 @@ class TestSnapshot(unittest.TestCase):
         with e.get('/admin_accounts', service='x-admin') as reply:
             reply.raise_for_status()
             self.assertEqual(reply.json(), [])
+
+
+    @testutil.psinode_test
+    def test_bft_snapshot_transfer(self, cluster):
+        prods = cluster.complete(*testutil.generate_names(4))
+        (a, b, c, d) = prods
+        a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
+        # Multisig transactions (and signed transactions in general) are not implemented in python
+        a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
+        auth = self.make_block_signing_keys(prods)
+        a.set_producers(auth, algorithm='bft')
+        a.wait(predicates.producers_are(prods))
+        a.push_action('transact', 'transact', 'setSnapTime', {"seconds": 5})
+        a.wait(predicates.new_block())
+        a.wait(predicates.new_block())
+        # disable snapshots again so that there's only one snapshot to work with
+        a.push_action('transact', 'transact', 'setSnapTime', {"seconds": 0})
+        a.shutdown()
+        # Load a node from the snapshot
+        e = cluster.make_node('e', start=False)
+        a.run_psibase(['create-snapshot', a.dir, os.path.join(a.dir, 'snapshot')])
+        e.run_psibase(['load-snapshot', e.dir, os.path.join(a.dir, 'snapshot')])
+        a.start()
+        e.start()
+        a.connect(b)
+        e.connect(b)
+        # Connect another node to the node loaded from a snapshot
+        f = cluster.make_node('f')
+        f.connect(e)
+        f.wait(predicates.new_block())
 
 if __name__ == '__main__':
     testutil.main()

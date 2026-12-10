@@ -663,3 +663,47 @@ TEST_CASE("double commit 2", "[bft]")
    }
    CHECK(node.head().blockId == block1b.id());
 }
+
+TEST_CASE("Enough producers in multisig", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root = node.headState();
+
+   auto transition = makeBlock(root, "a", 4, setProducers(bft("a")));
+   auto block2     = makeBlock(transition, "a", 4, makeBlockConfirm(transition, {"a", "b"}, {"a"}));
+
+   node.send(transition);
+   CHECK_THROWS_AS(node.send(block2), std::runtime_error);
+}
+
+TEST_CASE("Only producers in multisig", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root = node.headState();
+
+   auto transition = makeBlock(root, "a", 4, setProducers(bft("a")));
+   auto block2 =
+       makeBlock(transition, "a", 4, makeBlockConfirm(transition, {"a", "b", "e"}, {"a"}));
+
+   node.send(transition);
+   CHECK_THROWS_AS(node.send(block2), std::runtime_error);
+}
+
+TEST_CASE("No double counting producers in multisig", "[bft]")
+{
+   TEST_START(logger);
+   SingleNode<node_type> node({"a", "b", "c", "d"});
+
+   auto root = node.headState();
+
+   auto transition = makeBlock(root, "a", 4, setProducers(bft("a")));
+   auto block2 =
+       makeBlock(transition, "a", 4, makeBlockConfirm(transition, {"a", "a", "a"}, {"a"}));
+
+   node.send(transition);
+   CHECK_THROWS_AS(node.send(block2), std::runtime_error);
+}
