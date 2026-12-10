@@ -1,4 +1,4 @@
-import { generate } from "@bytecodealliance/jco/component";
+import type { generate as JcoGenerate } from "@bytecodealliance/jco/component";
 import * as cliNs from "@bytecodealliance/preview2-shim/cli";
 import * as clocksNs from "@bytecodealliance/preview2-shim/clocks";
 import * as filesystemNs from "@bytecodealliance/preview2-shim/filesystem";
@@ -9,8 +9,23 @@ import { kebabToCamel, kebabToPascal } from "../case.js";
 import { HostInterface } from "../host-interface.js";
 import { assert } from "../utils.js";
 import { ComponentAPI, Functions, Interface } from "../wit-extraction.js";
+import {
+    getCachedTranspiled,
+    hashWasmBytes,
+    setCachedTranspiled,
+} from "./cache.js";
 
-type GenerateOptions = Parameters<typeof generate>[1];
+type GenerateOptions = Parameters<typeof JcoGenerate>[1];
+
+let jcoGeneratePromise: Promise<typeof JcoGenerate> | undefined;
+function getJcoGenerate(): Promise<typeof JcoGenerate> {
+    if (!jcoGeneratePromise) {
+        jcoGeneratePromise = import("@bytecodealliance/jco/component").then(
+            (mod) => mod.generate,
+        );
+    }
+    return jcoGeneratePromise;
+}
 
 type PluginImports = Record<string, Record<string, unknown>>;
 
@@ -221,35 +236,45 @@ export interface CompiledPlugin {
     instantiate: () => Promise<InstantiateResult>;
 }
 
-// Transpile a WASM component via jco and pre-compile all core modules.
-// Returns a handle whose instantiate() allocates Memory and produces exports.
+// Transpile a WASM component via jco (or reuse cached output from IndexedDB)
+// and pre-compile all core modules. Returns a handle whose instantiate()
+// allocates Memory and produces exports.
 async function compileWasmComponent(
     wasmBytes: Uint8Array,
     imports: PluginImports,
     debugFileName: string,
+    wasmHash?: string,
 ): Promise<CompiledPlugin> {
-    const name = "component";
-    const opts: GenerateOptions = {
-        name,
-        noTypescript: true,
-        instantiation: { tag: "async" },
-        noNodejsCompat: true,
-        tlaCompat: false,
-        validLiftingOptimization: false,
-        noNamespacedExports: true,
-        tracing: false,
-    };
-
-    const { files: transpiledFiles } = await generate(wasmBytes, opts);
-
-    const coreWasmFiles: Array<[string, Uint8Array]> = [];
+    const hash = wasmHash ?? (await hashWasmBytes(wasmBytes));
+    let coreWasmFiles: Array<[string, Uint8Array]> = [];
     let jsSource: string | null = null;
 
-    for (const [fileName, content] of transpiledFiles) {
-        if (fileName.endsWith(".wasm")) {
-            coreWasmFiles.push([fileName, content]);
-        } else if (fileName.endsWith(".js")) {
-            jsSource = new TextDecoder().decode(content);
+    const cached = await getCachedTranspiled(hash);
+    if (cached) {
+        coreWasmFiles = cached.coreWasmFiles;
+        jsSource = cached.jsSource;
+    } else {
+        const name = "component";
+        const opts: GenerateOptions = {
+            name,
+            noTypescript: true,
+            instantiation: { tag: "async" },
+            noNodejsCompat: true,
+            tlaCompat: false,
+            validLiftingOptimization: false,
+            noNamespacedExports: true,
+            tracing: false,
+        };
+
+        const generate = await getJcoGenerate();
+        const { files: transpiledFiles } = await generate(wasmBytes, opts);
+
+        for (const [fileName, content] of transpiledFiles) {
+            if (fileName.endsWith(".wasm")) {
+                coreWasmFiles.push([fileName, content]);
+            } else if (fileName.endsWith(".js")) {
+                jsSource = new TextDecoder().decode(content);
+            }
         }
     }
 
@@ -265,6 +290,10 @@ async function compileWasmComponent(
         throw new Error(
             `Refusing to load ${debugFileName}: jco-generated JS contains unexpected module-level import/export-from statements`,
         );
+    }
+
+    if (!cached) {
+        void setCachedTranspiled(hash, { jsSource, coreWasmFiles });
     }
 
     // Pre-compile all core modules (cheap — no Memory allocated)
@@ -344,6 +373,7 @@ export async function compilePlugin(
     pluginHost: HostInterface,
     api: ComponentAPI,
     services: ServiceMap | null,
+    wasmHash?: string,
 ): Promise<CompiledPlugin> {
     const imports: PluginImports = {
         ...getWasiImports(),
@@ -356,7 +386,12 @@ export async function compilePlugin(
         api.importedFuncs,
         imports,
     );
-    return compileWasmComponent(wasmBytes, imports, `${service}.plugin.js`);
+    return compileWasmComponent(
+        wasmBytes,
+        imports,
+        `${service}.plugin.js`,
+        wasmHash,
+    );
 }
 
 // Loads a utility WASM component (not a plugin) with only WASI imports.

@@ -31,7 +31,6 @@ import {
     isEmbedded,
     networkName,
     networkNamePromise,
-    parser,
     serviceFromOrigin,
     setQueryToken,
 } from "./utils";
@@ -125,8 +124,6 @@ export class Supervisor implements AppInterface {
     private authServicesDirty = false;
 
     readonly hostDb = new HostDb();
-
-    parser: Promise<any>;
 
     parentOrigination: OriginationData | undefined;
 
@@ -458,7 +455,6 @@ export class Supervisor implements AppInterface {
 
     constructor() {
         this.plugins = new Plugins(this);
-        this.parser = parser();
         this.loader = new PluginLoader(this.plugins);
 
         // Without this, in some browsers (e.g. chromium), stale supervisor iframes persist

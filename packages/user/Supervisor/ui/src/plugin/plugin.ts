@@ -7,6 +7,11 @@ import {
 import { kebabToCamel, kebabToPascal } from "../case";
 import { CompiledPlugin } from "../component-loading";
 import {
+    getCachedComponentAPI,
+    hashWasmBytes,
+    setCachedComponentAPI,
+} from "../component-loading/cache";
+import {
     ServiceMap,
     compilePlugin,
     getPluginService,
@@ -23,6 +28,8 @@ export class Plugin {
     private componentAPI: ComponentAPI | undefined;
 
     private bytes: Uint8Array | undefined;
+
+    private wasmHash: string | undefined;
 
     id: QualifiedPluginId;
 
@@ -75,6 +82,15 @@ export class Plugin {
 
     private async doParse(): Promise<ComponentAPI> {
         const bin = await this.fetched;
+        const hash = await hashWasmBytes(bin);
+        this.wasmHash = hash;
+
+        const cached = await getCachedComponentAPI(hash);
+        if (cached) {
+            this.componentAPI = cached;
+            return cached;
+        }
+
         const p = await parser();
         try {
             this.componentAPI = p.parse("comp", bin) as ComponentAPI;
@@ -83,6 +99,7 @@ export class Plugin {
             throw e;
         }
 
+        void setCachedComponentAPI(hash, this.componentAPI);
         return this.componentAPI;
     }
 
@@ -124,6 +141,7 @@ export class Plugin {
             this.host,
             api,
             services,
+            this.wasmHash,
         );
     }
 
