@@ -1098,6 +1098,19 @@ mod service {
             Ok(Decimal::new(balance, token_precision(tokenId)))
         }
 
+        /// Tokens Favor has credited to `account` that have not been debited
+        /// into `account`'s wallet yet. Read through the Tokens service; only
+        /// the account itself may ask.
+        async fn pendingTokenBalance(
+            &self,
+            account: AccountNumber,
+            tokenId: u32,
+        ) -> Result<Decimal> {
+            self.require(account, "your pending token balance")?;
+            let balance = Tokens::call().getSharedBal(tokenId, favor::SERVICE, account);
+            Ok(Decimal::new(balance, token_precision(tokenId)))
+        }
+
         /// FX quotes posted by `poster` (middle man / claim holder). Without
         /// `poster` the answer is empty.
         async fn fxOffers(&self, poster: Option<AccountNumber>) -> Vec<FxOfferView> {

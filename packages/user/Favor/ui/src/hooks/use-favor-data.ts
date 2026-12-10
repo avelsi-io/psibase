@@ -9,6 +9,7 @@ import {
     fetchFavorRelays,
     fetchCashQuotes,
     fetchCashVault,
+    fetchPendingTokenBalance,
     fetchWalletBalance,
     fetchTokenRelays,
     fetchCreditLines,
@@ -262,6 +263,17 @@ export function useWalletBalance(
     return useQuery({
         queryKey: QueryKey.walletBalance(user, tokenId ?? 0),
         queryFn: () => fetchWalletBalance(user!, tokenId!),
+        enabled: !!user && tokenId !== undefined && tokenId > 0,
+    });
+}
+
+export function usePendingTokenBalance(
+    tokenId: number | undefined,
+): UseQueryResult<string, Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.pendingTokenBalance(user, tokenId ?? 0),
+        queryFn: () => fetchPendingTokenBalance(user!, tokenId!),
         enabled: !!user && tokenId !== undefined && tokenId > 0,
     });
 }

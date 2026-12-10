@@ -50,6 +50,9 @@ export function useInvalidateLedger() {
             queryKey: QueryKey.cashVault(user),
         });
         void qc.invalidateQueries({ queryKey: ["favor", "walletBalance"] });
+        void qc.invalidateQueries({
+            queryKey: ["favor", "pendingTokenBalance"],
+        });
     }, [qc, user]);
 }
 
@@ -974,6 +977,24 @@ async function tokensUncredit(tokenId: number, amount: string, memo: string) {
         intf: "user",
         method: "uncredit",
         params: [tokenId, FAVOR_SERVICE, amount, memo],
+    });
+}
+
+export function useDebitTokens() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: { tokenId: number; amount: string }) =>
+            supervisor.functionCall({
+                service: "tokens",
+                intf: "user",
+                method: "debit",
+                params: [p.tokenId, FAVOR_SERVICE, p.amount, "Claim from favor"],
+            }),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Tokens debited to your wallet");
+        },
+        onError: (e: Error) => toast.error(e.message),
     });
 }
 

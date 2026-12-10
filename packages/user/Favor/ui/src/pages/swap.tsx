@@ -16,12 +16,14 @@ import { useAssetMap } from "@/hooks/use-assets";
 import {
     useCreditLines,
     useObligations,
+    usePendingTokenBalance,
     useTokenPrecisionMap,
     useTokenSwapPairs,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
 
 import {
+    useDebitTokens,
     usePathCash,
     usePathPay,
     useQuotePath,
@@ -107,6 +109,7 @@ export function SwapPage() {
     const pathPay = usePathPay();
     const pathCash = usePathCash();
     const relayIn = useTokenRelayIn();
+    const debitTokens = useDebitTokens();
     const [searchParams, setSearchParams] = useSearchParams();
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
         "favor.swap.fromAsset",
@@ -357,8 +360,14 @@ export function SwapPage() {
     const { data: walletBalance, isSuccess: walletReady } = useWalletBalance(
         payToken ?? undefined,
     );
+    const { data: payPendingBalance } = usePendingTokenBalance(
+        payToken ?? undefined,
+    );
     const { data: receiveBalance, isSuccess: receiveBalanceReady } =
         useWalletBalance(receiveToken ?? undefined);
+    const { data: receivePendingBalance } = usePendingTokenBalance(
+        receiveToken ?? undefined,
+    );
     const walletShort =
         side === "sell" &&
         walletReady &&
@@ -502,6 +511,19 @@ export function SwapPage() {
                                 : undefined
                         }
                         onUseBalance={() => setPayAmount(walletBalance ?? "")}
+                        pendingBalance={
+                            payToken != null ? payPendingBalance : undefined
+                        }
+                        onDebitPending={
+                            payToken != null && payPendingBalance
+                                ? () =>
+                                      debitTokens.mutate({
+                                          tokenId: payToken,
+                                          amount: payPendingBalance,
+                                      })
+                                : undefined
+                        }
+                        debitingPending={debitTokens.isPending}
                     />
                     {amountError ? (
                         <p className="text-destructive -mt-2 text-xs">
@@ -554,6 +576,21 @@ export function SwapPage() {
                                 ? (receiveBalance ?? "0")
                                 : undefined
                         }
+                        pendingBalance={
+                            receiveToken != null
+                                ? receivePendingBalance
+                                : undefined
+                        }
+                        onDebitPending={
+                            receiveToken != null && receivePendingBalance
+                                ? () =>
+                                      debitTokens.mutate({
+                                          tokenId: receiveToken,
+                                          amount: receivePendingBalance,
+                                      })
+                                : undefined
+                        }
+                        debitingPending={debitTokens.isPending}
                     />
                     {payAsset != null && payAsset === receiveAsset ? (
                         <p className="text-destructive text-sm">
