@@ -40,8 +40,8 @@ Not yet reviewed.
 ## PR summaries
 
 - PR1: Call stack read side split out; write side defined but unused.
-- PR2: Generated per-plugin tracers implement the callstack write side.
-- PR3: App plugins composed into one tracer-wrapped component; inter-plugin calls stay in-process instead of crossing JavaScript.
-- PR4: To be filled in.
+- PR2: Add tracers that use the call stack write created in PR1.
+- PR3: Composition of Wasm components.
+- PR4: Fold host into Wasm composite.
 - PR5: To be filled in.
 - PR6: To be filled in.
