@@ -479,7 +479,10 @@ export function AccountsPage() {
                         ))}
                     </div>
                 )}
-                {emptyCount > 0 && rows.length > 0 ? (
+                {!isLoading &&
+                !isError &&
+                emptyCount > 0 &&
+                (rows.length > 0 || pendingInvites.length > 0) ? (
                     <Button
                         type="button"
                         variant="link"
