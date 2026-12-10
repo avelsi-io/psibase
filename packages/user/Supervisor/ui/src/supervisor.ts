@@ -827,9 +827,15 @@ export class Supervisor implements AppInterface {
                 );
             } else {
                 const err = getRecoverableError(e);
-                result = err
-                    ? new PluginErrorObject(err.producer, err.message)
-                    : e;
+                if (err) {
+                    result = new PluginErrorObject(err.producer, err.message);
+                } else {
+                    console.error(
+                        `[Supervisor] Call failed (${args.service}:${args.plugin}/${args.intf ?? ""}->${args.method}):`,
+                        e,
+                    );
+                    result = e;
+                }
             }
         }
         if (this.hostDb.hasQueuedWrites() || args.service === "accounts") {

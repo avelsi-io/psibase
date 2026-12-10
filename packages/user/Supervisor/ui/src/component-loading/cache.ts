@@ -6,7 +6,7 @@ const STORE_NAME = "artifacts";
 
 // Bump when the parser output shape or jco transpile options/version change.
 const PARSE_SCHEMA_VERSION = "parse-v1";
-const TRANSPILE_SCHEMA_VERSION = "jco-1.41.0-v1";
+const TRANSPILE_SCHEMA_VERSION = "jco-1.41.0-v2";
 const MAX_ENTRIES = 200;
 
 export type TranspileMode = "sync" | "jspi";
