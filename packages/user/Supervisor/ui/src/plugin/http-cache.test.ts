@@ -101,7 +101,7 @@ describe("http-cache allowlisted read cache", () => {
         });
     });
 
-    it("bypasses non-allowlisted queries, authenticated requests, and GraphQL errors", async () => {
+    it("bypasses non-allowlisted queries, credentialed requests, and GraphQL errors, while caching logged-in Bearer allowlisted queries", async () => {
         const tokensUri = "http://tokens.psibase.localhost:8080/graphql";
         fetchMock.mockResolvedValue(
             mockJsonResponse({ data: { userBalances: { nodes: [] } } }),
@@ -119,20 +119,16 @@ describe("http-cache allowlisted read cache", () => {
         );
         expect(fetchMock).toHaveBeenCalledTimes(2);
 
-        // Authorized request bypasses cache even for an allowlisted query.
+        // Credentialed request bypasses cache even for an allowlisted query.
         await performHttpRequest(
-            graphqlReq(tokensUri, "query { config { sysTid } }", [
-                { key: "Authorization", value: "Bearer tok" },
-            ]),
+            graphqlReq(tokensUri, "query { config { sysTid } }"),
             tokensUri,
-            false,
+            true,
         );
         await performHttpRequest(
-            graphqlReq(tokensUri, "query { config { sysTid } }", [
-                { key: "Authorization", value: "Bearer tok" },
-            ]),
+            graphqlReq(tokensUri, "query { config { sysTid } }"),
             tokensUri,
-            false,
+            true,
         );
         expect(fetchMock).toHaveBeenCalledTimes(4);
 
@@ -144,12 +140,26 @@ describe("http-cache allowlisted read cache", () => {
             mockJsonResponse({ data: { config: { sysTid: 1 } } }),
         );
         await performHttpRequest(
-            graphqlReq(tokensUri, "query { config { sysTid } }"),
+            graphqlReq(tokensUri, "query { config { sysTid } }", [
+                { key: "Authorization", value: "Bearer tok" },
+            ]),
             tokensUri,
             false,
         );
         await performHttpRequest(
-            graphqlReq(tokensUri, "query { config { sysTid } }"),
+            graphqlReq(tokensUri, "query { config { sysTid } }", [
+                { key: "Authorization", value: "Bearer tok" },
+            ]),
+            tokensUri,
+            false,
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+
+        // Subsequent logged-in Bearer call hits the cache.
+        await performHttpRequest(
+            graphqlReq(tokensUri, "query { config { sysTid } }", [
+                { key: "Authorization", value: "Bearer tok" },
+            ]),
             tokensUri,
             false,
         );

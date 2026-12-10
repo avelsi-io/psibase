@@ -214,12 +214,6 @@ function normalizeGraphqlQuery(
     return query.replace(/\s+/g, " ").trim();
 }
 
-function hasAuthorizationHeader(req: HttpRequest): boolean {
-    return req.headers.some(
-        ({ key }) => key.toLowerCase() === "authorization",
-    );
-}
-
 function getRequestContentType(req: HttpRequest): string {
     const found = req.headers.find(
         ({ key }) => key.toLowerCase() === "content-type",
@@ -248,7 +242,10 @@ export function matchHttpCacheRule(
     uri: string,
     withCredentials: boolean,
 ): CacheRule | undefined {
-    if (withCredentials || hasAuthorizationHeader(req)) {
+    // host:http attaches Authorization: Bearer <query_token> to every logged-in
+    // request, including public chain/config queries. All allowlisted rules below
+    // are either chain-global or explicitly parameterized in the query text.
+    if (withCredentials) {
         return undefined;
     }
 
