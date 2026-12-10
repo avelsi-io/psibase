@@ -316,8 +316,8 @@ describe("HostDb prefetch", () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(send).not.toHaveBeenCalled();
 
-        // Entry 3 (after 15s TTL): refetches fresh value from server.
-        vi.advanceTimersByTime(15_001);
+        // Entry 3 (after 120s TTL): refetches fresh value from server.
+        vi.advanceTimersByTime(120_001);
         await db.prefetch([`persistent/${key1}`]);
         expect(db.get(0, key1, "k1", send)).toEqual(v2);
         expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -416,6 +416,28 @@ describe("HostDb prefetch", () => {
         });
         expect(db.get(0, key2, "k2", syncSend)).toEqual(bytes);
         expect(syncSend).toHaveBeenCalledTimes(3); // 401 GET, POST /kv/device, 200 GET
+    });
+
+    it("coalesces overlapping prefetch calls for the same paths", async () => {
+        const key1 = hexKey(24);
+        const bytes = makeValue(6);
+        let resolveFetch!: (val: unknown) => void;
+        fetchMock.mockReturnValueOnce(new Promise((r) => (resolveFetch = r)));
+
+        const db = new HostDb();
+        const p1 = db.prefetch([`persistent/${key1}`]);
+        const p2 = db.prefetch([`persistent/${key1}`]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        resolveFetch({
+            status: 200,
+            arrayBuffer: async () => bytes.slice().buffer,
+        });
+        await Promise.all([p1, p2]);
+
+        const send = vi.fn(() => httpNotFound());
+        expect(db.get(0, key1, "k1", send)).toEqual(bytes);
+        expect(send).not.toHaveBeenCalled();
     });
 });
 

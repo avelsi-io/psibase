@@ -25,28 +25,31 @@ impl From<Claim> for psibase::Claim {
     }
 }
 
-fn user_auth_claim(user: &str) -> Result<Option<Claim>, HostTypes::Error> {
-    let auth_service_acc = get_account(&user.to_string())?.unwrap().auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
+fn user_auth_claim(user: &str, auth_service_acc: &str) -> Result<Option<Claim>, HostTypes::Error> {
+    let plugin_ref = PluginRef::new(auth_service_acc, "plugin", "transact-hook-user-auth");
     on_user_auth_claim(plugin_ref, user)
 }
 
-fn user_auth_proof(user: &str, tx_hash: &[u8; 32]) -> Result<Option<Proof>, HostTypes::Error> {
-    let auth_service_acc = get_account(&user.to_string())?.unwrap().auth_service;
-    let plugin_ref = PluginRef::new(&auth_service_acc, "plugin", "transact-hook-user-auth");
+fn user_auth_proof(
+    user: &str,
+    auth_service_acc: &str,
+    tx_hash: &[u8; 32],
+) -> Result<Option<Proof>, HostTypes::Error> {
+    let plugin_ref = PluginRef::new(auth_service_acc, "plugin", "transact-hook-user-auth");
     on_user_auth_proof(plugin_ref, user, tx_hash)
 }
 
 pub fn get_proofs(
     tx_hash: &[u8; 32],
     extra_claims: &[psibase::Claim],
+    user_auth: Option<(&str, &str)>,
 ) -> Result<Vec<Hex<Vec<u8>>>, HostTypes::Error> {
     // User auth claims come from hook-user-auth. Extra signatures added via
     // add-signature (e.g. invite credentials) are appended after.
     let mut proofs = vec![];
 
-    if let Some(user) = get_current_user() {
-        if let Some(proof) = user_auth_proof(&user, tx_hash)? {
+    if let Some((user, auth_service_acc)) = user_auth {
+        if let Some(proof) = user_auth_proof(user, auth_service_acc, tx_hash)? {
             proofs.push(Hex::from(proof.signature));
         }
     }
@@ -114,14 +117,22 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
 pub fn make_transaction(
     actions: Vec<psibase::Action>,
     expiration_seconds: u64,
-) -> (Transaction, Vec<psibase::Claim>) {
+) -> (Transaction, Vec<psibase::Claim>, Option<(String, String)>) {
     let extra_claims = OpenTx::take_claims();
     let mut claims = Vec::new();
+    let mut user_auth = None;
 
     if let Some(user) = get_current_user() {
-        if let Some(claim) = user_auth_claim(&user).expect("Failed to retrieve user auth claim") {
+        let auth_service_acc = get_account(&user)
+            .expect("Failed to retrieve user account")
+            .expect("User account not found")
+            .auth_service;
+        if let Some(claim) =
+            user_auth_claim(&user, &auth_service_acc).expect("Failed to retrieve user auth claim")
+        {
             claims.push(psibase::Claim::from(claim));
         }
+        user_auth = Some((user, auth_service_acc));
     }
 
     claims.extend(extra_claims.iter().cloned());
@@ -140,7 +151,7 @@ pub fn make_transaction(
         serde_json::to_string_pretty(&simple_tx).unwrap()
     );
 
-    (t, extra_claims)
+    (t, extra_claims, user_auth)
 }
 
 pub trait Publish {

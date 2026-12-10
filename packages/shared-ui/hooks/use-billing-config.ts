@@ -13,6 +13,7 @@ export type BillingConfig = {
 export const useBillingConfig = () =>
     useQuery({
         queryKey: QueryKey.billingConfig(),
+        staleTime: 10 * 60 * 1000,
         queryFn: async (): Promise<BillingConfig> => {
             const billing = await callPluginFunction(
                 hostingAppCall<[], PluginBillingConfig>(

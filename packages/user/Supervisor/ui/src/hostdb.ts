@@ -50,7 +50,7 @@ async function postBatch(body: string): Promise<void> {
 const HOSTDB_COOKIE_LOCK = "hostdb-device";
 const HOSTDB_COOKIES_READY_KEY = "supervisor.hostdb.cookiesReady";
 const HOSTDB_WRITE_CHANNEL = "hostdb-writes";
-const RECENT_READ_TTL_MS = 15_000;
+const RECENT_READ_TTL_MS = 120_000;
 
 let pendingDeviceRefresh: Promise<void> | undefined;
 
@@ -186,6 +186,15 @@ export class HostDb {
     // so unused prefetches never affect `flush()` expectations.
     private prefetched = new Map<string, Uint8Array | null>();
 
+    // In-flight prefetch requests keyed by storage path so overlapping
+    // prefetch() calls (e.g. boot prefetch + doPreload) coalesce instead of
+    // issuing duplicate network requests.
+    private inflightPrefetches = new Map<string, Promise<void>>();
+
+    // Incremented on any local write, cross-tab write, or explicit clear() so
+    // an older in-flight prefetch cannot populate stale bytes after a write.
+    private writeGeneration = 0;
+
     // Short-lived in-memory read cache reused across back-to-back read-only
     // entries (e.g. startup burst). Cleared on any local write, explicit
     // `clear()`, or cross-tab write broadcast.
@@ -197,7 +206,9 @@ export class HostDb {
 
     constructor() {
         this.writeChannel = openWriteChannel(() => {
+            this.writeGeneration++;
             this.recentReads.clear();
+            this.inflightPrefetches.clear();
         });
     }
 
@@ -211,8 +222,10 @@ export class HostDb {
     // Drops all in-memory read caches (including cross-entry burst cache) and
     // any queued writes not yet flushed.
     clear(): void {
+        this.writeGeneration++;
         this.clearEntry();
         this.recentReads.clear();
+        this.inflightPrefetches.clear();
     }
 
     private getRecentRead(path: string): Uint8Array | null | undefined {
@@ -286,20 +299,9 @@ export class HostDb {
     // Any non-200/404 response or network error is ignored so sync `get()`
     // handles errors identically.
     async prefetch(paths: Iterable<string>): Promise<void> {
-        const toFetch: string[] = [];
+        const pending: Promise<void>[] = [];
         const seen = new Set<string>();
-        for (const path of paths) {
-            if (seen.has(path)) continue;
-            seen.add(path);
-            if (this.cache.has(path) || this.prefetched.has(path)) continue;
-            const recent = this.getRecentRead(path);
-            if (recent !== undefined) {
-                this.prefetched.set(path, recent);
-                continue;
-            }
-            toFetch.push(path);
-        }
-        if (toFetch.length === 0) return;
+        const gen = this.writeGeneration;
 
         const fetchOne = async (path: string, allowReauth: boolean) => {
             try {
@@ -311,8 +313,10 @@ export class HostDb {
                         headers: { Accept: "application/octet-stream" },
                     },
                 );
+                if (this.writeGeneration !== gen) return;
                 if (res.status === 200) {
                     const bytes = new Uint8Array(await res.arrayBuffer());
+                    if (this.writeGeneration !== gen) return;
                     this.prefetched.set(path, bytes);
                     this.rememberRead(path, bytes);
                 } else if (res.status === 404) {
@@ -321,14 +325,39 @@ export class HostDb {
                 } else if (res.status === 401 && allowReauth) {
                     writeSessionReady(false);
                     await postHostDbDevice();
+                    if (this.writeGeneration !== gen) return;
                     await fetchOne(path, false);
                 }
             } catch {
-                // Fall back to sync XHR in `get()`.
+                // Fall back to `get()`.
             }
         };
 
-        await Promise.all(toFetch.map((path) => fetchOne(path, true)));
+        for (const path of paths) {
+            if (seen.has(path)) continue;
+            seen.add(path);
+            if (this.cache.has(path) || this.prefetched.has(path)) continue;
+            const recent = this.getRecentRead(path);
+            if (recent !== undefined) {
+                this.prefetched.set(path, recent);
+                continue;
+            }
+            const existing = this.inflightPrefetches.get(path);
+            if (existing) {
+                pending.push(existing);
+                continue;
+            }
+            const req = fetchOne(path, true).finally(() => {
+                if (this.inflightPrefetches.get(path) === req) {
+                    this.inflightPrefetches.delete(path);
+                }
+            });
+            this.inflightPrefetches.set(path, req);
+            pending.push(req);
+        }
+        if (pending.length === 0) return;
+
+        await Promise.all(pending);
     }
 
     // Flushes queued writes, then drops per-entry caches even when flush fails.
