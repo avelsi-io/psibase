@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { readCached, writeCached } from "@shared/lib/local-cache";
+import { readCachedEntry, writeCached } from "@shared/lib/local-cache";
 import { packages, usePluginFunctionQuery } from "@shared/lib/plugins";
 import { zInstalledPackageMeta } from "@shared/lib/schemas/installed-package";
 
@@ -9,6 +9,16 @@ type Options = {
 };
 
 const INSTALLED_PACKAGES_CACHE_KEY = "installedPackages";
+const INSTALLED_PACKAGES_STALE_TIME_MS = 10 * 60 * 1000;
+
+function readInstalledPackagesEntry() {
+    const entry = readCachedEntry<unknown>(INSTALLED_PACKAGES_CACHE_KEY);
+    if (!entry) return undefined;
+    const parsed = zInstalledPackageMeta.array().safeParse(entry.value);
+    return parsed.success
+        ? { value: parsed.data, savedAt: entry.savedAt }
+        : undefined;
+}
 
 export const useIsPackageInstalled = (
     packageName: string,
@@ -19,19 +29,16 @@ export const useIsPackageInstalled = (
         [],
         {
             enabled,
-            initialData: () => {
-                const cached = readCached<unknown>(
-                    INSTALLED_PACKAGES_CACHE_KEY,
-                );
-                const parsed = zInstalledPackageMeta.array().safeParse(cached);
-                return parsed.success ? parsed.data : undefined;
-            },
-            initialDataUpdatedAt: 0,
+            initialData: () => readInstalledPackagesEntry()?.value,
+            initialDataUpdatedAt: () =>
+                readInstalledPackagesEntry()?.savedAt ?? 0,
+            staleTime: INSTALLED_PACKAGES_STALE_TIME_MS,
         },
     );
 
     useEffect(() => {
-        if (result.data && result.dataUpdatedAt > 0) {
+        const cachedSavedAt = readInstalledPackagesEntry()?.savedAt ?? 0;
+        if (result.data && result.dataUpdatedAt > cachedSavedAt) {
             writeCached(INSTALLED_PACKAGES_CACHE_KEY, result.data);
         }
     }, [result.data, result.dataUpdatedAt]);
