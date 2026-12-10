@@ -90,6 +90,9 @@ export interface PsibaseConfigOptions {
 
 const servicesDir = path.resolve(__dirname);
 
+/** Where every app loads the shared common-lib from at runtime. */
+const COMMON_LIB_URL = "/common/common-lib.js";
+
 export function createPsibaseConfig(
     config: ConfigEnv,
     options: PsibaseConfigOptions,
@@ -117,13 +120,38 @@ export function createPsibaseConfig(
             replacement:
                 isDevServer || bundleCommonLib
                     ? commonLibSourcePath
-                    : "/common/common-lib.js",
+                    : COMMON_LIB_URL,
         },
         ...additionalAliases,
     ];
 
     return {
         name: "psibase",
+        // common-lib is not bundled, so the browser only learns it is needed
+        // after downloading and parsing the app's entry script. Naming it in
+        // the page lets both download together: one round trip less per load.
+        transformIndexHtml: {
+            order: "post",
+            handler(_html, ctx) {
+                const imported = Object.values(ctx.bundle ?? {}).some(
+                    (chunk) =>
+                        chunk.type === "chunk" &&
+                        chunk.imports.includes(COMMON_LIB_URL),
+                );
+                if (!imported) return;
+                return [
+                    {
+                        tag: "link",
+                        attrs: {
+                            rel: "modulepreload",
+                            crossorigin: true,
+                            href: COMMON_LIB_URL,
+                        },
+                        injectTo: "head",
+                    },
+                ];
+            },
+        },
         config: () => ({
             server: {
                 port: 8081,
@@ -135,7 +163,7 @@ export function createPsibaseConfig(
                 rollupOptions: {
                     external: [
                         "/common/rootdomain.mjs",
-                        ...(bundleCommonLib ? [] : ["/common/common-lib.js"]),
+                        ...(bundleCommonLib ? [] : [COMMON_LIB_URL]),
                     ],
                     makeAbsoluteExternalsRelative: false,
                 },

@@ -1,11 +1,29 @@
-use crate::bindings::host::http::api as Server;
+use std::cell::RefCell;
+
 use crate::bindings::host::client::api as Client;
+use crate::bindings::host::http::api as Server;
 use crate::bindings::host::types::types as CommonTypes;
 use crate::bindings::host::types::types::Pem;
 use crate::errors::ErrorType::*;
 use crate::types::{AccWithKeyResponse, OptionalResponse, Response};
 
+// Per-instance cache so on_user_auth_claim + on_user_auth_proof within a single
+// transaction reuse the account's public key without a second GraphQL round-trip.
+// Supervisor disposes plugin instances at the end of every entry call.
+thread_local! {
+    static PUBKEY_CACHE: RefCell<Option<(String, Pem)>> = const { RefCell::new(None) };
+}
+
 pub fn get_pubkey(account_name: &str) -> Result<Pem, CommonTypes::Error> {
+    if let Some(cached) = PUBKEY_CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(acc, _)| acc == account_name)
+            .map(|(_, pem)| pem.clone())
+    }) {
+        return Ok(cached);
+    }
+
     let user_key_json = Server::post_graphql_get_json(&format!(
         "query {{ account(name: \"{}\") {{ pubkey }} }}",
         account_name
@@ -14,7 +32,11 @@ pub fn get_pubkey(account_name: &str) -> Result<Pem, CommonTypes::Error> {
     let summary_val = serde_json::from_str::<Response>(&user_key_json)
         .map_err(|e| JsonDecodeError(e.to_string()))?;
 
-    Ok(summary_val.data.account.pubkey)
+    let pubkey = summary_val.data.account.pubkey;
+    PUBKEY_CACHE.with(|c| {
+        *c.borrow_mut() = Some((account_name.to_string(), pubkey.clone()));
+    });
+    Ok(pubkey)
 }
 
 pub fn find_pubkey(account_name: &str) -> Result<Option<Pem>, CommonTypes::Error> {

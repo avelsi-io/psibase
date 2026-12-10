@@ -1405,7 +1405,25 @@ std::optional<HttpReply> RTransact::serveSys(const psibase::HttpRequest&  reques
    if (target == "/push_transaction")
    {
       if (request.method == "OPTIONS")
-         return HttpReply{.headers = allowCorsSubdomains(request)};
+      {
+         auto headers = allowCorsSubdomains(request);
+         if (!headers.empty())
+         {
+            if (auto requested = request.getHeader("access-control-request-headers"))
+            {
+               for (auto& h : headers)
+               {
+                  if (h.name == "Access-Control-Allow-Headers")
+                  {
+                     h.value = *requested;
+                     break;
+                  }
+               }
+            }
+            headers.push_back({"Access-Control-Max-Age", "86400"});
+         }
+         return HttpReply{.headers = std::move(headers)};
+      }
       if (request.method != "POST")
       {
          auto message = std::format("The resouce '{}' does not accept the method {}.",

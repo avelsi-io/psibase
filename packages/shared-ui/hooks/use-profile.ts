@@ -23,6 +23,7 @@ export const useProfile = (
     useQuery({
         queryKey: QueryKey.profile(account),
         enabled: !!account && enabled,
+        staleTime: 5 * 60 * 1000,
         queryFn: async () => {
             const res = await graphql(
                 `

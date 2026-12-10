@@ -67,6 +67,7 @@ fn should_compress(content_type: &str) -> bool {
         "text/plain"
             | "text/html"
             | "text/css"
+            | "text/javascript"
             | "application/javascript"
             | "application/json"
             | "application/xml"

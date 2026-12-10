@@ -28,19 +28,28 @@ export interface PluginPostDetails {
     body: BodyType;
 }
 
-/// Imports exposed to privileged plugins
+/// Imports exposed to privileged plugins.
+/// Under JSPI, sendRequest and database.get return a Promise so jco can wrap
+/// them with WebAssembly.Suspending; without JSPI they return synchronously.
 export interface BridgeImports {
     "supervisor:bridge/intf": {
         sendRequest: (
             req: HttpRequest,
             withCredentials?: boolean,
-        ) => HttpResponse;
+        ) => HttpResponse | Promise<HttpResponse>;
+        // Kept for compatibility with host:client builds prior to supervisor:callstack/read.
         serviceStack: () => string[];
         getRootDomain: () => string;
-        sign: (msg: Uint8Array, publicKey: string) => Uint8Array;
-        signExplicit: (msg: Uint8Array, privateKey: string) => Uint8Array;
-        importKey: (privateKey: string) => string;
-        importKeyTransient: (privateKey: string) => string;
+        sign: (
+            msg: Uint8Array,
+            publicKey: string,
+        ) => Uint8Array | Promise<Uint8Array>;
+        signExplicit: (
+            msg: Uint8Array,
+            privateKey: string,
+        ) => Uint8Array | Promise<Uint8Array>;
+        importKey: (privateKey: string) => string | Promise<string>;
+        importKeyTransient: (privateKey: string) => string | Promise<string>;
         getClientKey: () => Uint8Array;
     };
     "supervisor:bridge/database": {
@@ -48,7 +57,7 @@ export interface BridgeImports {
             duration: number,
             key: string,
             debugKey: string,
-        ) => Uint8Array | null;
+        ) => Uint8Array | null | Promise<Uint8Array | null>;
         set: (duration: number, key: string, value: Uint8Array) => void;
         remove: (duration: number, key: string) => void;
     };
@@ -57,9 +66,19 @@ export interface BridgeImports {
     };
 }
 
+/// supervisor:callstack host functions. Write is defined in WIT for PR2 tracers;
+/// this PR only binds the read interface, and only to host:client.
+export interface CallstackImports {
+    "supervisor:callstack/read": {
+        serviceStack: () => string[];
+        reset: () => void;
+    };
+}
+
 // This is the interface linked to the host plugin
 export interface HostInterface {
     bridge: BridgeImports;
+    callstack: CallstackImports;
 
     // Proxy entry points used by buildInterfaceProxy. Not exposed to plugins
     //   directly; reachable only through closures the proxy installs.

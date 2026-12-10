@@ -57,6 +57,7 @@ export const useUserTokenBalances = (
     const username = optionalUsername || currentUser;
     return useQuery<Token[]>({
         queryKey: QueryKey.userTokenBalances(username),
+        staleTime: 30_000,
         enabled: !!username,
         queryFn: async () => {
             const res = await callPluginFunction(

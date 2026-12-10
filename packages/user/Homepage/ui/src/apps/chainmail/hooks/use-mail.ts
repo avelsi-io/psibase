@@ -12,7 +12,8 @@ import { supervisor } from "@shared/lib/supervisor";
 import { zMailbox, zRawMessage, zSendMessageSchema } from "../types";
 
 /** How often mailboxes are re-read so new messages surface in the top bar. */
-const MAILBOX_REFETCH_MS = 15_000;
+const MAILBOX_REFETCH_MS = 60_000;
+const MAILBOX_STALE_MS = 30_000;
 
 const transformRawMessagesToMessages = (
     rawMessages: RawMessage[],
@@ -63,6 +64,7 @@ export function useIncomingMessages() {
         queryKey: QueryKey.mailbox("inbox", user!),
         queryFn: () => getIncomingMessages(user!),
         enabled: Boolean(user),
+        staleTime: MAILBOX_STALE_MS,
         refetchInterval: MAILBOX_REFETCH_MS,
     });
 }
@@ -73,6 +75,7 @@ export function useSentMessages() {
         queryKey: QueryKey.mailbox("sent", user!),
         queryFn: () => getSentMessages(user!),
         enabled: Boolean(user),
+        staleTime: MAILBOX_STALE_MS,
         refetchInterval: MAILBOX_REFETCH_MS,
     });
 }

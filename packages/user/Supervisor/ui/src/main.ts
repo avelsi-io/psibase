@@ -11,7 +11,6 @@ import {
 } from "@psibase/common-lib/messaging";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
-import { AppInterface } from "./app-interface";
 import { camelToKebab } from "./case";
 import { loadClientKey } from "./client-key";
 import { createDeviceStorage } from "./device-storage";
@@ -29,7 +28,7 @@ const appContainer = document.querySelector<HTMLDivElement>("#app")!;
 const root = createRoot(appContainer);
 root.render(React.createElement(MainPage));
 
-const supervisor: AppInterface = new Supervisor();
+const supervisor = new Supervisor();
 const callHandlers: CallHandler[] = [];
 
 const shouldHandleMessage = (message: MessageEvent) => {
@@ -63,23 +62,45 @@ const normalizeCallArgs = (
 
 // When the supervisor is first loaded, all it does is register some handlers for
 //   calls from the parent window, and also tells the parent window that it's ready.
-addCallHandler(callHandlers, isFunctionCallRequest, (msg) =>
-    supervisor.entry(msg.origin, msg.data.id, normalizeCallArgs(msg.data.args)),
+addCallHandler(
+    callHandlers,
+    isFunctionCallRequest,
+    (msg) =>
+        supervisor.dispatchEntry(
+            msg.origin,
+            msg.data.id,
+            normalizeCallArgs(msg.data.args),
+        ),
+    (msg) =>
+        supervisor.hintPlugins([
+            {
+                service: msg.data.args.service,
+                plugin: msg.data.args.plugin,
+            },
+        ]),
+    { concurrent: true },
 );
-addCallHandler(callHandlers, isPreLoadPluginsRequest, (msg) =>
-    supervisor.preloadPlugins(
-        msg.origin,
-        msg.data.id,
-        msg.data.payload.plugins,
-    ),
+addCallHandler(
+    callHandlers,
+    isPreLoadPluginsRequest,
+    (msg) =>
+        supervisor.preloadPlugins(
+            msg.origin,
+            msg.data.id,
+            msg.data.payload.plugins,
+        ),
+    (msg) => supervisor.hintPlugins(msg.data.payload.plugins),
 );
 addCallHandler(callHandlers, isGetJsonRequest, (msg) =>
     supervisor.getJson(msg.origin, msg.data.id, msg.data.payload.plugin),
 );
 async function startup(): Promise<void> {
     try {
-        await loadClientKey(createDeviceStorage());
-        await loadHostDbCookies();
+        supervisor.prefetchSystemPlugins();
+        await Promise.all([
+            loadClientKey(createDeviceStorage()),
+            loadHostDbCookies(),
+        ]);
         registerCallHandlers(callHandlers, (msg) => shouldHandleMessage(msg));
         window.parent.postMessage(buildMessageSupervisorInitialized(), "*");
     } catch (err) {

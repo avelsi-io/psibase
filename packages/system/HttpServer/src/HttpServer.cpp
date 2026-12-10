@@ -100,6 +100,7 @@ namespace SystemService
                                                      "Access-Control-Allow-Headers",
                                                      "Access-Control-Allow-Methods",
                                                      "Access-Control-Allow-Origin",
+                                                     "Access-Control-Max-Age",
                                                      "Allow",
                                                      "Cache-Control",
                                                      "Content-Encoding",
@@ -109,6 +110,7 @@ namespace SystemService
                                                      "Set-Cookie",
                                                      "Vary",
                                                      "X-Content-Type-Options"};
+      static_assert(std::ranges::is_sorted(allowedHeaders));
 
       void sendReplyImpl(AccountNumber service, std::int32_t socket, HttpReply&& result)
       {
@@ -358,7 +360,20 @@ namespace SystemService
          }
          else if (req.method == "OPTIONS")
          {
-            sendReplyImpl(server, sock, {.status = HttpStatus::ok, .headers = allowCors()});
+            auto headers = allowCors();
+            if (auto requested = req.getHeader("access-control-request-headers"))
+            {
+               for (auto& h : headers)
+               {
+                  if (h.name == "Access-Control-Allow-Headers")
+                  {
+                     h.value = *requested;
+                     break;
+                  }
+               }
+            }
+            headers.push_back({"Access-Control-Max-Age", "86400"});
+            sendReplyImpl(server, sock, {.status = HttpStatus::ok, .headers = std::move(headers)});
          }
          else
          {
