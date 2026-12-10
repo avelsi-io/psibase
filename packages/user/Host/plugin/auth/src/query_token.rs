@@ -12,6 +12,19 @@ const CHAIN_TOKEN_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
 
 const REFRESH_AGE_SECS: i64 = 24 * 60 * 60;
 
+/// `Some(secs)` treats each query token as expiring `secs` after it was issued,
+/// to exercise session expiry without waiting for the real expiry.
+/// (For testing/debugging)
+const DEBUG_TOKEN_LIFETIME_SECS: Option<i64> = None;
+
+fn expiry_margin() -> i64 {
+    if let Some(lifetime) = DEBUG_TOKEN_LIFETIME_SECS {
+        CHAIN_TOKEN_LIFETIME_SECS - lifetime
+    } else {
+        EXPIRY_MARGIN_SECS
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenState {
     Fresh,
@@ -78,7 +91,7 @@ fn token_expiry(token: &str) -> Result<i64, String> {
 }
 
 fn remaining_lifetime_from_exp(exp: i64, now: i64) -> i64 {
-    exp.saturating_sub(EXPIRY_MARGIN_SECS).saturating_sub(now)
+    exp.saturating_sub(expiry_margin()).saturating_sub(now)
 }
 
 /// Seconds `token` stays usable as of `now` (Unix seconds); zero or negative
