@@ -170,6 +170,7 @@ namespace psibase::net
             M    originalMsg{id, prod, *claim};
             auto msg = network().serialize_unsigned_message(originalMsg);
             chain().verify(revision, {msg.data(), msg.size()}, *claim, sig);
+            prevAccount = prod;
          }
       }
 
@@ -269,20 +270,22 @@ namespace psibase::net
                              confirm_type                      type,
                              const auto&                       msg)
          {
-            if (idx0 && !confirmations[0].confirms[static_cast<unsigned>(type)][*idx0] ||
-                idx1 && !confirmations[1].confirms[static_cast<unsigned>(type)][*idx1])
-            {
-               add_message(msg);
-            }
+            bool is_new = false;
+            if (idx0 && !confirmations[0].confirms[static_cast<unsigned>(type)][*idx0])
+               is_new = true;
             auto result = confirmations[0].confirm(idx0, type, producers[0]->threshold());
             if (producers[1])
             {
                if (producers[1]->algorithm == ConsensusAlgorithm::bft ||
                    type == confirm_type::commit)
                {
+                  if (idx1 && !confirmations[1].confirms[static_cast<unsigned>(type)][*idx1])
+                     is_new = true;
                   result &= confirmations[1].confirm(idx1, type, producers[1]->threshold());
                }
             }
+            if (is_new)
+               add_message(msg);
             return result == confirm_result::confirmed;
          }
          bool confirmed(confirm_type type) const

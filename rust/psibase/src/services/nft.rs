@@ -24,7 +24,7 @@ pub struct Nft {
 #[graphql(input_name = "NftHolderRecordInput")]
 pub struct NftHolderRecord {
     account: AccountNumber,
-    config: u8,
+    autodebit: bool,
 }
 
 #[derive(
@@ -33,14 +33,10 @@ pub struct NftHolderRecord {
 #[fracpack(fracpack_mod = "fracpack")]
 #[graphql(input_name = "CreditRecordInput")]
 pub struct CreditRecord {
-    nftId: NID,
-    creditor: AccountNumber,
-    debitor: AccountNumber,
+    pub nftId: NID,
+    pub creditor: AccountNumber,
+    pub debitor: AccountNumber,
 }
-
-crate::define_flags!(NftHolderFlags, u8, {
-    auto_debit,
-});
 
 #[crate::service(name = "nft", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
@@ -69,6 +65,11 @@ mod service {
     }
 
     #[action]
+    fn transfer(nftId: crate::services::nft::NID, debitor: AccountNumber, memo: Memo) {
+        unimplemented!()
+    }
+
+    #[action]
     fn uncredit(nftId: crate::services::nft::NID, memo: Memo) {
         unimplemented!()
     }
@@ -79,12 +80,17 @@ mod service {
     }
 
     #[action]
-    fn setUserConf(index: u8, enable: bool) {
+    fn setAutoDebit(autodebit: Option<bool>) {
         unimplemented!()
     }
 
     #[action]
     fn getNft(nftId: crate::services::nft::NID) -> Option<super::Nft> {
+        unimplemented!()
+    }
+
+    #[action]
+    fn getHeldIds(issuer: AccountNumber, owner: AccountNumber) -> Vec<crate::services::nft::NID> {
         unimplemented!()
     }
 
@@ -100,11 +106,6 @@ mod service {
 
     #[action]
     fn exists(nftId: crate::services::nft::NID) -> bool {
-        unimplemented!()
-    }
-
-    #[action]
-    fn getUserConf(account: AccountNumber, index: u8) -> bool {
         unimplemented!()
     }
 

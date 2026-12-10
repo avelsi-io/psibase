@@ -1,9 +1,7 @@
-import { PageContainer } from "@shared/components/page-container";
-
 import { SignInAccountButton } from "./sign-in-account";
 
 export const NotOpen = () => (
-    <PageContainer className="space-y-6">
+    <div className="space-y-6">
         <h2 className="text-lg font-medium">
             Account requests aren&apos;t open on this network
         </h2>
@@ -16,5 +14,5 @@ export const NotOpen = () => (
         >
             Node admin? Sign in
         </a>
-    </PageContainer>
+    </div>
 );
