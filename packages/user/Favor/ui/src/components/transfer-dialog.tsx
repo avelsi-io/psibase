@@ -28,7 +28,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { toast } from "@shared/shadcn/ui/sonner";
@@ -413,7 +413,7 @@ export function TransferDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col sm:max-w-xl">
+            <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col sm:max-w-xl">
                 <DialogHeader>
                     <DialogTitle>
                         {requestId ? `Pay invoice #${requestId}` : "Transfer"}
@@ -428,8 +428,8 @@ export function TransferDialog({
                             : requestId
                               ? "A path is quoted as you fill this in."
                               : pinnedSymbol
-                                ? `Send along a path of credit in ${pinnedSymbol}. Type either amount and the other is filled in.`
-                                : "Send along a path of credit. Type either amount and the other is filled in."}
+                                ? `Send along a path of credit in ${pinnedSymbol}.`
+                                : "Send along a path of credit."}
                     </DialogDescription>
                 </DialogHeader>
                 <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">

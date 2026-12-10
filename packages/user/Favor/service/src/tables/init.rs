@@ -1,17 +1,9 @@
-use psibase::Table;
-
-use crate::tables::tables::{InitRow, InitTable};
+use super::Row;
+use crate::tables::tables::InitRow;
 
 impl InitRow {
     fn get_assert() -> Self {
-        InitTable::read()
-            .get_index_pk()
-            .get(&())
-            .expect("service not inited")
-    }
-
-    fn save(&self) {
-        InitTable::read_write().put(self).unwrap();
+        Self::by_pk(&()).expect("service not inited")
     }
 
     /// Allocate a unique asset id (supports a few thousand assets).

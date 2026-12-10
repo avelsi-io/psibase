@@ -16,7 +16,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 export type ForgiveTarget = {
     debtor: string;
@@ -86,8 +86,8 @@ export function ForgiveDialog({
                         <span className="text-foreground font-medium">
                             {target?.debtor ?? "this party"}
                         </span>{" "}
-                        owes you in {target?.symbol ?? "this asset"}. They do
-                        not need to sign. This cannot be undone.
+                        owes you in {target?.symbol ?? "this asset"}. This
+                        cannot be undone.
                     </DialogDescription>
                 </DialogHeader>
 

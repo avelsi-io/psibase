@@ -8,13 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use psibase::AccountNumber;
 
-use crate::math::{
-    move_curve, smallest_input_for_output, try_invert_hop_fee, try_invert_rate, try_swap_in,
-    try_swap_out,
-};
-pub use crate::math::{
-    try_apply_hop_fee as apply_hop_fee, try_apply_rate as apply_rate, PPM_SCALE, RATE_SCALE,
-};
+pub use crate::math::{PPM_SCALE, RATE_SCALE};
+use crate::pricing::{forward_fee, Hop, Pools, Swap, Terms};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineEdge {
@@ -67,61 +62,27 @@ impl FxEdge {
         self.reserve_in > 0 && self.reserve_out > 0
     }
 
-    fn convert(&self, amount_in: u64) -> Option<u64> {
-        if self.is_relay() {
-            try_swap_out(self.reserve_in, self.reserve_out, amount_in, 0)
-        } else if amount_in > self.remaining {
-            None
-        } else {
-            apply_rate(amount_in, self.fee_fixed, self.fx_rate)
+    /// This edge as a hop's currency change. A relay joins `pools` the first
+    /// time a path touches it, at this edge's reserves.
+    fn swap(&self, pools: &mut Pools) -> Swap {
+        if !self.is_relay() {
+            return Swap::Order {
+                fee_fixed: self.fee_fixed,
+                rate: self.fx_rate,
+                remaining: self.remaining,
+            };
         }
-    }
-
-    fn invert(&self, amount_out: u64) -> Option<u64> {
-        if self.is_relay() {
-            try_swap_in(self.reserve_in, self.reserve_out, amount_out, 0)
+        let (lo, hi) = unordered_pair(self.from_asset, self.to_asset);
+        let from_lo = self.from_asset == lo;
+        let (reserve_lo, reserve_hi) = if from_lo {
+            (self.reserve_in, self.reserve_out)
         } else {
-            let need = try_invert_rate(amount_out, self.fee_fixed, self.fx_rate)?;
-            (need <= self.remaining).then_some(need)
-        }
-    }
-}
-
-/// Reserves after earlier swaps on this path. Keyed by poster and unordered pair.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct RelayBook {
-    pools: HashMap<(AccountNumber, u16, u16), (u64, u64, u32)>,
-}
-
-impl RelayBook {
-    /// Price `edge`, then keep the new reserves for a later touch of the same relay.
-    fn convert(&mut self, edge: &FxEdge, amount_in: u64) -> Option<u64> {
-        if !edge.is_relay() {
-            return edge.convert(amount_in);
-        }
-        let (lo, hi) = unordered_pair(edge.from_asset, edge.to_asset);
-        let key = (edge.poster, lo, hi);
-        let seeded = if edge.from_asset == lo {
-            (edge.reserve_in, edge.reserve_out, 0)
-        } else {
-            (edge.reserve_out, edge.reserve_in, 0)
+            (self.reserve_out, self.reserve_in)
         };
-        let (reserve_in, reserve_out, fee) = {
-            let pool = self.pools.entry(key).or_insert(seeded);
-            if edge.from_asset == lo {
-                (pool.0, pool.1, pool.2)
-            } else {
-                (pool.1, pool.0, pool.2)
-            }
-        };
-        let (out, reserve_in, reserve_out) = move_curve(reserve_in, reserve_out, amount_in, fee)?;
-        let pool = self.pools.get_mut(&key).expect("relay pool");
-        if edge.from_asset == lo {
-            *pool = (reserve_in, reserve_out, fee);
-        } else {
-            *pool = (reserve_out, reserve_in, fee);
+        Swap::Pool {
+            pool: pools.index((self.poster, lo, hi), reserve_lo, reserve_hi),
+            from_lo,
         }
-        Some(out)
     }
 }
 
@@ -131,12 +92,6 @@ pub struct PathHop {
     pub asset_id: u16,
     /// Notional drawn on this hop after fees (raw units of hop asset).
     pub amount: u64,
-    /// Routing fee taken on this hop (raw units of hop asset). Always 0 for hop 0.
-    pub hop_fee: u64,
-    /// FX fixed fee when converting into this hop (raw units of prior asset). 0 if no FX.
-    pub fx_fee: u64,
-    /// Prior asset when an FX convert happened into this hop.
-    pub fx_from_asset: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,7 +168,7 @@ struct Label {
     /// The same account may be a hub again in another asset.
     visited: HashSet<(AccountNumber, u16)>,
     /// Relay reserves after the swaps already taken on this path.
-    book: RelayBook,
+    pools: Pools,
 }
 
 fn note_payee(
@@ -255,7 +210,7 @@ fn admit(labels: &mut Vec<Label>, new: Label) -> bool {
         if old.account != new.account
             || old.asset != new.asset
             || old.amount != new.amount
-            || old.book != new.book
+            || old.pools != new.pools
         {
             i += 1;
             continue;
@@ -367,7 +322,7 @@ pub fn find_favor_path(
             amount: amount_in,
             hops: vec![(line.creditor, line.asset_id)],
             visited: HashSet::from([(line.creditor, line.asset_id)]),
-            book: RelayBook::default(),
+            pools: Pools::default(),
         };
         if admit(&mut admitted, label.clone()) {
             frontier.push(label);
@@ -388,7 +343,7 @@ pub fn find_favor_path(
                 label,
                 label.asset,
                 label.amount,
-                &label.book,
+                &label.pools,
                 &lines_by_debtor,
                 &known,
                 routing,
@@ -399,15 +354,16 @@ pub fn find_favor_path(
             );
             if let Some(fx_list) = fx_by_poster_from.get(&(label.account, label.asset)) {
                 for e in fx_list {
-                    let mut book = label.book.clone();
-                    let Some(after_fx) = book.convert(e, label.amount) else {
+                    let mut pools = label.pools.clone();
+                    let swap = e.swap(&mut pools);
+                    let Ok(after_fx) = swap.convert(label.amount, &mut pools) else {
                         continue;
                     };
                     expand_hops(
                         label,
                         e.to_asset,
                         after_fx,
-                        &book,
+                        &pools,
                         &lines_by_debtor,
                         &known,
                         routing,
@@ -440,27 +396,52 @@ pub fn find_favor_path(
         return None;
     }
 
-    let hops = simulate_path_fees(&best_payee.hops, amount_in, sender, lines, routing, fx, now)?;
-    let sim_out = hops.last().map(|h| h.amount).unwrap_or(0);
-
+    let hops = simulate_path_fees(&best_payee.hops, amount_in, routing, fx, now)?;
+    let amount_out = hops.last()?.amount;
     Some(PathQuote {
         hops,
         amount_in,
-        // Simulation is the fee source of truth.
-        amount_out: if sim_out > 0 {
-            sim_out
-        } else {
-            best_payee.amount
-        },
+        amount_out,
     })
 }
 
-/// Walk a hop list the same way `path_pay` / search do, recording per-hop fees.
+/// What each hop of `hop_keys` charges on the graph, at `now`. `None` when a
+/// hop has no live routing policy, or changes currency with no visible edge.
+fn path_terms(
+    hop_keys: &[(AccountNumber, u16)],
+    routing: &[RoutingEdge],
+    fx: &[FxEdge],
+    now: i64,
+) -> Option<Terms> {
+    let mut terms = Terms::default();
+    for pair in hop_keys.windows(2) {
+        let ((debtor, from_asset), (creditor, to_asset)) = (pair[0], pair[1]);
+        let swap = if to_asset == from_asset {
+            None
+        } else {
+            let edge = fx.iter().find(|e| {
+                e.poster == debtor
+                    && e.from_asset == from_asset
+                    && e.to_asset == to_asset
+                    && fx_visible(e, fx, now)
+            })?;
+            Some(edge.swap(&mut terms.pools))
+        };
+        let policy = resolve_routing(routing, creditor, debtor, to_asset, now)?;
+        terms.hops.push(Hop {
+            swap,
+            fee_fixed: policy.hop_fee_fixed,
+            fee_ppm: policy.hop_fee_percent_ppm,
+        });
+    }
+    Some(terms)
+}
+
+/// What each hop draws for a send of `amount_in`, priced the way `path_pay`
+/// prices it on chain.
 fn simulate_path_fees(
     hop_keys: &[(AccountNumber, u16)],
     amount_in: u64,
-    sender: AccountNumber,
-    _lines: &[LineEdge],
     routing: &[RoutingEdge],
     fx: &[FxEdge],
     now: i64,
@@ -468,62 +449,20 @@ fn simulate_path_fees(
     if hop_keys.is_empty() || amount_in == 0 {
         return None;
     }
-
-    let mut hops = Vec::with_capacity(hop_keys.len());
-    let mut forward = amount_in;
-    let mut path_debtor = sender;
-    let mut prev_asset = hop_keys[0].1;
-    let mut book = RelayBook::default();
-
-    for (i, (next_creditor, asset_id)) in hop_keys.iter().enumerate() {
-        let next_creditor = *next_creditor;
-        let asset_id = *asset_id;
-        if i == 0 {
-            hops.push(PathHop {
-                account: next_creditor,
+    let priced = path_terms(hop_keys, routing, fx, now)?
+        .forward(amount_in)
+        .ok()?;
+    Some(
+        hop_keys
+            .iter()
+            .zip(priced.draws)
+            .map(|(&(account, asset_id), amount)| PathHop {
+                account,
                 asset_id,
-                amount: forward,
-                hop_fee: 0,
-                fx_fee: 0,
-                fx_from_asset: None,
-            });
-            path_debtor = next_creditor;
-            prev_asset = asset_id;
-            continue;
-        }
-
-        let mut fx_fee = 0u64;
-        let mut fx_from_asset = None;
-        if asset_id != prev_asset {
-            let e = fx.iter().find(|e| {
-                e.poster == path_debtor
-                    && e.from_asset == prev_asset
-                    && e.to_asset == asset_id
-                    && fx_visible(e, fx, now)
-            })?;
-            forward = book.convert(e, forward)?;
-            fx_fee = if e.is_relay() { 0 } else { e.fee_fixed };
-            fx_from_asset = Some(prev_asset);
-        }
-
-        let rpol = resolve_routing(routing, next_creditor, path_debtor, asset_id, now)?;
-        let before_fee = forward;
-        forward = apply_hop_fee(forward, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm)?;
-        let hop_fee = before_fee.saturating_sub(forward);
-
-        hops.push(PathHop {
-            account: next_creditor,
-            asset_id,
-            amount: forward,
-            hop_fee,
-            fx_fee,
-            fx_from_asset,
-        });
-        path_debtor = next_creditor;
-        prev_asset = asset_id;
-    }
-
-    Some(hops)
+                amount,
+            })
+            .collect(),
+    )
 }
 
 /// Smallest send that delivers at least `amount_out`.
@@ -720,54 +659,10 @@ fn push_exact_hop(
     nexts.push((creditor, asset));
 }
 
-/// Smallest send on this sequence. Walk fees backward: undo the hop fee, then FX.
-fn relay_reused(hop_keys: &[(AccountNumber, u16)], fx: &[FxEdge], now: i64) -> bool {
-    let mut seen = HashSet::new();
-    for i in 1..hop_keys.len() {
-        let (prev_account, prev_asset) = hop_keys[i - 1];
-        let (_, next_asset) = hop_keys[i];
-        if next_asset == prev_asset {
-            continue;
-        }
-        let reused = fx.iter().any(|edge| {
-            edge.is_relay()
-                && edge.poster == prev_account
-                && edge.from_asset == prev_asset
-                && edge.to_asset == next_asset
-                && fx_visible(edge, fx, now)
-                && !seen.insert((edge.poster, unordered_pair(edge.from_asset, edge.to_asset)))
-        });
-        if reused {
-            return true;
-        }
-    }
-    false
-}
-
-/// Smallest send whose forward simulation meets `need`. Used when one relay
-/// is swapped twice, so a backward walk would price both touches on the
-/// original reserves.
-fn smallest_in(
-    hop_keys: &[(AccountNumber, u16)],
-    need: u64,
-    sender: AccountNumber,
-    lines: &[LineEdge],
-    routing: &[RoutingEdge],
-    fx: &[FxEdge],
-    now: i64,
-) -> Option<u64> {
-    let simulate = |amount| {
-        simulate_path_fees(hop_keys, amount, sender, lines, routing, fx, now)
-            .and_then(|hops| hops.last().map(|hop| hop.amount))
-    };
-    smallest_input_for_output(need, simulate)
-}
-
+/// Smallest send on this sequence that delivers at least `need`.
 fn required_in(
     hop_keys: &[(AccountNumber, u16)],
-    mut need: u64,
-    sender: AccountNumber,
-    lines: &[LineEdge],
+    need: u64,
     routing: &[RoutingEdge],
     fx: &[FxEdge],
     now: i64,
@@ -775,26 +670,9 @@ fn required_in(
     if hop_keys.is_empty() || need == 0 {
         return None;
     }
-    if relay_reused(hop_keys, fx, now) {
-        return smallest_in(hop_keys, need, sender, lines, routing, fx, now);
-    }
-    for i in (1..hop_keys.len()).rev() {
-        let prev_account = hop_keys[i - 1].0;
-        let prev_asset = hop_keys[i - 1].1;
-        let (next_account, next_asset) = hop_keys[i];
-        let policy = resolve_routing(routing, next_account, prev_account, next_asset, now)?;
-        need = try_invert_hop_fee(need, policy.hop_fee_fixed, policy.hop_fee_percent_ppm)?;
-        if next_asset != prev_asset {
-            let edge = fx.iter().find(|edge| {
-                edge.poster == prev_account
-                    && edge.from_asset == prev_asset
-                    && edge.to_asset == next_asset
-                    && fx_visible(edge, fx, now)
-            })?;
-            need = edge.invert(need)?;
-        }
-    }
-    Some(need)
+    path_terms(hop_keys, routing, fx, now)?
+        .required_send(need)
+        .ok()
 }
 
 fn note_exact_sequence(
@@ -808,11 +686,10 @@ fn note_exact_sequence(
     now: i64,
     best: &mut Option<PathQuote>,
 ) {
-    let Some(amount_in) = required_in(hop_keys, amount_out, sender, lines, routing, fx, now) else {
+    let Some(amount_in) = required_in(hop_keys, amount_out, routing, fx, now) else {
         return;
     };
-    let Some(hops) = simulate_path_fees(hop_keys, amount_in, sender, lines, routing, fx, now)
-    else {
+    let Some(hops) = simulate_path_fees(hop_keys, amount_in, routing, fx, now) else {
         return;
     };
     let out = hops.last().map(|hop| hop.amount).unwrap_or(0);
@@ -888,7 +765,7 @@ fn expand_hops(
     parent: &Label,
     hop_asset: u16,
     amount_in: u64,
-    book: &RelayBook,
+    pools: &Pools,
     lines_by_debtor: &HashMap<AccountNumber, Vec<&LineEdge>>,
     known: &Known,
     routing: &[RoutingEdge],
@@ -919,8 +796,7 @@ fn expand_hops(
         let Some(rpol) = resolve_routing(routing, line.creditor, debtor, hop_asset, now) else {
             continue;
         };
-        let Some(draw) = apply_hop_fee(amount_in, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm)
-        else {
+        let Ok(draw) = forward_fee(amount_in, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm) else {
             continue;
         };
         if draw > line.capacity {
@@ -942,7 +818,7 @@ fn expand_hops(
             amount: draw,
             hops,
             visited,
-            book: book.clone(),
+            pools: pools.clone(),
         };
         if admit(admitted, label.clone()) {
             out.push(label);
@@ -1096,13 +972,8 @@ mod tests {
         assert_eq!(q.amount_in, 10_000);
         // second hop: 10000 * 0.95 = 9500
         assert_eq!(q.amount_out, 9_500);
-        // Fee breakdown on hops
-        assert_eq!(q.hops[0].hop_fee, 0);
         assert_eq!(q.hops[0].amount, 10_000);
-        assert_eq!(q.hops[1].hop_fee, 500);
         assert_eq!(q.hops[1].amount, 9_500);
-        assert_eq!(q.hops[1].fx_fee, 0);
-        assert!(q.hops[1].fx_from_asset.is_none());
     }
 
     #[test]
@@ -2238,7 +2109,6 @@ mod tests {
     fn relay_round_trip_prices_updated_reserves() {
         let usd = 1u16;
         let aud = 2u16;
-        let bob = acct("bob");
         let hops = vec![
             (acct("brandon"), usd),
             (acct("john"), usd),
@@ -2256,10 +2126,10 @@ mod tests {
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
         ];
-        let sim = simulate_path_fees(&hops, 1_000, bob, &[], &routing, &fx, 0).expect("forward");
+        let sim = simulate_path_fees(&hops, 1_000, &routing, &fx, 0).expect("forward");
         assert_eq!(sim.last().unwrap().amount, 999);
         assert_eq!(
-            required_in(&hops, 500, bob, &[], &routing, &fx, 0).expect("exact out"),
+            required_in(&hops, 500, &routing, &fx, 0).expect("exact out"),
             501
         );
     }
@@ -2271,7 +2141,6 @@ mod tests {
         let eur = 3u16;
         let usd = 1u16;
         let aud = 2u16;
-        let bob = acct("bob");
         let hops = vec![
             (acct("brandon"), eur),
             (acct("john"), usd),
@@ -2300,13 +2169,57 @@ mod tests {
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
         ];
-        let short = simulate_path_fees(&hops, 1_024, bob, &[], &routing, &fx, 0)
-            .expect("1024 is inside the cap");
+        let short =
+            simulate_path_fees(&hops, 1_024, &routing, &fx, 0).expect("1024 is inside the cap");
         assert!(short.last().unwrap().amount < 1_400);
-        assert!(simulate_path_fees(&hops, 2_048, bob, &[], &routing, &fx, 0).is_none());
+        assert!(simulate_path_fees(&hops, 2_048, &routing, &fx, 0).is_none());
         assert_eq!(
-            required_in(&hops, 1_400, bob, &[], &routing, &fx, 0).expect("exact out"),
+            required_in(&hops, 1_400, &routing, &fx, 0).expect("exact out"),
             1_401
+        );
+    }
+
+    /// The same round trip behind a currency quote with a 1,030 fixed fee and
+    /// 2,000 left. Only 1,031 to 2,000 price: 1,024 rounds to nothing and
+    /// 2,048 is past the cap. The 501 the round trip needs for 500 is 1,531.
+    #[test]
+    fn exact_out_survives_a_gap_with_nothing_priced_at_either_end() {
+        let eur = 3u16;
+        let usd = 1u16;
+        let aud = 2u16;
+        let hops = vec![
+            (acct("brandon"), eur),
+            (acct("john"), usd),
+            (acct("alice"), aud),
+            (acct("john"), aud),
+            (acct("carol"), usd),
+        ];
+        let routing = vec![
+            global_rte("brandon", usd, 0),
+            global_rte("john", aud, 0),
+            global_rte("alice", aud, 0),
+            global_rte("john", usd, 0),
+        ];
+        let fx = vec![
+            FxEdge {
+                poster: acct("brandon"),
+                from_asset: eur,
+                to_asset: usd,
+                fee_fixed: 1_030,
+                fx_rate: crate::math::RATE_SCALE,
+                remaining: 2_000,
+                expires_at: 0,
+                reserve_in: 0,
+                reserve_out: 0,
+            },
+            relay_fx("john", usd, aud, 10_000, 15_000),
+            relay_fx("john", aud, usd, 15_000, 10_000),
+        ];
+        assert!(simulate_path_fees(&hops, 1_024, &routing, &fx, 0).is_none());
+        assert!(simulate_path_fees(&hops, 2_048, &routing, &fx, 0).is_none());
+        assert_eq!(
+            required_in(&hops, 500, &routing, &fx, 0).expect("exact out"),
+            1_531
         );
     }
 }

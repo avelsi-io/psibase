@@ -32,13 +32,16 @@ export function PositionSummary({
     const net = held - owed;
     const hasLimit = limit > 0n;
 
+    // Sized by the card's own width, not the viewport's: beside an open
+    // sidebar (e.g. an iPad in portrait) the viewport is wide but the card is
+    // not, and viewport breakpoints crowd the three figures into each other.
     return (
         <section
             aria-label="Position"
-            className="bg-card rounded-xl border px-4 py-4 sm:px-5"
+            className="bg-card @container rounded-xl border px-4 py-4 sm:px-5"
         >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <dl className="grid min-w-0 flex-1 grid-cols-3 items-start gap-x-3 sm:gap-x-6">
+            <div className="flex flex-col gap-4 @2xl:flex-row @2xl:items-center @2xl:justify-between">
+                <dl className="grid min-w-0 flex-1 grid-cols-3 items-start gap-x-3 @md:gap-x-6">
                     <Stat
                         label="Assets"
                         amount={held}
@@ -111,17 +114,17 @@ function Stat({
         limit !== undefined ? formatMoney(limit, precision, symbol) : undefined;
     const ticker =
         !isIsoCurrency(symbol) && symbol ? (
-            <span className="text-muted-foreground ml-1 text-xs font-sans font-normal sm:ml-1.5 sm:text-sm">
+            <span className="text-muted-foreground text-xs font-sans font-normal @md:text-sm">
                 {symbol}
             </span>
         ) : null;
     return (
         <div className="min-w-0">
-            <dt className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase sm:text-xs">
+            <dt className="text-muted-foreground text-[10px] font-medium tracking-wide uppercase @md:text-xs">
                 {label}
             </dt>
             <dd
-                className="mt-1 text-base font-semibold tracking-tight sm:text-2xl"
+                className="mt-1 flex flex-wrap items-baseline gap-x-1 text-base font-semibold tracking-tight @md:gap-x-1.5 @md:text-lg @4xl:text-2xl"
                 aria-label={
                     limitShown !== undefined
                         ? `${shown} of ${limitShown} credit limit`
@@ -139,7 +142,7 @@ function Stat({
                         />
                         {ticker}
                         {limitValue !== undefined ? (
-                            <span className="text-muted-foreground mt-0.5 block text-xs font-medium whitespace-nowrap sm:mt-0 sm:ml-1.5 sm:inline sm:text-lg">
+                            <span className="text-muted-foreground mt-0.5 basis-full text-xs font-medium whitespace-nowrap @md:text-sm @4xl:mt-0 @4xl:basis-auto @4xl:text-lg">
                                 {"/ "}
                                 <RollNumber
                                     value={limitValue}
@@ -152,7 +155,7 @@ function Stat({
                 )}
             </dd>
             {hint ? (
-                <p className="text-muted-foreground mt-1 text-[11px] leading-snug sm:text-xs">
+                <p className="text-muted-foreground mt-1 text-[11px] leading-snug @md:text-xs">
                     {hint}
                 </p>
             ) : null}

@@ -42,6 +42,10 @@ export function useInvalidateLedger() {
         void qc.invalidateQueries({ queryKey: ["favor", "cashQuotes"] });
         void qc.invalidateQueries({ queryKey: ["favor", "favorRelays"] });
         void qc.invalidateQueries({ queryKey: ["favor", "tokenRelays"] });
+        void qc.invalidateQueries({ queryKey: ["favor", "poolStakes"] });
+        void qc.invalidateQueries({ queryKey: ["favor", "myPoolStakes"] });
+        // A pool posted or removed changes what the swap page can offer.
+        void qc.invalidateQueries({ queryKey: ["favor", "tokenSwapPairs"] });
         void qc.invalidateQueries({
             queryKey: QueryKey.cashVault(user),
         });
@@ -1277,6 +1281,137 @@ export function useRemoveTokenRelay() {
             toast.success("Token pool removed");
         },
         onError: (e: Error) => toast.error(e.message),
+    });
+}
+
+/** Let accounts you have lined add tokens to your pool, or stop new adds. */
+export function useSetPoolOpen() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            assetId: number;
+            tokenId: number;
+            open: boolean;
+        }) => favorCall("setPoolOpen", [p.assetId, p.tokenId, p.open]),
+        onSuccess: (_data, p) => {
+            invalidate();
+            toast.success(
+                p.open
+                    ? "Pool open to people you've lined"
+                    : "Pool closed to new contributors",
+            );
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+    });
+}
+
+/**
+ * Add tokens from your wallet to `owner`'s pool (your own included) for
+ * shares. Like posting a pool, the service takes them from your credit to
+ * Favor, so credit first and undo it if the add fails.
+ */
+export function useAddPoolLiquidity() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            owner: string;
+            assetId: number;
+            tokenId: number;
+            /** Human decimal tokens. */
+            amountTokens: string;
+            /** Raw integer. */
+            minShares: string;
+            /** Human decimal, pool's asset. */
+            maxFavor: string;
+        }) =>
+            withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.amountTokens,
+                    memo: "relay",
+                    failure: "The tokens were not added.",
+                },
+                () =>
+                    favorCall("addPoolLiquidity", [
+                        p.owner,
+                        p.assetId,
+                        p.tokenId,
+                        p.amountTokens,
+                        p.minShares,
+                        p.maxFavor,
+                    ]),
+            ),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Tokens added");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+    });
+}
+
+/**
+ * Book what a stake has moved since it was last square. The owner's bounds
+ * are ignored on chain: pass "0" and "0".
+ */
+export function useSettlePool() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            owner: string;
+            provider: string;
+            assetId: number;
+            tokenId: number;
+            /** Raw integer. */
+            maxShares: string;
+            /** Human decimal, pool's asset. */
+            maxDebt: string;
+        }) =>
+            favorCall("settlePool", [
+                p.owner,
+                p.provider,
+                p.assetId,
+                p.tokenId,
+                p.maxShares,
+                p.maxDebt,
+            ]),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Settled");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+    });
+}
+
+/** Take your stake (or part of it) out of `owner`'s pool as tokens. */
+export function useRemovePoolLiquidity() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            owner: string;
+            assetId: number;
+            tokenId: number;
+            /** Raw integers. */
+            shares: string;
+            maxSettleShares: string;
+            /** Human decimal, pool's asset. */
+            maxSettleDebt: string;
+            /** Human decimal tokens. */
+            minTokens: string;
+        }) =>
+            favorCall("removePoolLiquidity", [
+                p.owner,
+                p.assetId,
+                p.tokenId,
+                p.shares,
+                p.maxSettleShares,
+                p.maxSettleDebt,
+                p.minTokens,
+            ]),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Withdrawn");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 

@@ -43,7 +43,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { cn } from "@shared/lib/utils";
@@ -52,20 +52,28 @@ function offerLive(p: ClaimOffer, nowSec: number): boolean {
     return p.expiresAt === 0 || p.expiresAt >= nowSec;
 }
 
-/** `out = in * (1 - spread) - fixed`. Negative spread is a premium.
- *  Sell-offer posts negate the stored spread so positive is seller profit. */
+/**
+ * Matches `ClaimOffer::apply_fees`. A buy offer pays the seller
+ * `in * (1 - pct) - fixed`. A sell offer (`isSell`) costs the buyer
+ * `in * (1 + pct)`, rounded up, `+ fixed`.
+ */
 function applyTakeFee(
     amountRaw: bigint,
     feeFixedRaw: bigint,
     feePercentPpm: number,
-    flipSpread = false,
+    isSell = false,
 ): bigint | null {
-    const ppm = flipSpread ? -feePercentPpm : feePercentPpm;
-    if (ppm >= PPM_SCALE || ppm <= -PPM_SCALE) {
+    if (feePercentPpm >= PPM_SCALE || feePercentPpm <= -PPM_SCALE) {
         return null;
     }
-    const keep = BigInt(PPM_SCALE - ppm);
-    const afterPct = (amountRaw * keep) / BigInt(PPM_SCALE);
+    const scale = BigInt(PPM_SCALE);
+    if (isSell) {
+        const pay = BigInt(PPM_SCALE + feePercentPpm);
+        const cost = (amountRaw * pay + scale - 1n) / scale + feeFixedRaw;
+        return cost > 0n ? cost : null;
+    }
+    const keep = BigInt(PPM_SCALE - feePercentPpm);
+    const afterPct = (amountRaw * keep) / scale;
     if (feeFixedRaw >= afterPct) return null;
     const out = afterPct - feeFixedRaw;
     return out > 0n ? out : null;
@@ -207,9 +215,9 @@ function maxFaceForCost(
     feeFixedRaw: bigint,
     feePercentPpm: number,
 ): bigint {
-    const keep = BigInt(PPM_SCALE + feePercentPpm);
-    if (capRaw <= 0n || keep <= 0n) return 0n;
-    return ((capRaw + feeFixedRaw + 1n) * BigInt(PPM_SCALE) - 1n) / keep;
+    const pay = BigInt(PPM_SCALE + feePercentPpm);
+    if (capRaw <= feeFixedRaw || pay <= 0n) return 0n;
+    return ((capRaw - feeFixedRaw) * BigInt(PPM_SCALE)) / pay;
 }
 
 /** Prefer specific counterparty offer over global; lower fee wins ties. */
@@ -543,16 +551,8 @@ export function SellClaimDialog({
                                 <span className="text-foreground font-medium">
                                     {target.debtor}
                                 </span>{" "}
-                                ({target.symbol}). A new draw needs{" "}
-                                {target.debtor} to know you — a line from
-                                them to you in any currency — and
-                                your credit line to them. Unwinding what
-                                you already owe them needs neither. You get
-                                the claim on {target.debtor}; the seller
-                                receives face after their spread as a claim
-                                on you. That cost needs the seller's credit
-                                line to you, unless it only pays down what
-                                they already owe you.
+                                ({target.symbol}) from a seller, who is
+                                paid with a claim on you.
                             </>
                             ) : (
                             <>
@@ -560,14 +560,8 @@ export function SellClaimDialog({
                                 <span className="text-foreground font-medium">
                                     {target.debtor}
                                 </span>{" "}
-                                ({target.symbol}) to a buyer with a live
-                                buy-claim offer. A new draw needs{" "}
-                                {target.debtor} to know the buyer — a line
-                                from {target.debtor} to them in any currency — and the
-                                buyer's credit line. Unwinding what the
-                                buyer already owes needs neither. You
-                                receive a claim on the buyer for face after
-                                their spread.
+                                ({target.symbol}) to a buyer, and get a
+                                claim on the buyer in return.
                             </>
                             )
                         ) : (
@@ -601,8 +595,8 @@ export function SellClaimDialog({
                             ) : options.length === 0 ? (
                                 <p className="text-muted-foreground text-sm">
                                     {takingAsk
-                                        ? `None of your contacts or connections (or the typed account) currently have a live sell-claim offer on ${target.debtor} in ${target.symbol} you can take. A new draw needs ${target.debtor} to know you (a line to you in any currency); unwinding what you already owe them does not. The cost needs the seller's credit line to you, unless it only pays down what they already owe you.`
-                                        : `None of your contacts or connections (or the typed account) currently have a live buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. A new draw needs ${target.debtor} to know the buyer (a line to them in any currency); unwinding what the buyer already owes does not.`}
+                                        ? `No one you can reach has a sell-claim offer on ${target.debtor} in ${target.symbol} you can take. ${target.debtor} needs a line to you (any currency), and the seller a credit line to you.`
+                                        : `No one you can reach has a buy-claim offer on ${target.debtor} in ${target.symbol} you can fill. ${target.debtor} needs a line to the buyer (any currency).`}
                                 </p>
                             ) : (
                                 <ul className="max-h-48 space-y-1.5 overflow-y-auto">

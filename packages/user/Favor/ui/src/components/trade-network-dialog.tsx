@@ -13,7 +13,7 @@ import {
     DialogDescription,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 export type TradeLeg =
     | { kind: "favor"; assetId: number; symbol: string }
@@ -134,8 +134,8 @@ export function TradeNetworkDialog({
                 .sort(byName);
             summary =
                 settleRows.length + openRows.length === 0
-                    ? `Nobody can fill this yet. It needs someone who owes you, or is owed by you, in ${left.symbol} or ${right.symbol}. Or a pair of credit lines: yours to them in one asset and theirs to you in the other.`
-                    : `Anyone with a debt to or from you in either asset can settle it at your rate. A new trade also needs your line to them in one asset and theirs to you in the other.`;
+                    ? `Nobody can fill this yet: it needs a debt between you in ${left.symbol} or ${right.symbol}, or a matching pair of credit lines.`
+                    : `Anyone with a debt to or from you in either asset can settle it at your rate.`;
         } else if (pair.settle) {
             const { fromAssetId, posterIsCreditor, rebookOnly } = pair.settle;
             const toAssetId = fromAssetId === a ? b : a;
@@ -190,15 +190,15 @@ export function TradeNetworkDialog({
             settleHint = "Their debt is rebooked at your rate. No credit line needed.";
             summary =
                 settleRows.length > 0
-                    ? `${posterIsCreditor ? "People who owe you" : "People you owe"} ${fromSymbol} can settle it in ${sym(toAssetId)} right now. No credit line is needed for that.${showOpen && openRows.length > 0 ? " Others with the right lines can also open a new trade, up to the budget." : ""}`
-                    : `${posterIsCreditor ? "Nobody owes you" : "You owe nobody"} ${fromSymbol} right now, so there is no debt to settle.${showOpen && openRows.length > 0 ? " Others with the right lines can still open a new trade." : ""}`;
+                    ? `${posterIsCreditor ? "People who owe you" : "People you owe"} ${fromSymbol} can settle it in ${sym(toAssetId)} right now.${showOpen && openRows.length > 0 ? " Others can open a new trade." : ""}`
+                    : `${posterIsCreditor ? "Nobody owes you" : "You owe nobody"} ${fromSymbol} right now, so there is no debt to settle.${showOpen && openRows.length > 0 ? " Others can still open a new trade." : ""}`;
         }
     } else if (pair && user && pair.tokenSide) {
         const iou = left?.kind === "favor" ? left : right;
         if (iou?.kind === "favor") {
             if (pair.tokenSide === "sell") {
                 summary =
-                    "Anyone with the tokens in their wallet can fill this. No credit line is needed.";
+                    "Anyone with the tokens in their wallet can fill this.";
             } else {
                 const accounts = tokenBuyFillers(
                     lines,
@@ -217,7 +217,7 @@ export function TradeNetworkDialog({
                     .sort(byName);
                 summary =
                     accounts.length === 0
-                        ? `Nobody can fill this yet. It needs someone you have given a ${iou.symbol} credit line, or someone you owe ${iou.symbol}.`
+                        ? `Nobody can fill this yet: it needs someone you gave a ${iou.symbol} credit line or owe ${iou.symbol}.`
                         : `These accounts can draw on your ${iou.symbol} line, or unwind ${iou.symbol} you owe them, and receive your tokens.`;
             }
         }
@@ -225,7 +225,7 @@ export function TradeNetworkDialog({
 
     return (
         <Dialog open={pair !== null} onOpenChange={onOpenChange}>
-            <DialogContent className="flex max-h-[90dvh] w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-lg">
+            <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-lg">
                 <DialogHeader className="pr-8">
                     <DialogTitle>
                         {left && right

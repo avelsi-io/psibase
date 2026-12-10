@@ -302,7 +302,7 @@ One table, `side` in the primary key (`1` buy, `2` sell). `debtor = 0` is global
 
 `out = in × (1 − spread) − fee_fixed` after flipping sell so positive is the poster’s profit.
 
-The taker signs a bound. `sell_claim` rejects proceeds below `min_proceeds`. `buy_claim` rejects cost above `max_cost`. Zero does not bound.
+The taker signs a bound. `sell_claim` rejects proceeds below `min_proceeds`, and zero accepts any price. `buy_claim` rejects cost above `max_cost`. The buyer owes that cost as new debt, so a zero `max_cost` is refused.
 
 The offer’s face budget is separate from a credit line. Each take spends that face amount and leaves the row at 0 so the poster can top up by posting again. A zero post is rejected. A spent specific offer still blocks the global one until it is removed or topped up.
 
@@ -314,7 +314,7 @@ When the take creates new exposure, the **debtor must know the buyer** (a line t
 
 Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which debt direction the offer applies to), fixed fee in from-asset, `fx_rate` (`RATE_SCALE` fixed-point, `1_000_000` = 1:1), `remaining` (from-asset still accepted), expiry.
 
-`to = (from − fee_fixed) × fx_rate / RATE_SCALE`. On `convert` the fee is added to the from-asset instead when the poster is the creditor (they are owed that asset); path pay always subtracts it.
+`to = (from − fee_fixed) × fx_rate / RATE_SCALE`. On `convert` the fee is added to the from-asset instead when the poster is the creditor (they are owed that asset); path pay always subtracts it. The poster keeps the rounding: a rebooked debt the taker owes rounds up, and an amount the poster owes rounds down, so splitting a convert into small pieces saves nothing.
 
 **`convert`** reduces the leftover from-asset claim and rebooks it in the to-asset at the counterparty’s live quote, then nets against any to-asset claim the other way. You cannot re-denominate a claim at a rate you set yourself.
 

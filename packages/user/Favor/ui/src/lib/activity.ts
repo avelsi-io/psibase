@@ -1,5 +1,6 @@
 import { displayAmount, humanToRaw, rawToFixed } from "@/lib/amount";
 import type { ActivityEvent } from "@/lib/graphql";
+import { tokenLabel } from "@/lib/token";
 
 export type ActivityFilter =
     | "all"
@@ -24,6 +25,9 @@ const PAYMENT_KINDS = new Set([
     "relay",
     "relay_out",
     "relay_in",
+    "pool_add",
+    "pool_settle",
+    "pool_withdraw",
     "take",
     "fulfill",
 ]);
@@ -60,6 +64,14 @@ export function activityMatches(
     return LINE_KINDS.has(kind);
 }
 
+/**
+ * The viewer's own token buy routed through the network. The row names no
+ * pool, so its counterparty is the viewer: show "Network", not their name.
+ */
+export function isNetworkBuy(e: ActivityEvent, viewer: string): boolean {
+    return e.kind === "relay_out" && e.counterparty === viewer;
+}
+
 export function kindLabel(kind: string): string {
     switch (kind) {
         case "forwarded":
@@ -87,6 +99,12 @@ export function kindLabel(kind: string): string {
         case "relay_out":
         case "relay_in":
             return "Swap";
+        case "pool_add":
+            return "Pool deposit";
+        case "pool_settle":
+            return "Pool settle";
+        case "pool_withdraw":
+            return "Pool withdrawal";
         case "credit_line":
             return "Credit line";
         case "book":
@@ -335,6 +353,37 @@ export function describeEvent(
         case "relay":
         case "relay_out":
         case "relay_in": {
+            // A buy routed through the network. Memo: `{tokens} of token
+            // {id} to {recipient}`, the tokens as a decimal. A direct swap
+            // has no memo.
+            const bought =
+                e.kind === "relay_out"
+                    ? memo?.match(/^(\S+) of token (\d+) to (\S+)$/)
+                    : null;
+            if (bought) {
+                const tokens = `${bought[1]} ${tokenLabel(Number(bought[2]))}`;
+                const recipient = bought[3];
+                const paid = qty(e.amount, sym);
+                if (isNetworkBuy(e, viewer)) {
+                    // The buyer's row names no pool.
+                    return recipient === viewer
+                        ? {
+                              title: `You bought ${tokens} for ${paid}`,
+                              detail: "Through the network",
+                          }
+                        : {
+                              title: `You bought ${tokens} for ${nameOf(recipient)}`,
+                              detail: `Paid ${paid} through the network`,
+                          };
+                }
+                return {
+                    title: `${actor} bought ${tokens} from your pool`,
+                    detail:
+                        recipient === e.actor
+                            ? `${paid} reached your pool`
+                            : `${paid} reached your pool · Tokens paid to ${nameOf(recipient)}`,
+                };
+            }
             const title = you
                 ? `You swapped ${qty(e.amount, sym)} with ${other}`
                 : `${actor} swapped ${qty(e.amount, sym)} with you`;
@@ -343,6 +392,69 @@ export function describeEvent(
                     ? `${qty(e.netted, sym)} of what was owed was cancelled out`
                     : `With ${other}`;
             return { title, detail };
+        }
+        case "pool_add": {
+            const title = !you
+                ? `${actor} added tokens to your pool`
+                : e.counterparty === viewer
+                  ? "You added tokens to your pool"
+                  : `You added tokens to ${other}'s pool`;
+            return {
+                title,
+                detail: `Worth ${qty(e.amount, sym)} at the pool's price`,
+            };
+        }
+        case "pool_withdraw": {
+            // The owner closing the pool pays every contributor out.
+            const closed = memo?.startsWith("pool closed") ?? false;
+            const title = closed
+                ? you
+                    ? `You closed your pool and paid ${other} out`
+                    : `${actor} closed their pool and paid you out`
+                : !you
+                  ? `${actor} withdrew tokens from your pool`
+                  : e.counterparty === viewer
+                    ? "You withdrew tokens from your pool"
+                    : `You withdrew tokens from ${other}'s pool`;
+            return {
+                title,
+                detail: `Worth ${qty(e.amount, sym)} at the pool's price`,
+            };
+        }
+        case "pool_settle": {
+            // Memo: `{debtor} owes {creditor}`, then for a provider's debt
+            // `: {shares} shares, {raw} as debt`.
+            const debtorIsYou = memo?.split(" ")[0] === viewer;
+            const paid = memo?.match(/: (\d+) shares, (\d+) as debt/);
+            const sharesMoved = paid ? BigInt(paid[1]) : 0n;
+            const debtRaw = paid ? BigInt(paid[2]) : humanToRaw(e.amount, prec);
+            const cancelled =
+                nettedRaw > 0n
+                    ? `${qty(e.netted, sym)} of what was owed was cancelled out`
+                    : "";
+            if (sharesMoved > 0n && debtRaw === 0n) {
+                return {
+                    title: debtorIsYou
+                        ? `You paid ${other} ${qty(e.amount, sym)} from your pool stake`
+                        : `${other} paid you ${qty(e.amount, sym)} from their pool stake`,
+                    detail: "Pool settled",
+                };
+            }
+            const debt = qty(rawToFixed(debtRaw, prec), sym);
+            return {
+                title: debtorIsYou
+                    ? `Pool settled: you owe ${other} ${debt}`
+                    : `Pool settled: ${other} owes you ${debt}`,
+                detail:
+                    [
+                        sharesMoved > 0n
+                            ? "The rest was paid from the pool stake"
+                            : "",
+                        cancelled,
+                    ]
+                        .filter(Boolean)
+                        .join(" · "),
+            };
         }
         case "invoice": {
             const who =

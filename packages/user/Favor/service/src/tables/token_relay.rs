@@ -1,15 +1,15 @@
 use psibase::{
     services::tokens::{Quantity, Wrapper as Tokens},
-    AccountNumber, ServiceWrapper, Table,
+    AccountNumber, ServiceWrapper,
 };
 
 use super::vault::{debit_into_sub, pay_from_sub, RELAY_MEMO};
 use super::{
-    apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, ActivityKind, Connection,
+    apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, ActivityKind, Connection, Row,
 };
 use crate::math::try_swap_out;
 use crate::tables::tables::ForwardOffer;
-use crate::tables::tables::{Asset, TokenRelay, TokenRelayTable};
+use crate::tables::tables::{Asset, TokenRelay};
 
 impl TokenRelay {
     /// Tokens in the pool's sub-account `{owner}/{asset_id}/{token_id}`. Zero
@@ -20,14 +20,8 @@ impl TokenRelay {
             .unwrap_or_else(|| Quantity::new(0))
     }
 
-    fn save(&self) {
-        TokenRelayTable::read_write().put(self).unwrap();
-    }
-
     pub fn get(owner: AccountNumber, asset_id: u16, token_id: u32) -> Option<Self> {
-        TokenRelayTable::read()
-            .get_index_pk()
-            .get(&(owner, asset_id, token_id))
+        Self::by_pk(&(owner, asset_id, token_id))
     }
 
     pub fn get_assert(owner: AccountNumber, asset_id: u16, token_id: u32) -> Self {
@@ -36,11 +30,11 @@ impl TokenRelay {
         })
     }
 
-    fn pair_sub(&self) -> String {
+    pub(crate) fn pair_sub(&self) -> String {
         relay_sub(self.owner, self.asset_id, self.token_id)
     }
 
-    fn held_tokens(&self) -> Quantity {
+    pub(crate) fn held_tokens(&self) -> Quantity {
         Self::token_reserve(self.owner, self.asset_id, self.token_id)
     }
 
@@ -65,6 +59,7 @@ impl TokenRelay {
             Self::get(owner, asset_id, token_id).is_none(),
             "relay already posted for this pair"
         );
+
         debit_into_sub(
             owner,
             token_id,
@@ -77,17 +72,24 @@ impl TokenRelay {
             asset_id,
             token_id,
             reserve_favor,
+            total_shares: None,
+            open: None,
+            fee_favor: None,
         }
         .save();
     }
 
-    /// Return whatever tokens are still in the pair, then erase the row.
+    /// Close the pool. Other providers are settled first, with what they owe
+    /// booked as a debt, and paid all their tokens. Whatever is left returns
+    /// to the owner, then the row is erased.
     pub fn remove(&self) {
-        let left = self.held_tokens();
+        let mut relay = self.clone();
+        relay.pay_out_providers();
+        let left = relay.held_tokens();
         if left.value > 0 {
-            pay_from_sub(self.pair_sub(), self.owner, self.token_id, left, RELAY_MEMO);
+            pay_from_sub(relay.pair_sub(), relay.owner, relay.token_id, left, RELAY_MEMO);
         }
-        TokenRelayTable::read_write().erase(&(self.owner, self.asset_id, self.token_id));
+        relay.erase();
     }
 
     /// Favor a taker owes for drawing `face` from the owner's pool, once the
@@ -116,6 +118,48 @@ impl TokenRelay {
         apply_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
     }
 
+    /// The owner's live global forward on `asset_id`, if any.
+    fn live_forward(owner: AccountNumber, asset_id: u16) -> Option<ForwardOffer> {
+        ForwardOffer::get(owner, ForwardOffer::GLOBAL, asset_id).filter(|fwd| fwd.is_live())
+    }
+
+    /// [`Self::owed_with_forward`] for a quote: `None` where the swap itself
+    /// would fail, so one pool that cannot be priced does not fail a quote
+    /// that looks at several.
+    pub fn try_owed_with_forward(
+        owner: AccountNumber,
+        asset_id: u16,
+        face: Quantity,
+    ) -> Option<Quantity> {
+        match Self::live_forward(owner, asset_id) {
+            None => Some(face),
+            Some(fwd) => crate::math::try_invert_hop_fee(
+                face.value,
+                fwd.fee_fixed.value,
+                fwd.fee_percent,
+            )
+            .map(Quantity::new),
+        }
+    }
+
+    /// [`Self::owed_after_forward`] for a quote: `None` where the forward
+    /// would take the whole output and the swap would fail.
+    pub fn try_owed_after_forward(
+        owner: AccountNumber,
+        asset_id: u16,
+        face: Quantity,
+    ) -> Option<Quantity> {
+        match Self::live_forward(owner, asset_id) {
+            None => Some(face),
+            Some(fwd) => crate::math::try_apply_hop_fee(
+                face.value,
+                fwd.fee_fixed.value,
+                fwd.fee_percent,
+            )
+            .map(Quantity::new),
+        }
+    }
+
     /// `owed` is the Favor this call books before netting. A claim it unwinds counts.
     pub fn assert_max_owed(owed: Quantity, max_owed: Quantity) {
         assert!(owed.value <= max_owed.value, "relay favor above max_owed");
@@ -132,12 +176,18 @@ impl TokenRelay {
             0,
         )
         .expect("relay swap produced nothing");
-        self.reserve_favor = Quantity::new(
-            self.reserve_favor
-                .value
-                .checked_add(amount_favor.value)
-                .expect("relay reserve overflow"),
-        );
+        let reserve = self
+            .reserve_favor
+            .value
+            .checked_add(amount_favor.value)
+            .expect("relay reserve overflow");
+        // The shares claim the reserve and the kept fees together, so the two
+        // must still fit after the buy. Otherwise the buy would commit and
+        // every later settle, add, withdrawal and close would fail.
+        reserve
+            .checked_add(self.fee_favor.unwrap_or(0))
+            .expect("relay reserve overflow");
+        self.reserve_favor = Quantity::new(reserve);
         self.save();
         Quantity::new(out)
     }
@@ -260,6 +310,10 @@ impl TokenRelay {
         debit_into_sub(taker, token_id, relay.pair_sub(), amount_tokens, RELAY_MEMO);
         // The reserve moves by the curve. The forward keeps the rest.
         relay.release_favor(favor);
+        // Providers share only what the owner owes the seller, not the fee.
+        if relay.total_shares.is_some() && owed.value < favor.value {
+            relay.keep_fee(favor.value - owed.value);
+        }
         let netted = Connection::get_live(taker, owner, asset_id).deposit(owed);
         emit_pair_activity(
             taker,

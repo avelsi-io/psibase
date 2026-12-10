@@ -1,5 +1,5 @@
 import { Copy, QrCode } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
+import { QRCodeSVG } from "@/components/lazy-qr";
 
 import { displayAmount } from "@/lib/amount";
 
@@ -11,7 +11,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { toast } from "@shared/shadcn/ui/sonner";

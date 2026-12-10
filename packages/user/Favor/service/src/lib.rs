@@ -3,6 +3,8 @@ mod iso4217;
 pub mod math;
 /// Off-chain path discovery for multi-hop `path_pay` (TokenSwap-style search).
 pub mod path_find;
+/// One pricing walk for a path, shared by the chain and the search.
+pub mod pricing;
 /// Sealed route envelopes. Search stays in the query service.
 pub mod route;
 pub mod tables;
@@ -10,14 +12,14 @@ pub mod tables;
 #[psibase::service(name = "favor", tables = "tables::tables")]
 pub mod service {
     use crate::tables::{
-        assert_account_exists, emit_pair_activity, path_required_send, pay_from_vault, run_path,
-        vault_balance, ActivityKind, Asset, BookAuth, CashQuote, ClaimOffer, Connection,
-        FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow, InitTable, Pair, PayAuth,
-        PayRequest, RouteKey, RouteKeyTable, TokenRelay,
+        assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
+        path_required_send, pay_from_vault, run_path, vault_balance, ActivityKind, Asset, BookAuth,
+        CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow,
+        InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, Row, TokenRelay,
     };
     use psibase::{
         services::events,
-        services::tokens::{Precision, Quantity},
+        services::tokens::{Decimal, Precision, Quantity},
         AccountNumber, EventDb, MethodNumber, TimePointSec, *,
     };
 
@@ -168,7 +170,7 @@ pub mod service {
     #[action]
     fn rm_bk_ath(creditor: AccountNumber, asset_id: u16) {
         let debtor = get_sender();
-        BookAuth::get_assert(debtor, creditor, asset_id).remove();
+        BookAuth::get_assert(debtor, creditor, asset_id).erase();
         emit_pair_activity(
             debtor,
             debtor,
@@ -279,13 +281,13 @@ pub mod service {
             next_hop != ForwardOffer::GLOBAL,
             "use rm_glb_fwd for global forward offer"
         );
-        ForwardOffer::get_assert(get_sender(), next_hop, asset_id).remove();
+        ForwardOffer::get_assert(get_sender(), next_hop, asset_id).erase();
     }
 
     /// Remove a **global** path-forward offer.
     #[action]
     fn rm_glb_fwd(asset_id: u16) {
-        ForwardOffer::get_assert(get_sender(), ForwardOffer::GLOBAL, asset_id).remove();
+        ForwardOffer::get_assert(get_sender(), ForwardOffer::GLOBAL, asset_id).erase();
     }
 
     /// Set `allow_unknown` on a posted path-forward offer (`next_hop` 0 = global).
@@ -351,14 +353,13 @@ pub mod service {
             debtor != ClaimOffer::GLOBAL,
             "use rm_glb_buy for global buy offer"
         );
-        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::BUY).remove();
+        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::BUY).erase();
     }
 
     /// Remove a **global** buy offer.
     #[action]
     fn rm_glb_buy(asset_id: u16) {
-        ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::BUY)
-            .remove();
+        ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::BUY).erase();
     }
 
     /// Post/update a **specific** sell offer (`debtor` ≠ 0). Takers call
@@ -416,14 +417,14 @@ pub mod service {
             debtor != ClaimOffer::GLOBAL,
             "use rm_glb_sell for global sell offer"
         );
-        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::SELL).remove();
+        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::SELL).erase();
     }
 
     /// Remove a **global** sell offer.
     #[action]
     fn rm_glb_sell(asset_id: u16) {
         ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::SELL)
-            .remove();
+            .erase();
     }
 
     /// Seller (sender) sells claims on `debtor` to `buyer` under the buyer's
@@ -462,8 +463,9 @@ pub mod service {
     /// does not accept an unbacked IOU.
     ///
     /// `max_cost` is the cap the buyer signs on the new claim they owe the
-    /// seller. A positive bound rejects a replaced offer that costs more.
-    /// Zero does not cap.
+    /// seller, and rejects a replaced offer that costs more. Zero is
+    /// refused: the seller can replace their offer before this lands, so an
+    /// uncapped debt is never the default.
     #[action]
     fn buy_claim(
         seller: AccountNumber,
@@ -528,7 +530,7 @@ pub mod service {
     /// Remove one side of a from→to quote.
     #[action]
     fn rm_fx_ofr(from_asset: u16, to_asset: u16, poster_is_creditor: bool) {
-        FxOffer::get_assert(get_sender(), from_asset, to_asset, poster_is_creditor).remove();
+        FxOffer::get_assert(get_sender(), from_asset, to_asset, poster_is_creditor).erase();
     }
 
     /// Post a constant-product relay between two Favor assets.
@@ -548,7 +550,7 @@ pub mod service {
     fn rm_relay(asset_a: u16, asset_b: u16) {
         FavorRelay::get(get_sender(), asset_a, asset_b)
             .expect("relay not found")
-            .remove();
+            .erase();
     }
 
     /// Post a Favor↔token relay. `reserve_favor` is the virtual Favor reserve.
@@ -572,10 +574,116 @@ pub mod service {
         );
     }
 
-    /// Delete the sender's token relay. Tokens still in the pair return to the sender.
+    /// Delete the sender's token relay. Other providers are settled first,
+    /// with what they owe booked as a debt, and paid all their tokens. The
+    /// tokens left return to the sender.
     #[action]
     fn rm_tok_relay(asset_id: u16, token_id: u32) {
         TokenRelay::get_assert(get_sender(), asset_id, token_id).remove();
+    }
+
+    /// Let other accounts add tokens to the sender's token pool, or stop new
+    /// adds. Only accounts the sender has lined, in any asset, can add.
+    /// Providers already in stay in.
+    #[action]
+    fn st_pool_open(asset_id: u16, token_id: u32, open: bool) {
+        TokenRelay::set_open(get_sender(), asset_id, token_id, open);
+    }
+
+    /// Add `amount_tokens` to `owner`'s token pool at its price, for shares.
+    ///
+    /// The virtual Favor reserve grows by the same proportion, so the price
+    /// does not move and nothing is owed yet. The owner stays the only
+    /// issuer: takers owe the owner or are owed by them. The sender shares the
+    /// result, settled with the owner (`settle_pool`, and on withdrawal).
+    /// The tokens come from the sender's credit to Favor, as for
+    /// `st_tok_relay`. The owner may always add; anyone else needs the pool
+    /// open and the owner to have lined them. Shares are `amount_tokens` over the tokens the pool holds, so
+    /// `min_shares` guards against sales landing first. `max_favor` caps the
+    /// Favor slice the new shares start at, which a higher price raises.
+    #[action]
+    fn add_pool_liq(
+        owner: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        amount_tokens: Quantity,
+        min_shares: u64,
+        max_favor: Quantity,
+    ) -> u64 {
+        TokenRelay::add_liquidity(
+            owner,
+            get_sender(),
+            asset_id,
+            token_id,
+            amount_tokens,
+            min_shares,
+            max_favor,
+        )
+    }
+
+    /// Settle `provider`'s stake in the sender's pool, or the sender's own
+    /// stake in `owner`'s pool: one of `owner` and `provider` is the sender.
+    ///
+    /// Books the change in the provider's slice of the pool's Favor since
+    /// they added or last settled, and nothing else. If takers drew Favor for
+    /// tokens the owner owes the provider their part. If takers sold tokens
+    /// in, the provider owes the owner.
+    ///
+    /// The owner settling books that as a debt, which a later settle
+    /// reverses: a price moved for the settle and moved back nets to nothing.
+    /// The provider settling pays in shares instead, at most `max_shares`, so
+    /// the tokens stay in the pool; what their shares do not cover is booked
+    /// as a debt, at most `max_debt`. Neither can be reversed once the shares
+    /// are gone, so the provider bounds both. Both are ignored when the owner
+    /// settles.
+    #[action]
+    fn settle_pool(
+        owner: AccountNumber,
+        provider: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        max_shares: u64,
+        max_debt: Quantity,
+    ) {
+        TokenRelay::settle_provider(
+            owner,
+            provider,
+            get_sender(),
+            asset_id,
+            token_id,
+            max_shares,
+            max_debt,
+        );
+    }
+
+    /// Take up to `shares` of the sender's stake in `owner`'s token pool out as
+    /// tokens. A provider other than the owner settles their whole stake
+    /// first, paying what they owe in shares, at most `max_settle_shares`,
+    /// with at most `max_settle_debt` booked for what the shares do not cover.
+    /// Those bounds are separate from `shares`: a small withdrawal still
+    /// settles everything owed. More than they hold withdraws all of it.
+    /// `min_tokens` floors the tokens paid; zero lets a stake the settle takes
+    /// entirely leave with nothing. The last share out closes the pool.
+    #[action]
+    fn rm_pool_liq(
+        owner: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        shares: u64,
+        max_settle_shares: u64,
+        max_settle_debt: Quantity,
+        min_tokens: Quantity,
+    ) -> Quantity {
+        TokenRelay::withdraw_liquidity(
+            owner,
+            get_sender(),
+            asset_id,
+            token_id,
+            shares,
+            max_settle_shares,
+            max_settle_debt,
+            min_tokens,
+        )
     }
 
     /// Draw `amount_favor` on `owner` and receive tokens from their relay.
@@ -664,7 +772,7 @@ pub mod service {
     /// Remove a cash quote.
     #[action]
     fn rm_csh_qte(asset_id: u16, token_id: u32, is_out: bool) {
-        CashQuote::get_assert(get_sender(), asset_id, token_id, is_out).remove();
+        CashQuote::get_assert(get_sender(), asset_id, token_id, is_out).erase();
     }
 
     /// Tokens in `owner`'s cash vault. Read-only. The query service cannot
@@ -1003,6 +1111,13 @@ pub mod service {
     /// `tok_relay_out`. `max_owed` caps that Favor before netting, and zero
     /// is a cap of zero. A longer path draws exactly `amount` on the first
     /// hop and does not use `max_owed`.
+    ///
+    /// A longer path does not tell the sender whose pool it was. Their
+    /// history gets one `relay_out` row with themselves as the counterparty,
+    /// which stands for "the network". The owner gets one with the sender as
+    /// the counterparty. Both carry the memo `{tokens} of token {id} to
+    /// {recipient}`, the tokens as a decimal. A one-hop path leaves the
+    /// sender owing the owner, so it names them.
     #[action]
     fn path_cash(
         route: String,
@@ -1022,25 +1137,21 @@ pub mod service {
         );
         let sender = get_sender();
         let hops = opened.hops;
+        let first_asset = hops[0].asset_id;
         let last = hops[hops.len() - 1];
-        let favor_in = if hops.len() == 1 {
+        let direct = hops.len() == 1;
+        let favor_in = if direct {
             assert!(last.account != sender, "path cannot draw on self");
             let owed = TokenRelay::owed_with_forward(last.account, last.asset_id, amount);
             TokenRelay::assert_max_owed(owed, max_owed);
             Connection::get_live(last.account, sender, last.asset_id).draw(owed, sender);
             amount
         } else {
-            run_path(
-                sender,
-                hops,
-                &opened.amounts,
-                amount,
-                Quantity::new(1),
-                0,
-                "",
-            )
+            // Not `run_path`: its summary row would name the pool's owner in
+            // the sender's history.
+            draw_path(sender, hops, &opened.amounts, amount)
         };
-        TokenRelay::pay_tokens_for_favor(
+        let tokens_out = TokenRelay::pay_tokens_for_favor(
             last.account,
             last.asset_id,
             token_id,
@@ -1048,6 +1159,37 @@ pub mod service {
             recipient,
             min_tokens,
         );
+        if !direct {
+            let precision = psibase::services::tokens::Wrapper::call()
+                .getToken(token_id)
+                .precision;
+            let memo = format!(
+                "{} of token {token_id} to {recipient}",
+                Decimal::new(tokens_out, precision)
+            );
+            // The sender's row says what they spent and names no pool: its
+            // counterparty is the sender.
+            emit_activity_row(
+                sender,
+                sender,
+                sender,
+                first_asset,
+                ActivityKind::RelayOut,
+                amount,
+                &memo,
+            );
+            // The owner's row is with the buyer, and says what reached the
+            // pool.
+            emit_activity_row(
+                sender,
+                last.account,
+                sender,
+                last.asset_id,
+                ActivityKind::RelayOut,
+                favor_in,
+                &memo,
+            );
+        }
     }
 
     /// Sell tokens into a pool, then route the proceeds along a path.
@@ -1163,12 +1305,14 @@ pub mod service {
     }
 
     /// Pay the oldest due period. Sender is the payer or the payee.
-    /// The stored payer is drawn. This does not fulfill an invoice.
+    /// The stored payer is drawn. This does not fulfill an invoice. The
+    /// route starts and ends in the series asset; hops between may convert.
     ///
-    /// When the payee runs it, the payer did not choose the route, so the
-    /// first hop must be the payee, an account the payer knows (a line to
-    /// them in any asset), or a draw that only unwinds a claim they owe
-    /// her. The payer's own run has no such limit.
+    /// The payer's run sends what delivers `amount`, fees included, up to
+    /// `max_spend`. The payee's run sends exactly `amount`, quoted exact-in,
+    /// and the payee receives it less the path's fees. Its first hop must be
+    /// the payee, an account the payer knows (a line to them in any asset),
+    /// or a draw that only unwinds a claim they owe her.
     #[action]
     fn run_pay_ath(id: u32, route: String) {
         let opened = open_route(&route);

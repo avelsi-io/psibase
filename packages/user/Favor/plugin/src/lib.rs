@@ -33,6 +33,7 @@ define_trust! {
             - Buy or sell claims under a posted claim offer
             - Post cash quotes (an out quote may put tokens in your cash vault), withdraw from the cash vault, cash_in (sell tokens from your wallet)
             - Post or remove a Favor relay or a token relay
+            - Open your token pool to accounts you have lined, or close it
             - Create or revoke Favor invites (onboard + extend a credit line and/or record a deposit you owe, one claimee)
             - Register a new asset
         ",
@@ -44,6 +45,7 @@ define_trust! {
             - Run a repeating payment (draws the payer)
             - cash_out (draw Favor, receive tokens)
             - Swap through a token relay, or path-pay out to tokens
+            - Add tokens to a token pool, settle a pool stake (can book a debt), or withdraw from one
         ",
     }
     functions {
@@ -88,6 +90,7 @@ define_trust! {
             remove_relay,
             set_token_relay,
             remove_token_relay,
+            set_pool_open,
             create_invite,
             delete_invite,
             add_asset,
@@ -103,6 +106,9 @@ define_trust! {
             token_relay_in,
             path_cash,
             token_sell_path,
+            add_pool_liquidity,
+            settle_pool,
+            remove_pool_liquidity,
         ],
     }
 }
@@ -1026,6 +1032,82 @@ impl Api for FavorPlugin {
         }
         .packed();
         add_action_to_transaction(favor::action_structs::tok_relay_out::ACTION_NAME, &packed)
+    }
+
+    fn set_pool_open(asset_id: u16, token_id: u32, open: bool) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::set_pool_open)?;
+        let packed = favor::action_structs::st_pool_open {
+            asset_id,
+            token_id,
+            open,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::st_pool_open::ACTION_NAME, &packed)
+    }
+
+    fn add_pool_liquidity(
+        owner: String,
+        asset_id: u16,
+        token_id: u32,
+        amount_tokens: String,
+        min_shares: String,
+        max_favor: String,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::add_pool_liquidity)?;
+        let packed = favor::action_structs::add_pool_liq {
+            owner: parse_account(&owner)?,
+            asset_id,
+            token_id,
+            amount_tokens: parse_token_amount_nonzero(token_id, &amount_tokens)?,
+            min_shares: parse_raw(&min_shares)?,
+            max_favor: parse_amount(asset_id, &max_favor)?,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::add_pool_liq::ACTION_NAME, &packed)
+    }
+
+    fn settle_pool(
+        owner: String,
+        provider: String,
+        asset_id: u16,
+        token_id: u32,
+        max_shares: String,
+        max_debt: String,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::settle_pool)?;
+        let packed = favor::action_structs::settle_pool {
+            owner: parse_account(&owner)?,
+            provider: parse_account(&provider)?,
+            asset_id,
+            token_id,
+            max_shares: parse_raw(&max_shares)?,
+            max_debt: parse_amount(asset_id, &max_debt)?,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::settle_pool::ACTION_NAME, &packed)
+    }
+
+    fn remove_pool_liquidity(
+        owner: String,
+        asset_id: u16,
+        token_id: u32,
+        shares: String,
+        max_settle_shares: String,
+        max_settle_debt: String,
+        min_tokens: String,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::remove_pool_liquidity)?;
+        let packed = favor::action_structs::rm_pool_liq {
+            owner: parse_account(&owner)?,
+            asset_id,
+            token_id,
+            shares: parse_raw(&shares)?,
+            max_settle_shares: parse_raw(&max_settle_shares)?,
+            max_settle_debt: parse_amount(asset_id, &max_settle_debt)?,
+            min_tokens: parse_token_amount(token_id, &min_tokens)?,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::rm_pool_liq::ACTION_NAME, &packed)
     }
 
     fn token_relay_in(

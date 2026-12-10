@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 
+import { VIEWPORT_SAFE_DIALOG } from "@/components/ui/dialog";
 import { cn } from "@shared/lib/utils";
 import {
     AlertDialog,
@@ -61,7 +62,7 @@ export function useConfirm() {
                 if (!open) settle(false);
             }}
         >
-            <AlertDialogContent>
+            <AlertDialogContent className={VIEWPORT_SAFE_DIALOG}>
                 <AlertDialogHeader>
                     <AlertDialogTitle>{options?.title}</AlertDialogTitle>
                     <AlertDialogDescription>

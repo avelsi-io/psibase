@@ -27,7 +27,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 /**
  * Add a deposit, a credit line, or both, for one account. With an account,
@@ -221,10 +221,10 @@ export function DepositOrCreditLineDialog({
                     </DialogTitle>
                     <DialogDescription>
                         {isEdit
-                            ? `Update limit or revolving terms for ${editing!.debtor} in ${editSymbol}. A zero limit still keeps them as a known counterparty (needed if they may hold a claim on you). Remove the line to drop that.`
+                            ? `Update the limit or revolving terms for ${editing!.debtor} in ${editSymbol}.`
                             : lineOnly
-                              ? `Set how much${lockedSymbol ? ` ${lockedSymbol}` : ""} they may owe you. A zero limit still keeps them as a known counterparty.`
-                              : `Record a deposit you owe them, offer a line so they can owe you${lockedSymbol ? ` ${lockedSymbol}` : ""}, or both.${allowInvite ? " Leave the account empty to invite someone new." : ""}`}
+                              ? `Set how much${lockedSymbol ? ` ${lockedSymbol}` : ""} they may owe you.`
+                              : `Record a deposit you owe them, offer a line so they can owe you${lockedSymbol ? ` ${lockedSymbol}` : ""}, or both.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form

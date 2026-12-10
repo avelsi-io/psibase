@@ -99,6 +99,33 @@ const zTokenRelay = z.object({
     tokenId: z.number(),
     reserveFavor: z.string(),
     tokenReserve: z.string(),
+    /// Raw integer string. Null until the pool is first shared: the owner holds it all.
+    totalShares: z.string().nullable(),
+    open: z.boolean(),
+    feeFavor: z.string(),
+    /// Open, the owner has lined you, and not yours.
+    canAdd: z.boolean(),
+    /// You have a line to the owner in the pool's asset.
+    youLinedOwner: z.boolean(),
+});
+
+/** One provider's stake in a token pool, valued now. */
+const zPoolStake = z.object({
+    owner: z.string(),
+    assetId: z.number(),
+    tokenId: z.number(),
+    provider: z.string(),
+    /// Raw integer strings; can pass 2^53.
+    shares: z.string(),
+    totalShares: z.string(),
+    /// Human decimals.
+    tokens: z.string(),
+    favorSlice: z.string(),
+    settledSlice: z.string(),
+    /// Signed raw, pool's asset. Positive: the owner owes the provider.
+    position: z.string(),
+    /// Signed raw net booked by settles. Positive: the provider owed the owner.
+    booked: z.string(),
 });
 
 const zFxOffer = z.object({
@@ -199,6 +226,7 @@ export type CashQuote = z.infer<typeof zCashQuote>;
 export type CashVault = z.infer<typeof zCashVault>;
 export type FavorRelay = z.infer<typeof zFavorRelay>;
 export type TokenRelay = z.infer<typeof zTokenRelay>;
+export type PoolStake = z.infer<typeof zPoolStake>;
 export type FxOffer = z.infer<typeof zFxOffer>;
 export type PayRequest = z.infer<typeof zPayRequest>;
 export type PayAuth = z.infer<typeof zPayAuth>;
@@ -208,13 +236,13 @@ export type ActivityEvent = z.infer<typeof zActivity>;
 /** Favor's `authorized.graphql`. The host adds the signed-in user's token. */
 export const favorAuthorized = new AuthorizedGraphqlPlugin(FAVOR_SERVICE);
 
-/** Public marketplace data: assets, offers, pools, quotes. No sign-in needed. */
+/** Public marketplace data: assets, offers, IOU pools. No sign-in needed. */
 const gql = <T>(query: string) =>
     graphql<T>(query, { service: FAVOR_SERVICE });
 
 /**
  * Private data: your lines, balances, routing fees, requests, repeating
- * payments, invites and history. The query service only answers a signed-in
+ * payments, invites, token pools and history. The query service only answers a signed-in
  * caller, and only with rows the caller is a party to.
  */
 const gqlAuth = <T>(query: string) =>
@@ -347,14 +375,37 @@ export async function fetchFavorRelays(owner?: string): Promise<FavorRelay[]> {
     return zFavorRelay.array().parse(data.favorRelays);
 }
 
-const tokenRelayFields = `owner assetId tokenId reserveFavor tokenReserve`;
+const tokenRelayFields = `owner assetId tokenId reserveFavor tokenReserve totalShares open feeFavor canAdd youLinedOwner`;
 
+/** Token pools you may see: your own and your immediate neighbours'. Signed in only. */
 export async function fetchTokenRelays(owner?: string): Promise<TokenRelay[]> {
     const arg = owner?.trim() ? `(owner: "${owner.trim()}")` : "";
-    const data = await gql<{ tokenRelays: TokenRelay[] }>(
+    const data = await gqlAuth<{ tokenRelays: TokenRelay[] }>(
         `{ tokenRelays${arg} { ${tokenRelayFields} } }`,
     );
     return zTokenRelay.array().parse(data.tokenRelays);
+}
+
+const poolStakeFields = `owner assetId tokenId provider shares totalShares tokens favorSlice settledSlice position booked`;
+
+/** Stakes in one pool. The owner sees every one (his own too); others only theirs. */
+export async function fetchPoolStakes(
+    owner: string,
+    assetId: number,
+    tokenId: number,
+): Promise<PoolStake[]> {
+    const data = await gqlAuth<{ poolStakes: PoolStake[] }>(
+        `{ poolStakes(owner: ${JSON.stringify(owner)}, assetId: ${assetId}, tokenId: ${tokenId}) { ${poolStakeFields} } }`,
+    );
+    return zPoolStake.array().parse(data.poolStakes);
+}
+
+/** Your stakes in other people's pools. */
+export async function fetchMyPoolStakes(): Promise<PoolStake[]> {
+    const data = await gqlAuth<{ myPoolStakes: PoolStake[] }>(
+        `{ myPoolStakes { ${poolStakeFields} } }`,
+    );
+    return zPoolStake.array().parse(data.myPoolStakes);
 }
 
 export async function fetchCashVault(poster: string): Promise<CashVault[]> {
@@ -364,31 +415,51 @@ export async function fetchCashVault(poster: string): Promise<CashVault[]> {
     return zCashVault.array().parse(data.cashVault);
 }
 
-const zTokenSwapQuote = z.object({
-    favor: z.string(),
-    tokens: z.string(),
+const zTokenSwapPlan = z.object({
+    sell: z.boolean(),
+    route: z.string().nullable(),
+    hopCount: z.number(),
+    amountIn: z.string(),
     owed: z.string(),
+    tokens: z.string(),
+    owner: z.string().nullable(),
 });
 
-/** What a token pool does with an amount. Every number is raw units. */
-export type TokenSwapQuote = z.infer<typeof zTokenSwapQuote>;
+/**
+ * A token swap priced against the best pool, raw units. Buying: `route` for
+ * `pathCash`, `owner` null. Selling: no route, `owner` for the action only.
+ */
+export type TokenSwapPlanResult = z.infer<typeof zTokenSwapPlan>;
 
 /**
- * What `owner`'s pool pays or takes for `amountRaw`, with the owner's forward
- * applied. `tokensIn` false: `amountRaw` is Favor and tokens come out. True:
- * `amountRaw` is tokens and Favor comes out. Signed in only.
+ * The network picks the pool. `amount` is a human decimal: the IOU when
+ * buying, tokens when selling. Signed in only.
  */
-export async function fetchTokenSwapQuote(
-    owner: string,
+const zTokenSwapPair = z.object({
+    assetId: z.number(),
+    tokenId: z.number(),
+});
+export type TokenSwapPair = z.infer<typeof zTokenSwapPair>;
+
+/** IOU and token pairs some pool swaps. No owners: the plan picks the pool. */
+export async function fetchTokenSwapPairs(): Promise<TokenSwapPair[]> {
+    const data = await gqlAuth<{ tokenSwapPairs: TokenSwapPair[] }>(
+        `{ tokenSwapPairs { assetId tokenId } }`,
+    );
+    return zTokenSwapPair.array().parse(data.tokenSwapPairs);
+}
+
+export async function fetchTokenSwapPlan(
     assetId: number,
     tokenId: number,
-    amountRaw: string,
-    tokensIn: boolean,
-): Promise<TokenSwapQuote> {
-    const data = await gqlAuth<{ tokenSwapQuote: TokenSwapQuote }>(
-        `{ tokenSwapQuote(owner: ${JSON.stringify(owner)}, assetId: ${assetId}, tokenId: ${tokenId}, amount: ${JSON.stringify(amountRaw)}, tokensIn: ${tokensIn}) { favor tokens owed } }`,
+    amount: string,
+    sell: boolean,
+    maxHops: number,
+): Promise<TokenSwapPlanResult> {
+    const data = await gqlAuth<{ tokenSwapPlan: TokenSwapPlanResult }>(
+        `{ tokenSwapPlan(assetId: ${assetId}, tokenId: ${tokenId}, amount: ${JSON.stringify(amount)}, sell: ${sell}, maxHops: ${maxHops}) { sell route hopCount amountIn owed tokens owner } }`,
     );
-    return zTokenSwapQuote.parse(data.tokenSwapQuote);
+    return zTokenSwapPlan.parse(data.tokenSwapPlan);
 }
 
 /** Tokens in your own wallet, as a human decimal. Only you may ask. */

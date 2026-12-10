@@ -41,7 +41,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 export type BuyClaimPrefill = {
     /** Underlying debtor → specific offer. Omit for global. */
@@ -422,16 +422,14 @@ export function BuyClaimOfferDialog({
                             {isSell ? (
                                 <>
                                     Sell your claims on{" "}
-                                    <strong>{debtor}</strong>. Take a fee,
-                                    or offer a discount. Buyers take this
-                                    offer.
+                                    <strong>{debtor}</strong>, at a fee or a
+                                    discount.
                                 </>
                             ) : (
                                 <>
-                                    Buy claims on <strong>{debtor}</strong>.
-                                    Take a fee, or offer a discount. They
-                                    must already have lined you, with room
-                                    for the claim.
+                                    Buy claims on <strong>{debtor}</strong>,
+                                    at a fee or a discount, within the credit
+                                    line they give you.
                                 </>
                             )}
                         </DialogDescription>
@@ -578,8 +576,8 @@ export function BuyClaimOfferDialog({
                     </DialogTitle>
                     <DialogDescription>
                         {isSell
-                            ? `Sell claims you hold${lockedSymbol ? ` in ${lockedSymbol}` : " in this asset"}. Take a fee, or offer a discount. Buyers take this offer.`
-                            : `Buy claims${lockedSymbol ? ` in ${lockedSymbol}` : " in this asset"}. Take a fee, or offer a discount. The person who owes the claim must already have lined you, with room for it.`}
+                            ? `Sell claims you hold${lockedSymbol ? ` in ${lockedSymbol}` : " in this asset"}, at a fee or a discount.`
+                            : `Buy claims${lockedSymbol ? ` in ${lockedSymbol}` : " in this asset"}, at a fee or a discount, within the credit line each debtor gives you.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form

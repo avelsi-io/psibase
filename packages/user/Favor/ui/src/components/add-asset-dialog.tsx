@@ -7,7 +7,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 const MAX_DESCRIPTION_BYTES = 80;
 const MAX_PRECISION = 8;
@@ -60,8 +60,8 @@ export function AddAssetForm({
             <DialogHeader className="pr-8">
                 <DialogTitle>New asset</DialogTitle>
                 <DialogDescription>
-                    Register a currency on Favor. Symbol is a chain name (1–10
-                    characters). Precision is fixed at 0–8 decimal places.
+                    Register a currency on Favor. Its precision can't be
+                    changed later.
                 </DialogDescription>
             </DialogHeader>
             <form

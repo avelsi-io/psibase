@@ -1,12 +1,9 @@
 use psibase::{services::tokens::Precision, AccountNumber, Memo, Table};
 
+use super::Row;
 use crate::tables::tables::{Asset, AssetTable, InitRow};
 
 impl Asset {
-    fn save(&self) {
-        AssetTable::read_write().put(self).unwrap();
-    }
-
     fn new(symbol: AccountNumber, precision: Precision, description: Memo) -> Self {
         Self {
             id: InitRow::alloc_asset_id(),
@@ -17,7 +14,7 @@ impl Asset {
     }
 
     pub fn get(id: u16) -> Option<Self> {
-        AssetTable::read().get_index_pk().get(&id)
+        Self::by_pk(&id)
     }
 
     pub fn get_assert(id: u16) -> Self {

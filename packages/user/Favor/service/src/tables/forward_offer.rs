@@ -1,26 +1,20 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
-use super::{
-    apply_hop_fee, assert_account_exists, expires_live, live_specific_or_global, Connection, GLOBAL,
-};
+use super::{assert_account_exists, expires_live, live_at, now, Connection, Row, GLOBAL};
 use crate::math::PPM_SCALE;
-use crate::tables::tables::{Asset, ForwardOffer, ForwardOfferTab};
+use crate::tables::tables::{Asset, ForwardOffer};
 
 impl ForwardOffer {
     pub const GLOBAL: AccountNumber = GLOBAL;
-
-    fn save(&self) {
-        ForwardOfferTab::read_write().put(self).unwrap();
-    }
+    pub(crate) const NOT_FOUND: &'static str =
+        "ForwardOffer not found (no specific or global forward for this asset)";
 
     pub(crate) fn get(
         poster: AccountNumber,
         next_hop: AccountNumber,
         asset_id: u16,
     ) -> Option<Self> {
-        ForwardOfferTab::read()
-            .get_index_pk()
-            .get(&(poster, next_hop, asset_id))
+        Self::by_pk(&(poster, next_hop, asset_id))
     }
 
     pub fn get_assert(poster: AccountNumber, next_hop: AccountNumber, asset_id: u16) -> Self {
@@ -29,10 +23,6 @@ impl ForwardOffer {
 
     pub fn is_live(&self) -> bool {
         expires_live(self.expires_at)
-    }
-
-    fn assert_live(&self) {
-        assert!(self.is_live(), "forward offer expired");
     }
 
     /// Closed: poster lined `next_creditor` in any asset (0-limit is enough).
@@ -49,31 +39,18 @@ impl ForwardOffer {
 
     /// Live specific offer, else live global. Panics if neither is live.
     pub fn get_live(poster: AccountNumber, next_hop: AccountNumber, asset_id: u16) -> Self {
-        let specific = Self::get(poster, next_hop, asset_id);
-        let global = if next_hop == GLOBAL {
-            None
-        } else {
-            Self::get(poster, GLOBAL, asset_id)
-        };
-        live_specific_or_global(
-            specific,
-            global,
-            Self::is_live,
-            "ForwardOffer not found (no specific or global forward for this asset)",
-        )
+        Self::find_live(poster, next_hop, asset_id, now().seconds).expect(Self::NOT_FOUND)
     }
 
-    /// [`Self::get_live`] without the panic, at an explicit time. Tests use it
-    /// to price a path that may be broken. A test process cannot call another
-    /// service for the block time, so the caller supplies `now`.
-    #[cfg(test)]
+    /// [`Self::get_live`] at `now`, without the panic. A test process cannot
+    /// call another service for the block time, so tests pass it in.
     pub(crate) fn find_live(
         poster: AccountNumber,
         next_hop: AccountNumber,
         asset_id: u16,
         now: i64,
     ) -> Option<Self> {
-        let live = |o: &Self| o.expires_at.seconds == 0 || now <= o.expires_at.seconds;
+        let live = |o: &Self| live_at(o.expires_at, now);
         let specific = Self::get(poster, next_hop, asset_id).filter(live);
         if specific.is_some() || next_hop == GLOBAL {
             return specific;
@@ -122,22 +99,10 @@ impl ForwardOffer {
         row.save();
     }
 
-    pub fn remove(&self) {
-        ForwardOfferTab::read_write().erase(&(self.poster, self.next_hop, self.asset_id));
-    }
-
-    pub fn apply_fees(&self, amount_in: Quantity) -> Quantity {
-        apply_hop_fee(amount_in, self.fee_fixed, self.fee_percent)
-    }
-
-    /// Fee then debit next hop's line to poster.
-    pub fn path_draw(
-        &self,
-        next_creditor: AccountNumber,
-        amount_in: Quantity,
-        payer: AccountNumber,
-    ) -> Quantity {
-        self.assert_live();
+    /// Debit `draw`, already net of this offer's fee, on the next hop's line
+    /// to the poster. The path was priced, and this offer read live, before
+    /// any hop is drawn.
+    pub fn path_draw(&self, next_creditor: AccountNumber, draw: Quantity, payer: AccountNumber) {
         let creditor = if self.is_global() {
             next_creditor
         } else {
@@ -148,10 +113,8 @@ impl ForwardOffer {
             self.next_hop
         };
         let conn = Connection::get_live(creditor, self.poster, self.asset_id);
-        let draw = self.apply_fees(amount_in);
         let new_draw = conn.new_draw(draw);
         self.assert_known(creditor, new_draw);
         conn.draw(draw, payer);
-        draw
     }
 }

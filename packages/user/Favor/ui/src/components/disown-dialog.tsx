@@ -19,7 +19,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 const MEMO_MAX_BYTES = 80;
 
@@ -98,9 +98,8 @@ export function DisownDialog({
                         <span className="text-foreground font-medium">
                             {name}
                         </span>{" "}
-                        in {target?.symbol ?? "this asset"}. They do not sign
-                        and nobody is paid. This is only for when something
-                        went wrong, like a deposit booked by mistake.
+                        in {target?.symbol ?? "this asset"}, only to fix a
+                        mistake like a wrongly booked deposit.
                     </DialogDescription>
                 </DialogHeader>
 

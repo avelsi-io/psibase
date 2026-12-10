@@ -122,7 +122,7 @@ Claims are fungible: a claim on a debtor is just part of the debtor’s `Pair` b
 
 `sell_claim(buyer, debtor, asset, amount, min_proceeds)`: you hold a claim on `debtor` and hit the buyer’s **buy** offer. A positive `min_proceeds` is the floor you sign.
 
-`buy_claim(seller, debtor, asset, amount, max_cost)`: you buy the seller’s claim on `debtor` under their **sell** offer. A positive `max_cost` is the cap you sign. The cost you owe the seller is a draw on the **seller’s credit line to you** (reverse claim + headroom). Their ask alone does not take your IOU. Unwinding a debt they already owe you needs no line.
+`buy_claim(seller, debtor, asset, amount, max_cost)`: you buy the seller’s claim on `debtor` under their **sell** offer. `max_cost` is the cap you sign; zero is refused. The cost you owe the seller is a draw on the **seller’s credit line to you** (reverse claim + headroom). Their ask alone does not take your IOU. Unwinding a debt they already owe you needs no line.
 
 `sell_claim` pays the seller with a deposit, because the seller is signing and accepts the buyer’s IOU. Either way the face moves to the buyer. Not a path payment.
 
@@ -169,7 +169,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `rm_sell_clm` / `rm_glb_sell` | Remove sell claim offer |
 | `path_pay` | Multi-hop draw (`min_return`; optional `request_id` ticks an invoice) |
 | `pay_inv` | Pay invoice: exact remaining, `max_spend` budget |
-| `st_pay_ath` / `run_pay_ath` / `rm_pay_ath` | Repeating payment: create (`max_spend` per period) / run the oldest due period / delete. A payee-run must start at the payee, an account the payer knows, or an account that owes the payer |
+| `st_pay_ath` / `run_pay_ath` / `rm_pay_ath` | Repeating payment: create (`max_spend` per period) / run the oldest due period / delete. The route starts and ends in the series asset; hops between may convert. A payee-run must start at the payee, an account the payer knows, or an account that owes the payer |
 | `sell_claim` | Sell a claim into a buyer’s offer |
 | `buy_claim` | Buy a claim from a seller’s offer |
 | `deposit` | Book a deposit and auto-net (`request_id` 0 or please-book) |

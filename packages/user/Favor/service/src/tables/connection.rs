@@ -121,7 +121,10 @@ impl Connection {
     /// To-asset a rebook of `take` would book, without moving claims.
     ///
     /// Same fee rule as [`Self::rebook`]. `add_fee` puts the fee on top of
-    /// `take`. Otherwise the fee comes out of `take`.
+    /// `take`, and the taker owes the result, so it rounds up. Otherwise the
+    /// fee comes out of `take` and the poster owes the result, so it rounds
+    /// down. Either way the poster keeps the fraction, and splitting a take
+    /// into small pieces gains the taker nothing.
     pub fn priced(
         &self,
         take: Quantity,
@@ -129,23 +132,21 @@ impl Connection {
         fx_rate: u64,
         add_fee: bool,
     ) -> Quantity {
-        let (priced, fee) = if add_fee {
-            let gross = take
-                .value
-                .checked_add(fee_fixed.value)
-                .expect("rate conversion failed");
-            (Quantity::new(gross), Quantity::new(0))
-        } else {
-            (take, fee_fixed)
-        };
-        apply_rate(priced, fee, fx_rate)
+        if !add_fee {
+            return apply_rate(take, fee_fixed, fx_rate);
+        }
+        take.value
+            .checked_add(fee_fixed.value)
+            .and_then(|gross| crate::math::try_apply_rate_up(gross, fx_rate))
+            .map(Quantity::new)
+            .expect("rate conversion failed")
     }
 
     /// Reduce this claim by `take` and book the same pair in `to_asset`.
     ///
     /// `add_fee` prices the poster's fee on top of `take` (they are owed the
-    /// from-asset): `apply_rate` sees `take + fee` and a zero fee. Otherwise
-    /// the fee is taken out of `take`. The claim still shrinks by `take`.
+    /// from-asset), and the new debt rounds up. Otherwise the fee is taken
+    /// out of `take`. The claim still shrinks by `take`. See [`Self::priced`].
     ///
     /// `min_to` is an unsigned quantity. `add_fee` means the taker owes the
     /// new amount, so a positive `min_to` caps it and zero leaves that debt

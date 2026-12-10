@@ -1,5 +1,5 @@
 import { Copy, UserPlus } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
+import { QRCodeSVG } from "@/components/lazy-qr";
 
 import { useAssetMap } from "@/hooks/use-assets";
 import { useConfirm } from "@/hooks/use-confirm";
@@ -20,7 +20,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { toast } from "@shared/shadcn/ui/sonner";
@@ -98,15 +98,14 @@ export function InviteShareDialog({
                     </DialogTitle>
                     <DialogDescription>
                         {url
-                            ? `Anyone with this link, or who scans the code, can create an account if they need one and land in Favor with ${gifts.join(" and ") || "your invite"}.`
-                            : "This invite's link was created on another device, so it can't be shown here. Revoke it to make a new one."}
+                            ? `Anyone with this link or code can join Favor with ${gifts.join(" and ") || "your invite"}.`
+                            : "This link was made on another device and can't be shown here; revoke it to make a new one."}
                     </DialogDescription>
                 </DialogHeader>
                 {url && hasDeposit ? (
                     <p className="text-xs text-amber-800 dark:text-amber-300">
-                        Treat this link like cash. Whoever claims it first is
-                        owed the deposit, and nothing is booked until they do.
-                        Revoke it before then and nothing happens.
+                        Treat this link like cash: whoever claims it first is
+                        owed the deposit. Revoke it before then to cancel.
                     </p>
                 ) : null}
                 {url ? (

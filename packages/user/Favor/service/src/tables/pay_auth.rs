@@ -1,15 +1,11 @@
-use psibase::{services::tokens::Quantity, AccountNumber, Table, TimePointSec};
+use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
-use super::{assert_account_exists, now, path_required_send, run_path, Connection};
-use crate::tables::tables::{Asset, InitRow, PathHop, PayAuth, PayAuthTab};
+use super::{assert_account_exists, now, path_required_send, run_path, Connection, Row};
+use crate::tables::tables::{Asset, InitRow, PathHop, PayAuth};
 
 impl PayAuth {
-    fn save(&self) {
-        PayAuthTab::read_write().put(self).unwrap();
-    }
-
     pub fn get(id: u32) -> Option<Self> {
-        PayAuthTab::read().get_index_pk().get(&id)
+        Self::by_pk(&id)
     }
 
     pub fn get_assert(id: u32) -> Self {
@@ -80,20 +76,30 @@ impl PayAuth {
             last.account == row.payee,
             "pay auth last hop must be the payee"
         );
+        // The payer is drawn in the first hop's asset and the payee is paid in
+        // the last hop's, which is where `max_spend` and `amount` apply. Hops
+        // between may convert at other accounts' offers. Every hop is priced
+        // at the quote, and a conversion does not change either end.
         assert!(
-            hops.iter().all(|hop| hop.asset_id == row.asset_id),
-            "pay auth hop asset must match"
+            hops[0].asset_id == row.asset_id && last.asset_id == row.asset_id,
+            "pay auth route must start and end in the series asset"
         );
-        let required = path_required_send(&hops, row.amount);
-        assert!(
-            required.value <= row.max_spend.value,
-            "pay auth send above max_spend"
-        );
-        // A payer-run series is the payer's own transaction, so she chose the
-        // first hop. When the payee runs it, she did not.
-        if sender != row.payer {
-            row.assert_first_hop_agreed(hops[0].account, required);
-        }
+        // The payer's run is her own route: she sends what delivers `amount`,
+        // fees included, up to `max_spend`. The payee's run is a route she did
+        // not choose, so she sends exactly `amount` and the payee bears the
+        // fees. Otherwise a payee could route through a high-fee account they
+        // control and collect up to `max_spend`.
+        let (send, min_return) = if sender == row.payer {
+            let required = path_required_send(&hops, row.amount);
+            assert!(
+                required.value <= row.max_spend.value,
+                "pay auth send above max_spend"
+            );
+            (required, row.amount)
+        } else {
+            row.assert_first_hop_agreed(hops[0].account, row.amount);
+            (row.amount, Quantity::new(1))
+        };
         row.next_due.seconds = row
             .next_due
             .seconds
@@ -101,7 +107,7 @@ impl PayAuth {
             .expect("pay auth next_due overflow");
         row.save();
         let memo = format!("pay-auth {}", row.id);
-        run_path(row.payer, hops, expected, required, row.amount, 0, &memo);
+        run_path(row.payer, hops, expected, send, min_return, 0, &memo);
     }
 
     /// Consent to the first hop of a payee-run series, which the payer did
@@ -137,6 +143,6 @@ impl PayAuth {
         if !force_cancel && row.is_payable(now()) {
             panic!("pay auth has a due period");
         }
-        PayAuthTab::read_write().erase(&id);
+        row.erase();
     }
 }

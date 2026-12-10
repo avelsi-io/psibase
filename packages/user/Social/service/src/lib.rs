@@ -30,7 +30,7 @@ pub mod tables {
         /// The token every fee and bid is paid in. Set once by the service.
         pub token_id: Option<u32>,
         /// Raw units charged to create a thread.
-        pub thread_fee: u64,saq
+        pub thread_fee: u64,
         pub last_post_id: u64,
         /// Where platform fees go. None burns them. Optional so a config saved
         /// before it existed still decodes.

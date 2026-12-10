@@ -110,6 +110,19 @@ pub fn try_apply_rate(amount_in: u64, fee_fixed: u64, rate: u64) -> Option<u64> 
     (out > 0).then_some(out)
 }
 
+/// `out = in * rate / RATE_SCALE`, rounded up. A debt rebooked at `rate`:
+/// the debtor owes the fraction, so splitting the debt costs no less.
+pub fn try_apply_rate_up(amount_in: u64, rate: u64) -> Option<u64> {
+    if amount_in == 0 || rate == 0 {
+        return None;
+    }
+    let out = (amount_in as u128)
+        .checked_mul(rate as u128)?
+        .checked_add(RATE_SCALE as u128 - 1)?
+        / RATE_SCALE as u128;
+    u64::try_from(out).ok()
+}
+
 /// Two FX rates around a market rate, each worse for the taker by `spread_ppm`.
 ///
 /// `market_fx` is to-asset per from-asset (`out = in * market_fx / RATE_SCALE`).
@@ -160,65 +173,82 @@ pub fn try_apply_spread(amount_in: u64, fee_fixed: u64, spread_ppm: i32) -> Opti
     (out > 0).then_some(out)
 }
 
+/// A taker's cost for `amount`: `amount * (1 + markup)`, rounded up, plus
+/// `fee_fixed`. The cost side of [`try_apply_spread`], where a fee adds to what
+/// is owed rather than coming off what is paid out.
+pub fn try_apply_markup(amount: u64, fee_fixed: u64, markup_ppm: i32) -> Option<u64> {
+    let scale = PPM_SCALE as i64;
+    if (markup_ppm as i64) <= -scale || (markup_ppm as i64) >= scale {
+        return None;
+    }
+    let pay_ppm = (scale + markup_ppm as i64) as u128;
+    let after_pct = (amount as u128)
+        .checked_mul(pay_ppm)?
+        .checked_add(PPM_SCALE as u128 - 1)?
+        / PPM_SCALE as u128;
+    let cost = u64::try_from(after_pct).ok()?.checked_add(fee_fixed)?;
+    (cost > 0).then_some(cost)
+}
+
+/// Why a [`smallest_input_for_output`] probe priced nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unpriced {
+    /// Fees or rounding take all of the input, so a larger one may price.
+    /// Overflow on an input too large to be a payment reads this way too: the
+    /// search grows past it and finds nothing.
+    TooSmall,
+    /// The input is past a cap, such as what an FX offer has remaining. No
+    /// larger input prices.
+    OverCap,
+}
+
 /// Smallest positive input for which `probe` returns at least `target`.
 ///
-/// `None` before any positive output means the input still rounds to nothing,
-/// so the search keeps growing. `None` after a short positive output is a
-/// ceiling (an FX-offer cap, or a swap that cannot price a larger
-/// input). The feasible send may sit strictly between those two probes, so
-/// the search does not require a power of two to succeed. `probe` is monotone
-/// up to that ceiling: a larger input does not start pricing again after `None`.
+/// `probe` is monotone: [`Unpriced::TooSmall`] inputs come first, then priced
+/// inputs whose output does not fall, then [`Unpriced::OverCap`] inputs. The
+/// priced inputs can all sit strictly between two powers of two, with nothing
+/// priced at either one, so the probe has to say which side of them an
+/// unpriced input is on.
 pub fn smallest_input_for_output(
     target: u64,
-    mut probe: impl FnMut(u64) -> Option<u64>,
+    mut probe: impl FnMut(u64) -> Result<u64, Unpriced>,
 ) -> Option<u64> {
     if target == 0 {
         return None;
     }
+    // An input reaches when it delivers `target` or is past the cap, so no
+    // larger input delivers it. Inputs that reach come after those that do
+    // not, so there is one boundary to find.
+    let reaches = |priced: &Result<u64, Unpriced>| match priced {
+        Ok(out) => *out >= target,
+        Err(Unpriced::TooSmall) => false,
+        Err(Unpriced::OverCap) => true,
+    };
+    // `lo` never reaches.
     let mut lo = 0u64;
     let mut hi = 1u64;
-    let mut saw = false;
-    let mut bounded = false;
-    for _ in 0..64 {
-        match probe(hi) {
-            Some(out) if out >= target => {
-                bounded = true;
-                break;
-            }
-            Some(out) if out > 0 => {
-                saw = true;
-                if hi > u64::MAX / 2 {
-                    return None;
-                }
-                lo = hi;
-                hi *= 2;
-            }
-            _ if !saw => {
-                if hi > u64::MAX / 2 {
-                    return None;
-                }
-                hi *= 2;
-            }
-            // A short output already priced. This probe is past the cap.
-            _ => {
-                bounded = true;
-                break;
-            }
+    let mut at_hi = probe(hi);
+    while !reaches(&at_hi) {
+        if hi == u64::MAX {
+            return None;
         }
-    }
-    if !bounded {
-        return None;
+        lo = hi;
+        hi = hi.saturating_mul(2);
+        at_hi = probe(hi);
     }
     while lo + 1 < hi {
         let mid = lo + (hi - lo) / 2;
-        match probe(mid) {
-            Some(out) if out >= target => hi = mid,
-            Some(out) if out > 0 => lo = mid,
-            _ => hi = mid,
+        let at_mid = probe(mid);
+        if reaches(&at_mid) {
+            hi = mid;
+            at_hi = at_mid;
+        } else {
+            lo = mid;
         }
     }
-    match probe(hi) {
-        Some(out) if out >= target => Some(hi),
+    // The first input that reaches may be the cap rather than a delivery.
+    match at_hi {
+        Ok(out) if out >= target => Some(hi),
         _ => None,
     }
 }
@@ -269,9 +299,123 @@ pub fn try_invert_hop_fee(amount_out: u64, fee_fixed: u64, fee_percent_ppm: u32)
     })
 }
 
+/// `a * b / c`, rounded down. `None` on a zero `c` or a result past `u64`.
+fn mul_div(a: u64, b: u64, c: u64) -> Option<u64> {
+    if c == 0 {
+        return None;
+    }
+    u64::try_from((a as u128).checked_mul(b as u128)? / c as u128).ok()
+}
+
+
+/// The `shares / total` slice of `amount`, rounded down. What a holder of
+/// `shares` is entitled to of a pool's tokens or of its Favor reserve.
+pub fn pool_slice(amount: u64, shares: u64, total_shares: u64) -> Option<u64> {
+    mul_div(amount, shares, total_shares)
+}
+
+/// Shares and virtual Favor that adding `tokens_in` to a pool creates, at the
+/// pool's price. Both round down, so the pool keeps the fraction and the
+/// price moves by no more than rounding. `None` when either is zero.
+pub fn pool_deposit(
+    total_shares: u64,
+    tokens_held: u64,
+    reserve_favor: u64,
+    tokens_in: u64,
+) -> Option<(u64, u64)> {
+    let shares = mul_div(total_shares, tokens_in, tokens_held)?;
+    let favor = mul_div(reserve_favor, tokens_in, tokens_held)?;
+    (shares > 0 && favor > 0).then_some((shares, favor))
+}
+
+/// Pay `owed` Favor with pool shares: the shares to move from the provider to
+/// the owner, and what they do not cover.
+///
+/// Each share moved discharges `reserve_favor / total_shares` of the debt:
+/// its tokens are worth that at the pool's price, and its slice of the Favor
+/// reserve leaves with it. The shares round up, so the owner is never paid
+/// short by rounding. When the provider's shares are not enough, all of them
+/// move and the rest of `owed` is returned as the shortfall. That includes a
+/// debt so large the shares it would take do not fit in `u64`. If the shares
+/// are worth nothing at the pool's price once rounded, none move: giving up
+/// every token for no credit is worse than booking the debt alone. `None`
+/// only for an empty reserve or share count.
+pub fn pool_pay_in_shares(
+    owed: u64,
+    shares: u64,
+    total_shares: u64,
+    reserve_favor: u64,
+) -> Option<(u64, u64)> {
+    if reserve_favor == 0 || total_shares == 0 {
+        return None;
+    }
+    // u64 * u64 fits u128, so only the comparison can fall outside u64.
+    let need = (owed as u128 * total_shares as u128).div_ceil(reserve_favor as u128);
+    if need <= shares as u128 {
+        return Some((need as u64, 0));
+    }
+    let covered = mul_div(shares, reserve_favor, total_shares)?;
+    if covered == 0 {
+        return Some((0, owed));
+    }
+    Some((shares, owed.saturating_sub(covered)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 200 tokens and 200 Favor in 200 shares. Adding 100 tokens adds 100
+    /// shares and 100 Favor, so the price stays 1.
+    #[test]
+    fn pool_deposit_keeps_the_price() {
+        assert_eq!(pool_deposit(200, 200, 200, 100), Some((100, 100)));
+        // 300 tokens and 133 Favor after a dump: the same 100 tokens buy
+        // fewer shares and less Favor.
+        assert_eq!(pool_deposit(200, 300, 133, 100), Some((66, 44)));
+        // Too small to make a share or a unit of Favor.
+        assert_eq!(pool_deposit(200, 300_000, 200, 1), None);
+        assert_eq!(pool_deposit(200, 0, 200, 1), None);
+    }
+
+    /// A debt the shares can cover is paid with just enough of them, rounded
+    /// up. 300 tokens / 13_333 Favor (two decimals), 200 shares, a provider
+    /// with 100 shares settled at a slice of 10_000. Their
+    /// slice is 6_666, so they owe 3_334. Paying in shares moves 51 of their
+    /// 100 (50.0 exactly, rounded up) and leaves nothing owed.
+    #[test]
+    fn pool_pays_a_settle_in_shares() {
+        assert_eq!(pool_slice(13_333, 100, 200), Some(6_666));
+        assert_eq!(pool_pay_in_shares(3_334, 100, 200, 13_333), Some((51, 0)));
+        // An exact case: 100 owed at 1 Favor per share is 100 shares.
+        assert_eq!(pool_pay_in_shares(100, 150, 200, 200), Some((100, 0)));
+    }
+
+    /// A dump past half the provider's entry: their shares cover only part,
+    /// and the rest is the shortfall. 500 tokens / 80 Favor, 200 shares, 100
+    /// of them the provider's settled at 100: slice 40, owed 60. All
+    /// 100 shares cover 40, leaving 20.
+    #[test]
+    fn pool_settle_beyond_the_shares_leaves_a_shortfall() {
+        assert_eq!(pool_slice(80, 100, 200), Some(40));
+        assert_eq!(pool_pay_in_shares(60, 100, 200, 80), Some((100, 20)));
+        assert_eq!(pool_pay_in_shares(1, 1, 200, 0), None);
+        // The shares it would take do not fit in u64: still all shares and a
+        // shortfall, not a failure. Slice of 2 at 1 per share covers 2.
+        assert_eq!(
+            pool_pay_in_shares(u64::MAX, 2, u64::MAX, u64::MAX),
+            Some((2, u64::MAX - 2))
+        );
+        // Shares that cover nothing once rounded do not move. 100,000,000 of
+        // 10,100,000,000 shares against a reserve of 100 are worth 0.99
+        // Favor, so the 100 owed is all booked and the provider keeps their
+        // shares.
+        assert_eq!(
+            pool_pay_in_shares(100, 100_000_000, 10_100_000_000, 100),
+            Some((0, 100))
+        );
+        assert_eq!(pool_pay_in_shares(1_000, 5, u64::MAX, 1), Some((0, 1_000)));
+    }
 
     #[test]
     fn hop_fee_five_percent() {
@@ -283,6 +427,20 @@ mod tests {
             try_invert_hop_fee(9_500, 0, PPM_SCALE * 5 / 100),
             Some(10_000)
         );
+    }
+
+    /// A debt rebooked at 0.65 rounds up: 3 owes 2, not 1, so two slices of
+    /// 3 cost the same as one of 6.
+    #[test]
+    fn rebooked_debt_rounds_up() {
+        let rate = RATE_SCALE * 65 / 100;
+        assert_eq!(try_apply_rate(3, 0, rate), Some(1));
+        assert_eq!(try_apply_rate_up(3, rate), Some(2));
+        assert_eq!(try_apply_rate_up(6, rate), Some(4));
+        assert_eq!(try_apply_rate_up(1, rate), Some(1));
+        assert_eq!(try_apply_rate_up(20, rate), Some(13));
+        assert_eq!(try_apply_rate_up(0, rate), None);
+        assert_eq!(try_apply_rate_up(u64::MAX, RATE_SCALE * 2), None);
     }
 
     #[test]
@@ -314,11 +472,88 @@ mod tests {
         assert_eq!(try_exchange_rates(1_000_000_000_001, 0), None);
     }
 
+    /// A probe that prices `first..=last` with `price`. Inputs below `first`
+    /// round to nothing, and inputs above `last` are past the cap.
+    fn priced_between(
+        first: u64,
+        last: u64,
+        price: impl Fn(u64) -> u64,
+    ) -> impl FnMut(u64) -> Result<u64, Unpriced> {
+        move |x| {
+            if x < first {
+                Err(Unpriced::TooSmall)
+            } else if x > last {
+                Err(Unpriced::OverCap)
+            } else {
+                Ok(price(x))
+            }
+        }
+    }
+
+    /// Inputs below the first priced one round to nothing. A search that
+    /// jumps from there straight past the target must still find it.
+    #[test]
+    fn smallest_input_skips_inputs_that_round_to_nothing() {
+        // 1 rounds to nothing, 2 gives 1.
+        assert_eq!(
+            smallest_input_for_output(1, priced_between(2, u64::MAX, |x| x / 2)),
+            Some(2)
+        );
+        // Nothing below 3; doubling jumps from 2 to 4.
+        assert_eq!(
+            smallest_input_for_output(3, priced_between(3, u64::MAX, |x| x)),
+            Some(3)
+        );
+        // Nothing below 5, then x - 4: the answer is 4 + target.
+        for target in 1..40 {
+            assert_eq!(
+                smallest_input_for_output(target, priced_between(5, u64::MAX, |x| x - 4)),
+                Some(4 + target),
+                "target {target}"
+            );
+        }
+        // A cap still bounds the search: priced up to 10, capped above.
+        assert_eq!(
+            smallest_input_for_output(8, priced_between(1, 10, |x| x)),
+            Some(8)
+        );
+        assert_eq!(
+            smallest_input_for_output(11, priced_between(1, 10, |x| x)),
+            None
+        );
+    }
+
+    /// A 1,030 fixed fee and a 2,000 cap price only 1,031 to 2,000. Neither
+    /// 1,024 nor 2,048 prices, so the search has to look between them.
+    #[test]
+    fn smallest_input_finds_inputs_priced_only_between_two_powers_of_two() {
+        let probe = || priced_between(1_031, 2_000, |x| x - 1_030);
+        assert_eq!(smallest_input_for_output(1, probe()), Some(1_031));
+        assert_eq!(smallest_input_for_output(500, probe()), Some(1_530));
+        assert_eq!(smallest_input_for_output(970, probe()), Some(2_000));
+        assert_eq!(smallest_input_for_output(971, probe()), None);
+        // A single priced input, as when an FX offer has its fee plus one left.
+        assert_eq!(
+            smallest_input_for_output(7, priced_between(1_500, 1_500, |_| 7)),
+            Some(1_500)
+        );
+        assert_eq!(
+            smallest_input_for_output(8, priced_between(1_500, 1_500, |_| 7)),
+            None
+        );
+    }
+
     #[test]
     fn spread_premium_and_haircut() {
         assert_eq!(try_apply_spread(10_000, 0, 50_000), Some(9_500));
         assert_eq!(try_apply_spread(10_000, 0, -50_000), Some(10_500));
         assert_eq!(try_apply_spread(100, 100, 0), None);
+        assert_eq!(try_apply_markup(10_000, 0, 50_000), Some(10_500));
+        assert_eq!(try_apply_markup(101, 100, 0), Some(201));
+        // The percent rounds up: 1 at +5% is 1.05, so 2.
+        assert_eq!(try_apply_markup(1, 0, 50_000), Some(2));
+        assert_eq!(try_apply_markup(10_000, 0, -50_000), Some(9_500));
+        assert_eq!(try_apply_markup(u64::MAX, 1, 0), None);
         assert_eq!(try_apply_rate(50, 50, RATE_SCALE), None);
     }
 

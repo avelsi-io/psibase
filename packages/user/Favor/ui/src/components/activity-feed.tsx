@@ -15,11 +15,13 @@ import {
     formatWhen,
     isAlertEvent,
     isIncomingActivity,
+    isNetworkBuy,
     kindLabel,
     mergeForwarded,
     type ActivityFilter,
 } from "@/lib/activity";
 import { displayAmount } from "@/lib/amount";
+import type { ActivityEvent } from "@/lib/graphql";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { cn } from "@shared/lib/utils";
@@ -101,6 +103,13 @@ export function ActivityFeed({
     const { data: user } = useCurrentUser();
     const { symbolOf, precisionOf } = useAssetMap();
     const { label } = useFavorContacts("/accounts");
+    // Who a row is with. A token buy through the network names no one.
+    const withLabel = (e: ActivityEvent) =>
+        isNetworkBuy(e, user ?? "")
+            ? "Network"
+            : !isNamedAccount(e.counterparty)
+              ? "Anyone"
+              : label(e.counterparty);
     const feed = useActivityFeed();
     const withParty = useActivityWith(counterparty);
     const { data: fetched = [], isLoading, isError } = counterparty
@@ -233,9 +242,7 @@ export function ActivityFeed({
                                     ) : null}
                                     <div className="mt-2 flex items-baseline justify-between gap-2">
                                         <span className="truncate text-sm font-medium">
-                                            {!isNamedAccount(e.counterparty)
-                                                ? "Anyone"
-                                                : label(e.counterparty)}
+                                            {withLabel(e)}
                                         </span>
                                         <span className="font-mono text-sm whitespace-nowrap tabular-nums">
                                             {displayAmount(amountValue)}{" "}
@@ -261,7 +268,6 @@ export function ActivityFeed({
                                     <TableHead className="text-right">
                                         Amount
                                     </TableHead>
-                                    <TableHead>Kind</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -304,11 +310,19 @@ export function ActivityFeed({
                                                 {formatWhen(e.blockTime) ||
                                                     "—"}
                                             </TableCell>
-                                            <TableCell className="min-w-[16rem]">
-                                                <EventTitle
-                                                    title={title}
-                                                    alert={alert}
-                                                />
+                                            <TableCell className="min-w-[12rem] whitespace-normal">
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <EventTitle
+                                                        title={title}
+                                                        alert={alert}
+                                                    />
+                                                    <KindBadge
+                                                        kind={e.kind}
+                                                        alert={alert}
+                                                        incoming={incoming}
+                                                        className="shrink-0"
+                                                    />
+                                                </div>
                                                 <p
                                                     className={cn(
                                                         "text-xs",
@@ -320,23 +334,12 @@ export function ActivityFeed({
                                                     {detail}
                                                 </p>
                                             </TableCell>
-                                            <TableCell className="font-medium">
-                                                {!isNamedAccount(
-                                                    e.counterparty,
-                                                )
-                                                    ? "Anyone"
-                                                    : label(e.counterparty)}
+                                            <TableCell className="font-medium whitespace-normal">
+                                                {withLabel(e)}
                                             </TableCell>
                                             <TableCell className="text-right font-mono text-sm whitespace-nowrap">
                                                 {displayAmount(amountValue)}{" "}
                                                 {symbolOf(amountAssetId)}
-                                            </TableCell>
-                                            <TableCell>
-                                                <KindBadge
-                                                    kind={e.kind}
-                                                    alert={alert}
-                                                    incoming={incoming}
-                                                />
                                             </TableCell>
                                         </TableRow>
                                     );

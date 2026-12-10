@@ -30,6 +30,12 @@ pub enum ActivityKind {
     PathDraw,
     PathPay,
     PleaseBook,
+    /// A provider adds tokens to someone's token pool.
+    PoolAdd,
+    /// A provider's share of a token pool is settled with its owner.
+    PoolSettle,
+    /// A provider takes tokens out of a token pool.
+    PoolWithdraw,
     /// Taker sells tokens into a pool.
     RelayIn,
     /// Taker draws Favor and receives tokens from a pool.
@@ -59,6 +65,9 @@ impl ActivityKind {
             Self::PathDraw => "path_draw",
             Self::PathPay => "path_pay",
             Self::PleaseBook => "please_book",
+            Self::PoolAdd => "pool_add",
+            Self::PoolSettle => "pool_settle",
+            Self::PoolWithdraw => "pool_withdraw",
             Self::RelayIn => "relay_in",
             Self::RelayOut => "relay_out",
             Self::ReqCancel => "req_cancel",
@@ -109,11 +118,16 @@ pub(crate) fn now() -> TimePointSec {
         .seconds()
 }
 
+/// Live at `now`: `expires_at` of 0 never expires, and the expiry second
+/// itself is still live.
+pub(crate) fn live_at(expires_at: TimePointSec, now: i64) -> bool {
+    expires_at.seconds == 0 || now <= expires_at.seconds
+}
+
+/// [`live_at`] the current block. A row that never expires skips the
+/// block-time call.
 pub(crate) fn expires_live(expires_at: TimePointSec) -> bool {
-    if expires_at.seconds == 0 {
-        return true;
-    }
-    now().seconds <= expires_at.seconds
+    expires_at.seconds == 0 || live_at(expires_at, now().seconds)
 }
 
 /// `out = (in - fee_fixed) * rate / RATE_SCALE`.
@@ -150,17 +164,6 @@ pub(crate) fn apply_spread(amount_in: Quantity, fee_fixed: Quantity, spread_ppm:
                 "spread must be between -100% and 100%"
             );
             panic!("spread reduced amount to zero")
-        })
-}
-
-/// Smallest `in` such that [`apply_rate`] ≥ `amount_out`.
-pub(crate) fn invert_rate(amount_out: Quantity, fee_fixed: Quantity, rate: u64) -> Quantity {
-    crate::math::try_invert_rate(amount_out.value, fee_fixed.value, rate)
-        .map(Quantity::new)
-        .unwrap_or_else(|| {
-            assert!(amount_out.value > 0, "invert rate output must be positive");
-            assert!(rate > 0, "fx_rate must be positive");
-            panic!("invert fx overflow")
         })
 }
 
@@ -246,6 +249,35 @@ pub fn emit_pair_activity(
     if party_a != party_b {
         write(party_b, party_a);
     }
+}
+
+/// Emit one history row, on `account` alone.
+///
+/// [`emit_pair_activity`] gives both parties a row. This is for an event the
+/// two sides are told about differently: a token buy routed through the
+/// network names the buyer to the pool's owner, and nobody to the buyer.
+pub fn emit_activity_row(
+    actor: AccountNumber,
+    account: AccountNumber,
+    counterparty: AccountNumber,
+    asset_id: u16,
+    kind: ActivityKind,
+    amount: Quantity,
+    memo: &str,
+) {
+    let precision = Asset::get_assert(asset_id).precision;
+    crate::Wrapper::emit().history().activity(
+        account,
+        counterparty,
+        asset_id,
+        kind.as_str().to_string(),
+        Decimal::new(amount, precision).to_string(),
+        Decimal::new(Quantity::new(0), precision).to_string(),
+        asset_id,
+        actor,
+        0,
+        memo.to_string(),
+    );
 }
 
 /// One path hop. `payer` started the path. Memo is the hop debtor.

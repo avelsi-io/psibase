@@ -25,7 +25,7 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
-} from "@shared/shadcn/ui/dialog";
+} from "@/components/ui/dialog";
 
 export type RequestPrefill = {
     kind?: number;
@@ -42,12 +42,12 @@ function isKnownKind(kind: number | undefined): kind is number {
 function kindHelp(kind: number, lockedParty?: string): string {
     if (kind === REQUEST_PLEASE_BOOK) {
         return lockedParty
-            ? `Ask ${lockedParty} to record a deposit from you, for something you already gave them. Only they can record it.`
-            : "Ask someone to record a deposit from you, for something you already gave them. Only they can record it.";
+            ? `Ask ${lockedParty} to record a deposit for something you already gave them.`
+            : "Ask someone to record a deposit for something you already gave them.";
     }
     return lockedParty
-        ? `Ask ${lockedParty} to path-pay you. Last hop must be you.`
-        : "Ask someone to path-pay you. Last hop must be you. Leave payer empty so anyone with a path can pay.";
+        ? `Ask ${lockedParty} to pay you along a path.`
+        : "Ask someone to pay you along a path, or leave payer empty so anyone can.";
 }
 
 function partyLabel(kind: number): string {

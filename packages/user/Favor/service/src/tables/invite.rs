@@ -7,18 +7,12 @@ use psibase::{
 use crate::tables::{
     emit_pair_activity,
     tables::{Asset, FavorInvite, FavorInviteTable, Pair},
-    ActivityKind, Connection,
+    ActivityKind, Connection, Row,
 };
 
 impl FavorInvite {
-    fn save(&self) {
-        FavorInviteTable::read_write()
-            .put(self)
-            .expect("failed to save invite");
-    }
-
     pub fn get(id: u32) -> Option<Self> {
-        FavorInviteTable::read().get_index_pk().get(&id)
+        Self::by_pk(&id)
     }
 
     pub fn get_assert(id: u32) -> Self {
@@ -180,7 +174,7 @@ impl FavorInvite {
             (self.inviter, "Invite refund".into()),
             refund,
         );
-        FavorInviteTable::read_write().erase(&self.id);
+        self.erase();
     }
 
     fn debit_then_credit(from: (AccountNumber, Memo), to: (AccountNumber, Memo), amount: Quantity) {

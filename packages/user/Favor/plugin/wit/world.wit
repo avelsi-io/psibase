@@ -179,8 +179,8 @@ interface api {
 
     /// Buy claims on `debtor` from `seller` under seller's **sell** offer.
     /// `max-cost` is the cap you sign on the claim you will owe the seller.
-    /// A positive bound rejects a replaced offer that costs more. Zero does
-    /// not cap. New exposure needs your credit line to `debtor` and is
+    /// It rejects a replaced offer that costs more, and zero is refused.
+    /// New exposure needs your credit line to `debtor` and is
     /// capped by that line. The cost is a 0% draw on the seller's credit
     /// line to you, capped by what they already owe you plus that line's
     /// headroom. A cost that only pays down what they owe you needs no line.
@@ -343,9 +343,13 @@ interface api {
     ) -> result<_, error>;
 
     /// Pay the oldest due period. `route` is a fresh sealed quote from the
-    /// stored payer to the stored payee. Caller is the payer or the payee.
-    /// When the payee runs it, the route must start at the payee, an account
-    /// the payer has a line to or owes, or an account that owes the payer.
+    /// stored payer to the stored payee, starting and ending in the series
+    /// asset. Hops between may convert. Caller is the payer or the payee.
+    /// The payer quotes exact-out: she pays the fees, up to max-spend. The
+    /// payee quotes exact-in for the amount: the payer sends exactly that and
+    /// the payee receives it less fees. The payee's route must start at the
+    /// payee, an account the payer has a line to, or an account that owes the
+    /// payer.
     run-pay-auth: func(id: u32, route: string) -> result<_, error>;
 
     /// Delete a repeating payment. Payer or payee. `force-cancel` false
@@ -425,8 +429,56 @@ interface api {
         reserve-tokens: string,
     ) -> result<_, error>;
 
-    /// Delete the sender's token relay. Tokens still in the pair return to the sender.
+    /// Delete the sender's token relay. Other providers are settled first,
+    /// with what they owe booked as a debt, and paid all their tokens. The
+    /// tokens left return to the sender.
     remove-token-relay: func(asset-id: u16, token-id: u32) -> result<_, error>;
+
+    /// Let accounts the sender has lined add tokens to the sender's token
+    /// pool, or stop new adds. Providers already in stay in.
+    set-pool-open: func(asset-id: u16, token-id: u32, open: bool) -> result<_, error>;
+
+    /// Add `amount-tokens` (human decimal) to `owner`'s token pool for
+    /// shares, at its price. The tokens come from the sender's credit to
+    /// Favor, which the UI makes first. `min-shares` is a raw integer.
+    /// `max-favor` (human decimal of the pool's asset) caps the Favor slice
+    /// the new shares start at.
+    add-pool-liquidity: func(
+        owner: string,
+        asset-id: u16,
+        token-id: u32,
+        amount-tokens: string,
+        min-shares: string,
+        max-favor: string,
+    ) -> result<_, error>;
+
+    /// Settle `provider`'s stake in `owner`'s pool; the sender is one of
+    /// them. The owner settling books a debt. The provider settling pays in
+    /// shares, at most `max-shares` (raw integer), with at most `max-debt`
+    /// (human decimal of the pool's asset) booked for what they do not cover.
+    settle-pool: func(
+        owner: string,
+        provider: string,
+        asset-id: u16,
+        token-id: u32,
+        max-shares: string,
+        max-debt: string,
+    ) -> result<_, error>;
+
+    /// Take up to `shares` (raw integer) of the sender's stake in `owner`'s
+    /// pool out as tokens. A provider settles their whole stake first, moving
+    /// at most `max-settle-shares` (raw) and booking at most
+    /// `max-settle-debt` (human decimal of the pool's asset). `min-tokens`
+    /// (human decimal) floors the tokens paid.
+    remove-pool-liquidity: func(
+        owner: string,
+        asset-id: u16,
+        token-id: u32,
+        shares: string,
+        max-settle-shares: string,
+        max-settle-debt: string,
+        min-tokens: string,
+    ) -> result<_, error>;
 
     /// Draw Favor on `owner`'s relay and receive tokens from their pair.
     /// The curve prices `amount-favor`. A live global forward on that IOU
