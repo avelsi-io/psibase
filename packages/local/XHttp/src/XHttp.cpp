@@ -578,7 +578,7 @@ void XHttp::log(LogMessage::Severity severity, std::string msg)
 {
    socketSend(SocketRow::log,
               psio::to_frac(LogMessage{
-                  .message = std::move(msg), .severity = severity, .service = getSender()}));
+                  .severity = severity, .message = std::move(msg), .service = getSender()}));
 }
 
 std::string XHttp::rootHost(psio::view<const std::string> host)

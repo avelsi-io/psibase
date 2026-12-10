@@ -85,6 +85,8 @@ namespace SystemService
           * `data:` for generated identicons and inline app icons
           * `profiles.{{root}}/avatar/` (prefix match) for user avatars,
             served by the profiles service
+          * `tokens.{{root}}/icon/` (prefix match) for token icons,
+            served by the tokens service
           * `branding.{{root}}` for the network logo
         connect-src:
           * `'self'` covers the app's own /graphql and RPC endpoints, the
@@ -102,18 +104,18 @@ namespace SystemService
           * `'self'` blocks cross-origin embedding (clickjacking defense);
             prompt pages override this to allow the supervisor
       */
-      const std::string DEFAULT_CSP_HEADER =                //
-          "default-src 'self';"                             //
-          "script-src 'self';"                              //
-          "style-src 'self' 'unsafe-inline';"               //
-          "img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};"  //
-          "font-src 'self';"                                //
+      const std::string DEFAULT_CSP_HEADER =   //
+          "default-src 'self';"                //
+          "script-src 'self';"                 //
+          "style-src 'self' 'unsafe-inline';"  //
+          "img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};"  //
+          "font-src 'self';"                                       //
           "connect-src 'self' profiles.{{root}} tokens.{{root}};"  //
-          "frame-src supervisor.{{root}};"                  //
-          "frame-ancestors 'self';"                         //
-          "base-uri 'none';"                                //
-          "form-action 'self';"                             //
-          "object-src 'none';"                              //
+          "frame-src supervisor.{{root}};"                         //
+          "frame-ancestors 'self';"                                //
+          "base-uri 'none';"                                       //
+          "form-action 'self';"                                    //
+          "object-src 'none';"                                     //
           ;
 
       // Root domain for CSP host sources: rootHost + optional port.
@@ -326,7 +328,7 @@ namespace SystemService
                decRef(tables, refsTable, prev->contentHash);
                auto refs = refsTable.get(contentHash)
                                .value_or(SitesDataRefRow{.hash = contentHash, .refs = 0});
-               exists = refs.refs > 0;
+               exists    = refs.refs > 0;
                ++refs.refs;
                refsTable.put(refs);
             }
@@ -338,9 +340,9 @@ namespace SystemService
          else
          {
             auto            refsTable = tables.open<SitesDataRefTable>();
-            SitesDataRefRow refs      = refsTable.get(contentHash)
+            SitesDataRefRow refs = refsTable.get(contentHash)
                                        .value_or(SitesDataRefRow{.hash = contentHash, .refs = 0});
-            exists = refs.refs > 0;
+            exists               = refs.refs > 0;
             ++refs.refs;
             refsTable.put(refs);
          }
@@ -415,6 +417,36 @@ namespace SystemService
          return content;
       }
 
+      // Whether the client prefers HTML over the plain-text 404. Subresource loads, fetch(), and CLI
+      // clients send */* or no Accept header, which weighs both equally, so they get plain text.
+      bool prefersHtml(const HttpRequest& request)
+      {
+         return acceptWeight(request.headers, "text", "html") >
+                acceptWeight(request.headers, "text", "plain");
+      }
+
+      // The page to serve, with a 404 status, when a request matches none of `account`'s content
+      std::optional<SitesContentRow> getDefaultPage(const psibase::AccountNumber& account,
+                                                    const HttpRequest&            request)
+      {
+         if (!prefersHtml(request) || account == Sites::service ||
+             account == HttpServer::commonApiService || getProxy(account))
+         {
+            return std::nullopt;
+         }
+
+         auto index =
+             Sites::Tables{getReceiver(), KvMode::read}.open<SitesContentTable>().getIndex<0>();
+
+         if (index.get(SitesContentKey{account, "/index.html"}))
+         {
+            return std::nullopt;
+         }
+
+         return index.get(
+             SitesContentKey{HttpServer::commonApiService, std::string(Sites::defaultPage)});
+      }
+
       std::vector<char> getRawData(const SitesContentRow& row)
       {
          auto table = Sites::Tables{Sites::service, KvMode::read}.open<SitesDataTable>();
@@ -458,7 +490,13 @@ namespace SystemService
          Tables tables{getReceiver(), KvMode::read};
          auto   target = request.path();
 
-         auto content = getContentRow(account, target);
+         auto content  = getContentRow(account, target);
+         bool notFound = false;
+         if (!content)
+         {
+            content  = getDefaultPage(account, request);
+            notFound = content.has_value();
+         }
 
          if (content)
          {
@@ -466,7 +504,7 @@ namespace SystemService
                 getCspHeader(content, content->account, cspRootDomain(rootHost, request));
             auto etag = psio::hex(content->contentHash.data(), content->contentHash.data() + 8);
 
-            if (useCache(content->account) && shouldCache(request, etag))
+            if (!notFound && useCache(content->account) && shouldCache(request, etag))
             {
                // https://issues.chromium.org/issues/40132719
                // Chrome bug - Devtools still shows 200 status code sometimes
@@ -480,14 +518,23 @@ namespace SystemService
             }
 
             auto reply = HttpReply{
+                .status      = notFound ? HttpStatus::notFound : HttpStatus::ok,
                 .contentType = content->contentType,
                 .headers     = {{"Content-Security-Policy", cspHeader},
                                 {"Cache-Control", "no-cache"},
-                                {"ETag", etag},
                                 {"Access-Control-Allow-Origin", "*"},
                                 {"Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"},
                                 {"Access-Control-Allow-Headers", "*"}},
             };
+
+            if (notFound)
+            {
+               reply.headers.push_back({"Vary", "Accept"});
+            }
+            else
+            {
+               reply.headers.push_back({"ETag", etag});
+            }
 
             if (request.method != "HEAD")
             {
@@ -642,11 +689,11 @@ namespace SystemService
    {
       auto table = Tables{}.open<SiteConfigTable>();
       auto row   = table.get(getSender())
-                     .value_or(SiteConfigRow{
-                         .account = getSender(),
-                         .spa     = enable,
-                     });
-      row.spa = enable;
+                       .value_or(SiteConfigRow{
+                           .account = getSender(),
+                           .spa     = enable,
+                       });
+      row.spa    = enable;
       table.put(row);
    }
 
@@ -775,15 +822,16 @@ namespace SystemService
       struct SiteConfig
       {
          psibase::AccountNumber account;
-         bool                   spa       = false;
-         bool                   cache     = true;
-         std::string            globalCsp = "";
-         std::string            proxy     = "";
+         bool                   spa          = false;
+         bool                   cache        = true;
+         std::string            globalCsp    = "";
+         std::string            proxyAccount = "";
       };
-      PSIO_REFLECT(SiteConfig, account, spa, cache, globalCsp)
+      PSIO_REFLECT(SiteConfig, account, spa, cache, globalCsp, proxyAccount)
 
       struct Query
       {
+         PSIO_SKIP_REFLECT
          AccountNumber service;
 
          auto getDefaultCsp() const -> std::string { return DEFAULT_CSP_HEADER; }
@@ -796,11 +844,12 @@ namespace SystemService
             // Get the site config, or return a default
             auto record = tables.open<SiteConfigTable>().get(account).value_or(
                 SiteConfigRow{.account = account});
-            return SiteConfig{.account   = record.account,
-                              .spa       = record.spa,
-                              .cache     = record.cache,
-                              .globalCsp = record.globalCsp.value_or(""),
-                              .proxy     = record.proxyAccount ? record.proxyAccount->str() : ""};
+            return SiteConfig{
+                .account      = record.account,
+                .spa          = record.spa,
+                .cache        = record.cache,
+                .globalCsp    = record.globalCsp.value_or(""),
+                .proxyAccount = record.proxyAccount ? record.proxyAccount->str() : ""};
          }
 
          /// Gets all file properties for a given site
@@ -820,8 +869,8 @@ namespace SystemService
          }
 
          /// Gets the file properties for a given site and path
-         auto getContentAt(AccountNumber account,
-                           std::string   path) const -> std::optional<SitesContentRow>
+         auto getContentAt(AccountNumber account, std::string path) const
+             -> std::optional<SitesContentRow>
          {
             auto row = SystemService::getContentRow(account, normalizeTarget(path));
             if (!row)
