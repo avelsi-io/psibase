@@ -4,9 +4,10 @@ mod helpers;
 use helpers::*;
 
 use bindings::exports::auth_recover::plugin::{
-    actions::Guest as Actions, keyvault::Guest as KeyVault,
+    actions::Guest as Actions, keyvault::Guest as KeyVault, session::Guest as Session,
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
+use psibase_plugin::host::client;
 
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::transact::plugin::api as Transact;
@@ -59,6 +60,23 @@ impl HookUserAuth for AuthRecoverPlugin {
         let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
         let signature = HostCrypto::sign(&transaction_hash, &public_key)?;
         Ok(Some(Proof { signature }))
+    }
+}
+
+impl Session for AuthRecoverPlugin {
+    fn import_credential(
+        account_name: String,
+        private_key: HostTypes::Pem,
+    ) -> Result<(), HostTypes::Error> {
+        if client::get_sender() != "host" {
+            return Err(ErrorType::Unauthorized("session::import_credential").into());
+        }
+
+        if !can_authorize(&private_key, &account_name)? {
+            return Err(ErrorType::AuthorizationFailed(&account_name).into());
+        }
+        HostCrypto::import_key(&private_key)?;
+        Ok(())
     }
 }
 

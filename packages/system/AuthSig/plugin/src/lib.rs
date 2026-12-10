@@ -9,6 +9,7 @@ mod types;
 use trust::*;
 
 // Other plugins
+use bindings::host::client::api as Client;
 use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::host::types::types as HostTypes;
 use bindings::host::types::types::{Keypair, Pem};
@@ -17,7 +18,7 @@ use bindings::transact::plugin::api as Transact;
 // Exported interfaces
 use bindings::exports::auth_sig::plugin::{
     actions::Guest as Actions, api::Guest as Api, keyvault::Guest as KeyVault,
-    queries::Guest as Queries,
+    queries::Guest as Queries, session::Guest as Session,
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -76,6 +77,20 @@ impl HookUserAuth for AuthSig {
         let public_key = HostCrypto::to_der(&get_pubkey(&account_name)?)?;
         let signature = AuthSig::sign(transaction_hash, public_key)?;
         Ok(Some(Proof { signature }))
+    }
+}
+
+impl Session for AuthSig {
+    fn import_credential(account_name: String, private_key: Pem) -> Result<(), HostTypes::Error> {
+        if Client::get_sender() != "host" {
+            return Err(Unauthorized("session::import_credential".to_string()).into());
+        }
+
+        if !helpers::can_authorize(&private_key, &account_name)? {
+            return Err(AuthorizationFailed(account_name).into());
+        }
+        HostCrypto::import_key(&private_key)?;
+        Ok(())
     }
 }
 
@@ -169,16 +184,11 @@ impl Api for AuthSig {
             panic!("Auth failure: {}", e.message);
         }
 
-        let Ok(specified_pubkey) = Self::pub_from_priv(private_key) else {
-            println!("Failed to convert specified private key to public key.");
-            return false;
-        };
-        let Ok(actual_pubkey) = get_pubkey(&account_name) else {
-            println!("Failed to retrieve public key for specified account");
-            return false;
-        };
-
-        specified_pubkey == actual_pubkey
+        // WIT api::can-authorize returns bool, so verification errors map to false.
+        helpers::can_authorize(&private_key, &account_name).unwrap_or_else(|e| {
+            println!("Failed to verify authorization: {}", e.message);
+            false
+        })
     }
 }
 

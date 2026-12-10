@@ -9,6 +9,7 @@ world impl {
 
     include transact:plugin/hook-user-auth;
 
+    export session;
     export keyvault;
     export actions;
     export api;
