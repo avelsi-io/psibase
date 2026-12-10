@@ -61,4 +61,23 @@ describe("wasmFromUrlOnce and prefetchWasm", () => {
         expect(second).toEqual(bytes);
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
+
+    it("automatically retries once on transient network/DNS errors", async () => {
+        vi.useFakeTimers();
+        const bytes = new Uint8Array([9, 8, 7]);
+        fetchMock
+            .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+            .mockResolvedValueOnce({
+                ok: true,
+                arrayBuffer: async () => bytes.buffer,
+            });
+
+        const url = "http://auth-sig.psibase.localhost:8080/dns-blip.wasm";
+        const promise = wasmFromUrlOnce(url);
+        await vi.advanceTimersByTimeAsync(150);
+
+        expect(await promise).toEqual(bytes);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        vi.useRealTimers();
+    });
 });

@@ -3,19 +3,31 @@ import { postGraphQLGetJson, siblingUrl } from "@psibase/common-lib";
 import { loadBasic } from "./component-loading";
 import { DownloadFailed } from "./errors";
 
-export const wasmFromUrl = async (url: string) => {
+const WASM_FETCH_ATTEMPTS = 2;
+const WASM_RETRY_DELAY_MS = 150;
+
+export const wasmFromUrl = async (url: string): Promise<Uint8Array> => {
     let headers: [string, string][] = [];
     if (queryToken) {
         headers = [["Authorization", `Bearer ${queryToken}`]];
     }
-    return fetch(url, {
-        headers,
-    })
-        .then((res) => {
-            if (!res.ok) throw new DownloadFailed(url);
-            return res.arrayBuffer();
-        })
-        .then((buffer) => new Uint8Array(buffer));
+    for (let attempt = 0; attempt < WASM_FETCH_ATTEMPTS; attempt++) {
+        let res: Response;
+        try {
+            res = await fetch(url, { headers });
+        } catch (err) {
+            if (attempt + 1 >= WASM_FETCH_ATTEMPTS) {
+                throw err;
+            }
+            await new Promise((resolve) =>
+                setTimeout(resolve, WASM_RETRY_DELAY_MS * (attempt + 1)),
+            );
+            continue;
+        }
+        if (!res.ok) throw new DownloadFailed(url);
+        return new Uint8Array(await res.arrayBuffer());
+    }
+    throw new DownloadFailed(url);
 };
 
 // Every plugin's wasm is requested once per page. A download started early

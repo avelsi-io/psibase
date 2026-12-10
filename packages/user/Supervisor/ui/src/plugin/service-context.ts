@@ -258,6 +258,17 @@ export class ServiceContext {
             this.services,
         );
         this.plugins.push(p);
+        // Evict a plugin if fetch/parse/compile fails so subsequent calls retry
+        // cleanly instead of reusing a permanently rejected Plugin instance.
+        const evict = () => {
+            const idx = this.plugins.indexOf(p);
+            if (idx !== -1) {
+                this.plugins.splice(idx, 1);
+            }
+        };
+        p.fetched.catch(evict);
+        p.parsed.catch(evict);
+        p.ready.catch(evict);
         return { plugin: p, new: true };
     }
 
