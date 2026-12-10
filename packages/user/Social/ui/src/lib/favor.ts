@@ -1,10 +1,11 @@
 import { z } from "zod";
 
-import { decimalToRaw, rawToDecimal } from "@/lib/amount";
+import { decimalToRaw, rawToDecimal, rawToNumber } from "@/lib/amount";
 import { type FavorPayment, favorGraphql } from "@/lib/plugin";
 
-/** Extra Favor paid on top of the curve, so a pool that moves a little still fills. */
+/** Extra slippage floor on cash-out so a pool that moves a little still fills. */
 const SLIPPAGE_PPM = 10_000n;
+const SWAP_MAX_HOPS = 8;
 
 const zAsset = z.object({
     id: z.number(),
@@ -22,12 +23,21 @@ const zPool = z.object({
 });
 type Pool = z.infer<typeof zPool>;
 
-const zQuote = z.object({
-    route: z.string(),
-    amountIn: z.string(),
-    amountOut: z.string(),
-    hopCount: z.number(),
+const zSwapPair = z.object({
+    assetId: z.number(),
+    tokenId: z.number(),
 });
+
+const zSwapPlan = z.object({
+    sell: z.boolean(),
+    route: z.string().nullable(),
+    hopCount: z.number(),
+    amountIn: z.string(),
+    owed: z.string(),
+    tokens: z.string(),
+    owner: z.string().nullable(),
+});
+type TokenSwapPlan = z.infer<typeof zSwapPlan>;
 
 export async function fetchFavorAssets(): Promise<FavorAsset[]> {
     const data = await favorGraphql<unknown>(`{ assets { id symbol precision } }`);
@@ -71,30 +81,19 @@ export type TokenPool = {
     reserveTokens: bigint;
 };
 
-/**
- * Pools that sell `tokenId`, for `user`.
- *
- * `pay` is the deepest pool `user` can buy from. Favor cannot route a payment
- * from an account to itself, so a pool `user` owns is never `pay`. `price` is
- * the pool prices are quoted from: `pay`, or else `user`'s own pool, whose
- * price is still what their tokens are worth. `others` is every pool `user`
- * does not own, deepest first.
- */
-export type TokenPools = { price: TokenPool; pay: TokenPool | null; others: TokenPool[] };
-
-export async function fetchPools(
+async function fetchOwnPool(
     user: string,
     tokenId: number,
     tokenPrecision: number,
     assets: FavorAsset[],
-): Promise<TokenPools | null> {
+): Promise<TokenPool | null> {
     const data = await favorGraphql<unknown>(
-        `{ tokenRelays { owner assetId tokenId reserveFavor tokenReserve } }`,
+        `{ tokenRelays(owner: ${JSON.stringify(user)}) { owner assetId tokenId reserveFavor tokenReserve } }`,
     );
     const pools = z
         .object({ tokenRelays: zPool.array() })
         .parse(data)
-        .tokenRelays.filter((p: Pool) => p.tokenId === tokenId)
+        .tokenRelays.filter((p: Pool) => p.tokenId === tokenId && p.owner === user)
         .flatMap((p: Pool) => {
             const asset = assets.find((a) => a.id === p.assetId);
             if (!asset) return [];
@@ -109,25 +108,141 @@ export async function fetchPools(
         })
         .filter((p) => p.reserveFavor > 0n && p.reserveTokens > 0n)
         .sort((a, b) => (a.reserveTokens > b.reserveTokens ? -1 : 1));
-    const others = pools.filter((p) => p.owner !== user);
-    const pay = others[0] ?? null;
-    const price = pay ?? pools[0];
-    return price ? { price, pay, others } : null;
+    return pools[0] ?? null;
 }
 
-/** Pools priced for one cash out. The one that pays most wins. */
-const MAX_CASH_OUT_POOLS = 4;
+async function fetchSwapPairAssetIds(tokenId: number): Promise<number[]> {
+    const data = await favorGraphql<unknown>(`{ tokenSwapPairs { assetId tokenId } }`);
+    return z
+        .object({ tokenSwapPairs: zSwapPair.array() })
+        .parse(data)
+        .tokenSwapPairs.filter((p) => p.tokenId === tokenId)
+        .map((p) => p.assetId);
+}
+
+async function fetchTokenSwapPlan(p: {
+    assetId: number;
+    tokenId: number;
+    amount: string;
+    sell: boolean;
+    maxHops?: number;
+    exactOut?: boolean;
+}): Promise<TokenSwapPlan> {
+    const args = [
+        `assetId: ${p.assetId}`,
+        `tokenId: ${p.tokenId}`,
+        `amount: ${JSON.stringify(p.amount)}`,
+        `sell: ${p.sell}`,
+        `maxHops: ${p.maxHops ?? SWAP_MAX_HOPS}`,
+    ];
+    if (p.exactOut) args.push(`exactOut: true`);
+    const data = await favorGraphql<unknown>(
+        `{ tokenSwapPlan(${args.join(", ")}) { sell route hopCount amountIn owed tokens owner } }`,
+    );
+    return z.object({ tokenSwapPlan: zSwapPlan }).parse(data).tokenSwapPlan;
+}
+
+export type FavorPriceQuote = {
+    currency: FavorAsset;
+    /** Price of 1 whole token in `currency` human units. */
+    perToken: number;
+    /** True when another account's reachable pool can pay / cash out. */
+    canPayWithFavor: boolean;
+};
 
 /**
- * How to turn tokens into `target`. `direct`: sell into a pool that pays in
- * `target` (`tok_relay_in`). `routed`: sell into a pool in another asset and
- * route the proceeds to yourself in `target` (`tok_sell_path`), through
- * relays or FX offers along the way. Both are one transaction.
+ * Quotes the social token in `currency` (or the best available pool currency
+ * when `currency` is null) using Favor's `tokenSwapPlan`, so users who reach
+ * pools through middlemen work without needing a direct line to the pool owner.
+ * Falls back to the user's own pool when they run the only one.
+ */
+export async function fetchFavorPriceQuote(p: {
+    user: string;
+    tokenId: number;
+    tokenPrecision: number;
+    currency: FavorAsset | null;
+    assets: FavorAsset[];
+}): Promise<FavorPriceQuote> {
+    let target = p.currency;
+    if (!target) {
+        const [pairAssetIds, userAssetIds] = await Promise.all([
+            fetchSwapPairAssetIds(p.tokenId),
+            fetchUserAssetIds(p.user),
+        ]);
+        const preferredId =
+            pairAssetIds.find((id) => userAssetIds.has(id)) ?? pairAssetIds[0];
+        target = p.assets.find((a) => a.id === preferredId) ?? null;
+        if (!target) {
+            throw new Error("No Favor pool trades this token yet.");
+        }
+    }
+
+    const oneToken = 10n ** BigInt(p.tokenPrecision);
+    const smallToken = p.tokenPrecision >= 2 ? 10n ** BigInt(p.tokenPrecision - 2) : 1n;
+    const probes = [oneToken, smallToken, 1n].filter(
+        (v, i, arr) => v > 0n && arr.indexOf(v) === i,
+    );
+
+    let lastError: unknown;
+    for (const probeRaw of probes) {
+        try {
+            const plan = await fetchTokenSwapPlan({
+                assetId: target.id,
+                tokenId: p.tokenId,
+                amount: rawToDecimal(probeRaw, p.tokenPrecision),
+                sell: false,
+                exactOut: true,
+            });
+            const owedNum = rawToNumber(BigInt(plan.owed), target.precision);
+            const probeNum = rawToNumber(probeRaw, p.tokenPrecision);
+            return {
+                currency: target,
+                perToken: owedNum / probeNum,
+                canPayWithFavor: true,
+            };
+        } catch (e) {
+            lastError = e;
+            const msg = e instanceof Error ? e.message : String(e);
+            if (/holds that many tokens/i.test(msg)) {
+                continue;
+            }
+            break;
+        }
+    }
+
+    // No reachable external pool — check if the user owns the only pool so we
+    // can still display estimated prices from their own pool's marginal rate.
+    const own = await fetchOwnPool(p.user, p.tokenId, p.tokenPrecision, p.assets);
+    if (own) {
+        const perTokenPoolAsset =
+            rawToNumber(own.reserveFavor, own.asset.precision) /
+            rawToNumber(own.reserveTokens, p.tokenPrecision);
+        return {
+            currency: own.asset,
+            perToken: perTokenPoolAsset,
+            canPayWithFavor: false,
+        };
+    }
+
+    const msg = lastError instanceof Error ? lastError.message : String(lastError ?? "");
+    if (/no pool you can reach/i.test(msg)) {
+        throw new Error("No Favor pool trades this token yet.");
+    }
+    throw lastError instanceof Error
+        ? lastError
+        : new Error(msg || "No Favor pool trades this token yet.");
+}
+
+/**
+ * How to turn tokens into `target`. `direct`: sell into a neighbour pool that
+ * pays in `target` (`tok_relay_in`). `routed`: sell into any reachable pool
+ * and route the proceeds to yourself in `target` (`tok_sell_path`).
  */
 export type CashOutPlan =
     | {
           kind: "direct";
-          pool: TokenPool;
+          owner: string;
+          assetId: number;
           /** Raw units of `target` the pool owner will owe, after their forward fee. */
           receive: bigint;
           /** The floor that still fills, if the pool moves a little first. */
@@ -135,7 +250,6 @@ export type CashOutPlan =
       }
     | {
           kind: "routed";
-          pool: TokenPool;
           /** Raw units of `target` the route delivers. */
           receive: bigint;
           route: string;
@@ -144,167 +258,73 @@ export type CashOutPlan =
           hopCount: number;
       };
 
-async function quoteSale(pool: TokenPool, tokenId: number, tokens: bigint) {
-    const data = await favorGraphql<unknown>(
-        `{ tokenSwapQuote(owner: ${JSON.stringify(pool.owner)}, assetId: ${pool.asset.id}, tokenId: ${tokenId}, amount: "${tokens}", tokensIn: true) { owed } }`,
-    );
-    return BigInt(
-        z.object({ tokenSwapQuote: z.object({ owed: z.string() }) }).parse(data).tokenSwapQuote
-            .owed,
-    );
-}
-
-const zSellQuote = z.object({
-    quoteTokenSell: z.object({
-        route: z.object({
-            route: z.string(),
-            amountOut: z.string(),
-            minReturn: z.string(),
-            hopCount: z.number(),
-        }),
-    }),
-});
-
-/** Sell into `pool` and route the proceeds to the user in `targetId`. */
-async function quoteRoutedSale(
-    pool: TokenPool,
-    tokenId: number,
-    tokens: bigint,
-    targetId: number,
-): Promise<CashOutPlan> {
-    const data = await favorGraphql<unknown>(
-        `{ quoteTokenSell(owner: ${JSON.stringify(pool.owner)}, assetId: ${pool.asset.id}, tokenId: ${tokenId}, amount: "${tokens}", toAsset: ${targetId}) { route { route amountOut minReturn hopCount } } }`,
-    );
-    const q = zSellQuote.parse(data).quoteTokenSell.route;
+/**
+ * Plans the best cash-out for `tokens` raw tokens into `target`, via Favor's
+ * `tokenSwapPlan` (direct neighbour sale or multi-hop routed sale).
+ */
+export async function planCashOut(p: {
+    tokenId: number;
+    tokenPrecision: number;
+    tokens: bigint;
+    target: FavorAsset;
+}): Promise<CashOutPlan> {
+    const plan = await fetchTokenSwapPlan({
+        assetId: p.target.id,
+        tokenId: p.tokenId,
+        amount: rawToDecimal(p.tokens, p.tokenPrecision),
+        sell: true,
+    });
+    const receive = BigInt(plan.owed);
+    if (receive <= 0n) {
+        throw new Error("No pool or route can turn these tokens into that currency.");
+    }
+    const minRaw = receive - (receive * SLIPPAGE_PPM) / 1_000_000n;
+    if (plan.route) {
+        return {
+            kind: "routed",
+            receive,
+            route: plan.route,
+            minReturn: minRaw.toString(),
+            hopCount: plan.hopCount,
+        };
+    }
+    if (!plan.owner) {
+        throw new Error("No pool or route can turn these tokens into that currency.");
+    }
     return {
-        kind: "routed",
-        pool,
-        receive: BigInt(q.amountOut),
-        route: q.route,
-        minReturn: q.minReturn,
-        hopCount: q.hopCount,
+        kind: "direct",
+        owner: plan.owner,
+        assetId: p.target.id,
+        receive,
+        minFavor: minRaw,
     };
 }
 
 /**
- * The best way to turn `tokens` raw tokens into `targetId`, across `pools`
- * (the ones the user does not own). A pool in `targetId` is a plain sale. A
- * pool in another asset is a sale routed onward, which Favor quotes with the
- * sale's claim counted before it exists. The plan that delivers most wins.
- */
-export async function planCashOut(
-    pools: TokenPool[],
-    tokenId: number,
-    tokens: bigint,
-    targetId: number,
-): Promise<CashOutPlan> {
-    const tried = await Promise.all(
-        pools.slice(0, MAX_CASH_OUT_POOLS).map(async (pool): Promise<CashOutPlan | null> => {
-            try {
-                if (pool.asset.id === targetId) {
-                    const receive = await quoteSale(pool, tokenId, tokens);
-                    return {
-                        kind: "direct",
-                        pool,
-                        receive,
-                        minFavor: receive - (receive * SLIPPAGE_PPM) / 1_000_000n,
-                    };
-                }
-                return await quoteRoutedSale(pool, tokenId, tokens, targetId);
-            } catch {
-                return null;
-            }
-        }),
-    );
-    const best = tried
-        .filter((t): t is CashOutPlan => t !== null && t.receive > 0n)
-        .sort((a, b) => (a.receive > b.receive ? -1 : a.receive < b.receive ? 1 : 0))[0];
-    if (!best) throw new Error("No pool or route can turn these tokens into that currency.");
-    return best;
-}
-
-async function quotePath(p: {
-    from: string;
-    to: string;
-    amount: string;
-    fromAsset: number;
-    toAsset: number;
-}) {
-    const data = await favorGraphql<unknown>(
-        `{ quotePath(from: ${JSON.stringify(p.from)}, to: ${JSON.stringify(p.to)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, exactOut: true) { route amountIn amountOut hopCount } }`,
-    );
-    return z.object({ quotePath: zQuote }).parse(data).quotePath;
-}
-
-async function tokenSwapOwed(pool: TokenPool, tokenId: number, favorRaw: bigint) {
-    const data = await favorGraphql<unknown>(
-        `{ tokenSwapQuote(owner: ${JSON.stringify(pool.owner)}, assetId: ${pool.asset.id}, tokenId: ${tokenId}, amount: "${favorRaw}", tokensIn: false) { owed } }`,
-    );
-    return z
-        .object({ tokenSwapQuote: z.object({ owed: z.string() }) })
-        .parse(data).tokenSwapQuote.owed;
-}
-
-/** Pool-asset raw units the curve takes for exactly `tokens` raw tokens. */
-function favorForTokens(pool: TokenPool, tokens: bigint): bigint {
-    if (tokens >= pool.reserveTokens) {
-        throw new Error("The Favor pool does not hold that many tokens.");
-    }
-    const exact = (pool.reserveFavor * tokens) / (pool.reserveTokens - tokens) + 1n;
-    return exact + (exact * SLIPPAGE_PPM) / 1_000_000n;
-}
-
-/**
- * What one unit of the pool's asset costs in `currency`, as a ratio of raw
- * units. The same asset needs no quote.
- */
-export async function fetchFxRate(
-    user: string,
-    pool: TokenPool,
-    currency: FavorAsset,
-): Promise<number> {
-    if (currency.id === pool.asset.id) return 1;
-    const one = 10n ** BigInt(pool.asset.precision);
-    const quote = await quotePath({
-        from: user,
-        to: pool.owner,
-        amount: rawToDecimal(one, pool.asset.precision),
-        fromAsset: currency.id,
-        toAsset: pool.asset.id,
-    });
-    return Number(BigInt(quote.amountIn)) / Number(one);
-}
-
-/**
- * Plans a Favor payment that delivers exactly `tokens` raw tokens to social,
- * paid in `currency`.
+ * Plans a Favor payment that delivers at least `tokens` raw tokens to social,
+ * paid in `currency`, via Favor's `tokenSwapPlan(exactOut: true)`.
  */
 export async function planFavorPayment(p: {
-    user: string;
-    pool: TokenPool;
     currency: FavorAsset;
     tokenId: number;
     tokenPrecision: number;
     tokens: bigint;
 }): Promise<FavorPayment> {
-    const favor = favorForTokens(p.pool, p.tokens);
-    const quote = await quotePath({
-        from: p.user,
-        to: p.pool.owner,
-        amount: rawToDecimal(favor, p.pool.asset.precision),
-        fromAsset: p.currency.id,
-        toAsset: p.pool.asset.id,
+    const minTokens = rawToDecimal(p.tokens, p.tokenPrecision);
+    const plan = await fetchTokenSwapPlan({
+        assetId: p.currency.id,
+        tokenId: p.tokenId,
+        amount: minTokens,
+        sell: false,
+        exactOut: true,
     });
-    // A one-hop path books the pool owner's forward fee on top, capped by
-    // `maxOwed`. A longer path does not use it.
-    const maxOwed =
-        quote.hopCount <= 1
-            ? await tokenSwapOwed(p.pool, p.tokenId, BigInt(quote.amountIn))
-            : quote.amountIn;
+    if (!plan.route) {
+        throw new Error("No route found to buy tokens with that currency.");
+    }
     return {
-        route: quote.route,
-        amount: quote.amountIn,
-        minTokens: rawToDecimal(p.tokens, p.tokenPrecision),
-        maxOwed,
+        route: plan.route,
+        amount: plan.amountIn,
+        minTokens,
+        maxOwed: plan.owed,
     };
 }

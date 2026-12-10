@@ -41,10 +41,8 @@ export function usePaidAction<T>(p: {
                 if (!pricing || !user) {
                     throw new Error(pricingError ?? "Favor prices are not ready.");
                 }
-                if (pricing.payPool) {
+                if (pricing.canPayWithFavor) {
                     favor = await planFavorPayment({
-                        user,
-                        pool: pricing.payPool,
                         currency: pricing.currency,
                         tokenId: config.tokenId,
                         tokenPrecision: config.precision,

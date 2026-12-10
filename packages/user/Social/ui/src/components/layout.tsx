@@ -88,7 +88,7 @@ function FavorNotice() {
           ? `Favor prices are unavailable: ${error} Prices are shown in tokens.`
           : isLoading
             ? "Getting Favor prices…"
-            : pricing && !pricing.payPool
+            : pricing && !pricing.canPayWithFavor
               ? "Prices are quoted from your own pool. Favor can't sell you your own tokens, so you pay with the tokens you hold."
               : null;
     if (!message) return null;

@@ -1279,13 +1279,15 @@ mod service {
         /// sealed route carries its payee, the pool's owner, in the clear, and
         /// a direct swap leaves you owing that owner.
         ///
-        /// `sell` false buys tokens with the IOU: `amount` is the IOU, in
-        /// human decimals, and the plan carries a sealed route to the pool
-        /// for `pathCash`. Any pool you can reach through the network will do.
-        /// `sell` true sells tokens from your wallet: `amount` is tokens, and
-        /// the pool's owner will owe you the IOU, so only pools of your
-        /// immediate neighbours are used. The plan names that owner for the
-        /// action; it is not for display.
+        /// `sell` false buys tokens with the IOU: when `exactOut` is false
+        /// (default), `amount` is the IOU in human decimals; when `exactOut` is
+        /// true, `amount` is the exact token amount to buy (with a 1% curve
+        /// slippage margin). The plan carries a sealed route to the pool for
+        /// `pathCash`. Any pool you can reach through the network will do,
+        /// including cross-asset pools reached through FX.
+        /// `sell` true sells tokens from your wallet: `amount` is tokens.
+        /// Neighbour pools in the same asset use direct `tok_relay_in`; other
+        /// reachable pools route the proceeds back via `tok_sell_path`.
         async fn tokenSwapPlan(
             &self,
             assetId: u16,
@@ -1293,9 +1295,11 @@ mod service {
             amount: String,
             sell: bool,
             maxHops: Option<u8>,
+            exactOut: Option<bool>,
         ) -> Result<TokenSwapPlanView> {
             let user = self.user()?;
-            let precision = if sell {
+            let exact_out = !sell && exactOut.unwrap_or(false);
+            let precision = if sell || exact_out {
                 token_precision(tokenId)
             } else {
                 asset_precision(assetId)
@@ -1309,11 +1313,12 @@ mod service {
             let pools: Vec<(TokenRelay, u64)> = TokenRelayTable::with_service(favor::SERVICE)
                 .get_index_pk()
                 .iter()
-                .filter(|r| r.asset_id == assetId && r.token_id == tokenId && r.owner != user)
+                .filter(|r| r.token_id == tokenId && r.owner != user)
                 .map(|r| {
                     let held = pool_tokens(&r);
                     (r, held)
                 })
+                .filter(|(r, held)| r.reserve_favor.value > 0 && *held > 0)
                 .collect();
             if pools.is_empty() {
                 return Err(async_graphql::Error::new(
@@ -1322,49 +1327,63 @@ mod service {
             }
 
             if sell {
-                let mut priced: Vec<(&TokenRelay, u64)> = pools
-                    .iter()
-                    .filter_map(|(r, held)| {
-                        let favor_out =
-                            favor::math::try_swap_out(*held, r.reserve_favor.value, amount_raw, 0)?;
-                        // A pool whose forward takes the whole output cannot
-                        // fill this. Skip it; the others still can.
-                        let owed = TokenRelay::try_owed_after_forward(
-                            r.owner,
-                            assetId,
-                            Quantity::new(favor_out),
-                        )?;
-                        (owed.value > 0).then_some((r, owed.value))
-                    })
-                    .collect();
-                if priced.is_empty() {
+                let mut same_asset: Vec<(&TokenRelay, u64)> = Vec::new();
+                let mut other_asset: Vec<(&TokenRelay, u64)> = Vec::new();
+                for (r, held) in &pools {
+                    let Some(favor_out) =
+                        favor::math::try_swap_out(*held, r.reserve_favor.value, amount_raw, 0)
+                    else {
+                        continue;
+                    };
+                    // A pool whose forward takes the whole output cannot fill this.
+                    let Some(owed) = TokenRelay::try_owed_after_forward(
+                        r.owner,
+                        r.asset_id,
+                        Quantity::new(favor_out),
+                    ) else {
+                        continue;
+                    };
+                    if owed.value == 0 {
+                        continue;
+                    }
+                    if r.asset_id == assetId {
+                        same_asset.push((r, owed.value));
+                    } else {
+                        other_asset.push((r, owed.value));
+                    }
+                }
+                if same_asset.is_empty() && other_asset.is_empty() {
                     return Err(async_graphql::Error::new(
                         "no pool can fill that many tokens",
                     ));
                 }
-                priced.sort_by_key(|(_, claim)| std::cmp::Reverse(*claim));
+                same_asset.sort_by_key(|(_, claim)| std::cmp::Reverse(*claim));
+                other_asset.sort_by_key(|(_, claim)| std::cmp::Reverse(*claim));
 
                 let mut best: Option<(u64, Option<String>, u8, Option<AccountNumber>)> = None;
-                // Direct neighbour pools: no routing needed.
-                for (r, claim) in priced.iter().filter(|(r, _)| are_neighbours(user, r.owner)) {
+                // Direct neighbour pools in the target asset: no routing needed.
+                for (r, claim) in same_asset
+                    .iter()
+                    .filter(|(r, _)| are_neighbours(user, r.owner))
+                {
                     if best.as_ref().map_or(true, |b| *claim > b.0) {
                         best = Some((*claim, None, 0, Some(r.owner)));
                     }
                 }
-                // Non-neighbour pools: sell into the pool and route the IOU
-                // proceeds back to `user` through middlemen (`tok_sell_path`).
-                let max_hops = maxHops.unwrap_or(6).clamp(3, 12);
+                // Non-neighbour same-asset pools + cross-asset pools: route
+                // proceeds back to `user` in `assetId` via `tok_sell_path`.
+                let max_hops = maxHops.unwrap_or(6).clamp(2, 12);
                 let mut first_error: Option<async_graphql::Error> = None;
-                for (r, claim) in priced
+                let routed_candidates = same_asset
                     .iter()
                     .filter(|(r, _)| !are_neighbours(user, r.owner))
-                    .take(MAX_SWAP_POOLS)
-                {
-                    // Even before hop fees, a pool paying <= current best cannot win.
-                    if best.as_ref().is_some_and(|b| *claim <= b.0) {
+                    .chain(other_asset.iter())
+                    .take(MAX_SWAP_POOLS);
+                for (r, claim) in routed_candidates {
+                    if r.asset_id == assetId && best.as_ref().is_some_and(|b| *claim <= b.0) {
                         continue;
                     }
-                    match seal_token_sell_route(user, r.owner, assetId, *claim, assetId, max_hops) {
+                    match seal_token_sell_route(user, r.owner, r.asset_id, *claim, assetId, max_hops) {
                         Ok(route) => {
                             let out: u64 = match route.amountOut.parse() {
                                 Ok(v) if v > 0 => v,
@@ -1393,10 +1412,98 @@ mod service {
                 });
             }
 
-            // Price the pools that look best on their curves, then route to
-            // them. Routing is the expensive part, so only a few are tried.
             let max_hops = maxHops.unwrap_or(6).clamp(1, 12);
-            let mut ranked: Vec<&(TokenRelay, u64)> = pools.iter().collect();
+            if exact_out {
+                // Exact tokens out: find the pool whose sealed route costs the
+                // least `assetId` to deliver at least `amount_raw` tokens.
+                let mut candidates: Vec<(&TokenRelay, u64)> = pools
+                    .iter()
+                    .filter_map(|(r, held)| {
+                        if amount_raw >= *held {
+                            return None;
+                        }
+                        let exact = (r.reserve_favor.value as u128)
+                            .checked_mul(amount_raw as u128)?
+                            / (*held - amount_raw) as u128
+                            + 1;
+                        // 1% curve buffer so minor pool movement before signing still fills.
+                        let buffered = exact.checked_add(exact / 100)?;
+                        let favor_needed = u64::try_from(buffered).ok()?;
+                        Some((r, favor_needed))
+                    })
+                    .collect();
+                if candidates.is_empty() {
+                    return Err(async_graphql::Error::new(
+                        "no pool holds that many tokens",
+                    ));
+                }
+                // Try same-asset pools first (cheapest first), then cross-asset pools (deepest first).
+                candidates.sort_by_key(|(r, favor_needed)| {
+                    (r.asset_id != assetId, *favor_needed)
+                });
+                let mut first_error: Option<async_graphql::Error> = None;
+                let best = candidates
+                    .into_iter()
+                    .take(MAX_SWAP_POOLS)
+                    .filter_map(|(r, favor_needed)| {
+                        let route = match seal_route(
+                            user,
+                            user,
+                            r.owner,
+                            favor_needed,
+                            assetId,
+                            Some(r.asset_id),
+                            max_hops,
+                            true,
+                        ) {
+                            Ok(route) => route,
+                            Err(e) => {
+                                first_error.get_or_insert(e);
+                                return None;
+                            }
+                        };
+                        let amount_in: u64 = route.amountIn.parse().ok()?;
+                        let direct = route.hopCount <= 1;
+                        let owed = if direct {
+                            TokenRelay::try_owed_with_forward(
+                                r.owner,
+                                r.asset_id,
+                                Quantity::new(amount_in),
+                            )?
+                            .value
+                        } else {
+                            amount_in
+                        };
+                        Some((route, owed))
+                    })
+                    .min_by_key(|(_, owed)| *owed);
+                let (route, owed) = best.ok_or_else(|| {
+                    first_error.unwrap_or_else(|| {
+                        async_graphql::Error::new("no pool can fill that many tokens")
+                    })
+                })?;
+                return Ok(TokenSwapPlanView {
+                    sell: false,
+                    hopCount: route.hopCount,
+                    amountIn: route.amountIn,
+                    route: Some(route.route),
+                    owed: owed.to_string(),
+                    tokens: amount_raw.to_string(),
+                    owner: None,
+                });
+            }
+
+            // Exact-in buy: price same-asset pools that look best on their
+            // curves (falling back to cross-asset pools if needed), then route.
+            let same_asset_pools: Vec<&(TokenRelay, u64)> = pools
+                .iter()
+                .filter(|(r, _)| r.asset_id == assetId)
+                .collect();
+            let mut ranked: Vec<&(TokenRelay, u64)> = if !same_asset_pools.is_empty() {
+                same_asset_pools
+            } else {
+                pools.iter().collect()
+            };
             ranked.sort_by_key(|(r, held)| {
                 std::cmp::Reverse(
                     favor::math::try_swap_out(r.reserve_favor.value, *held, amount_raw, 0)
@@ -1416,7 +1523,7 @@ mod service {
                         r.owner,
                         amount_raw,
                         assetId,
-                        Some(assetId),
+                        Some(r.asset_id),
                         max_hops,
                         false,
                     ) {
@@ -1440,20 +1547,21 @@ mod service {
                     let owed = if direct {
                         TokenRelay::try_owed_with_forward(
                             r.owner,
-                            assetId,
+                            r.asset_id,
                             Quantity::new(favor_in),
                         )?
                         .value
                     } else {
-                        route.amountIn.parse().ok()?
+                        amount_raw
                     };
-                    Some((route, tokens, owed))
+                    (tokens > 0).then_some((route, owed, tokens))
                 })
-                .max_by_key(|(_, tokens, _)| *tokens);
-            let Some(best) = best else {
-                return Err(first_error.unwrap_or_else(|| async_graphql::Error::new("no path")));
-            };
-            let (route, tokens, owed) = best;
+                .max_by_key(|(_, _, tokens)| *tokens);
+            let (route, owed, tokens) = best.ok_or_else(|| {
+                first_error.unwrap_or_else(|| {
+                    async_graphql::Error::new("no pool can fill that amount")
+                })
+            })?;
             Ok(TokenSwapPlanView {
                 sell: false,
                 hopCount: route.hopCount,

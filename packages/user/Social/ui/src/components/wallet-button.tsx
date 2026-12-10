@@ -47,21 +47,18 @@ export function WalletButton({
     // while Tokens is picked.
     const target = pricing?.currency ?? null;
     const symbol = target?.symbol.toUpperCase();
-    // Every pool the user does not own: one in `target` sells directly, any
-    // other sells and routes the proceeds to `target`.
-    const pools = pricing?.otherPools ?? [];
+    const canCashOut = pricing?.canPayWithFavor ?? false;
 
     const quote = useQuery({
-        queryKey: [
-            "social",
-            "cash-out",
-            target?.id,
-            pools.map((p) => p.owner).join(","),
-            tokenId,
-            String(total),
-        ],
-        enabled: open && Boolean(target) && pools.length > 0 && tokenId !== null && total > 0n,
-        queryFn: () => planCashOut(pools, tokenId!, total, target!.id),
+        queryKey: ["social", "cash-out", target?.id, tokenId, String(total)],
+        enabled: open && Boolean(target) && canCashOut && tokenId !== null && total > 0n,
+        queryFn: () =>
+            planCashOut({
+                tokenId: tokenId!,
+                tokenPrecision: precision,
+                tokens: total,
+                target: target!,
+            }),
         refetchInterval: 15_000,
     });
 
@@ -69,10 +66,8 @@ export function WalletButton({
 
     const worth = pricing && total > 0n ? pricing.value(total) : null;
     const plan = quote.data;
-    const pool = plan?.pool ?? null;
     const receive =
         plan && target ? `${rawToDecimal(plan.receive, target.precision)} ${symbol}` : null;
-
 
     const blocked =
         total === 0n
@@ -81,7 +76,7 @@ export function WalletButton({
               ? `Cash out is unavailable: ${error}`
               : isLoading || !pricing || !target
                 ? "Finding a Favor pool…"
-                : pools.length === 0
+                : !canCashOut
                   ? "You run the only Favor pool for this token, so there is no one to cash out to."
                   : quote.error
                     ? `Cash out is unavailable: ${quote.error.message}`
@@ -90,18 +85,18 @@ export function WalletButton({
                       : null;
 
     const cashOut = async () => {
-        if (!pool || !plan || !target) return;
+        if (!plan || !target) return;
         setPending(true);
         try {
             const amount = rawToDecimal(total, precision);
             if (plan.kind === "direct") {
                 await social.cashOut(
-                    pool.owner,
-                    pool.asset.id,
+                    plan.owner,
+                    plan.assetId,
                     amount,
                     rawToDecimal(plan.minFavor, target.precision),
                 );
-                toast.success(`Cashed out. ${pool.owner} owes you ${receive} in Favor.`);
+                toast.success(`Cashed out. ${plan.owner} owes you ${receive} in Favor.`);
             } else {
                 await social.cashOutRouted(plan.route, amount, plan.minReturn);
                 toast.success(`Cashed out. You have ${receive} more in Favor.`);
@@ -158,14 +153,14 @@ export function WalletButton({
                     </p>
                 </div>
 
-                {confirming && pool && receive ? (
+                {confirming && plan && receive ? (
                     <div className="flex flex-col gap-2">
                         <p className="text-sm">
                             Sell all {formatTokens(total, precision)} for{" "}
                             <span className="font-semibold">{receive}</span>.{" "}
-                            {plan?.kind === "routed"
-                                ? `The tokens sell into ${pool.owner}'s ${pool.asset.symbol.toUpperCase()} pool and Favor routes the proceeds to you in ${symbol}, all in one go.`
-                                : `${pool.owner} will owe you that in Favor.`}
+                            {plan.kind === "routed"
+                                ? `Favor routes the proceeds to you in ${symbol} (${plan.hopCount} hops), all in one go.`
+                                : `${plan.owner} will owe you that in Favor.`}
                         </p>
                         <div className="flex gap-2">
                             <Button
@@ -193,8 +188,10 @@ export function WalletButton({
                         <p className="text-muted-foreground text-xs">
                             {blocked ??
                                 (plan?.kind === "routed"
-                                    ? `You get ${receive}, via ${pool!.owner}'s ${pool!.asset.symbol.toUpperCase()} pool.`
-                                    : `You get ${receive} from ${pool!.owner}.`)}
+                                    ? `You get ${receive} via Favor (${plan.hopCount} hops).`
+                                    : plan?.kind === "direct"
+                                      ? `You get ${receive} from ${plan.owner}.`
+                                      : null)}
                         </p>
                     </div>
                 )}

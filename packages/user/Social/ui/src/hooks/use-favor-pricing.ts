@@ -5,10 +5,8 @@ import { useConfig } from "@/hooks/use-social";
 import { rawToNumber } from "@/lib/amount";
 import {
     type FavorAsset,
-    type TokenPool,
     fetchFavorAssets,
-    fetchFxRate,
-    fetchPools,
+    fetchFavorPriceQuote,
     fetchUserAssetIds,
 } from "@/lib/favor";
 
@@ -16,15 +14,12 @@ import { useCurrentUser } from "@shared/hooks/use-current-user";
 
 export type FavorPricing = {
     currency: FavorAsset;
-    /** The pool prices are quoted from. */
-    pool: TokenPool;
     /**
-     * The pool a payment goes through. Null when the only pool is the user's
-     * own: they pay from their wallet, and prices are still quoted from it.
+     * True when a reachable non-owned pool can pay fees/bids and cash out.
+     * False when the user runs the only pool: prices are still quoted from it,
+     * and they pay with tokens they hold.
      */
-    payPool: TokenPool | null;
-    /** Every pool the user does not own, deepest first. */
-    otherPools: TokenPool[];
+    canPayWithFavor: boolean;
     /** Approximate value of `raw` tokens in the chosen currency. */
     value: (raw: bigint) => number;
 };
@@ -68,11 +63,9 @@ export function useUserFavorAssets({ always = false }: { always?: boolean } = {}
 }
 
 /**
- * Prices the social token in the user's Favor currency, from the deepest
- * pool's marginal price and one FX quote. Shown values are estimates. A
- * payment is quoted exactly when it is made. Off in Vanilla mode, unless
- * `always` is set; then, with no currency chosen, it quotes in the pool's
- * own asset.
+ * Prices the social token in the user's Favor currency via Favor's
+ * `tokenSwapPlan`, supporting both direct neighbour pools and multi-hop routed
+ * pools. Off in Vanilla mode unless `always` is set.
  */
 export function useFavorPricing({ always = false }: { always?: boolean } = {}): {
     pricing: FavorPricing | null;
@@ -87,50 +80,40 @@ export function useFavorPricing({ always = false }: { always?: boolean } = {}): 
     const tokenId = config?.tokenId ?? null;
     const precision = config?.precision ?? 4;
     const active = (always || mode === "favor") && Boolean(user) && tokenId !== null;
+    const invalidCurrency = Boolean(assets.data && currencyId !== null && !chosen);
 
-    const pools = useQuery({
-        queryKey: ["favor", "pools", user, tokenId],
-        enabled: active && Boolean(assets.data),
-        queryFn: () => fetchPools(user!, tokenId!, precision, assets.data!),
-        refetchInterval: 60_000,
-    });
-    const pool = pools.data?.price;
-    const currency = chosen ?? (currencyId === null ? (pool?.asset ?? null) : null);
-    const fx = useQuery({
-        queryKey: ["favor", "fx", user, pool?.owner, pool?.asset.id, currency?.id],
-        enabled: active && Boolean(pool && currency),
-        queryFn: () => fetchFxRate(user!, pool!, currency!),
+    const quote = useQuery({
+        queryKey: ["favor", "price-quote", user, tokenId, chosen?.id ?? null],
+        enabled: active && Boolean(assets.data) && !invalidCurrency,
+        queryFn: () =>
+            fetchFavorPriceQuote({
+                user: user!,
+                tokenId: tokenId!,
+                tokenPrecision: precision,
+                currency: chosen,
+                assets: assets.data!,
+            }),
         refetchInterval: 60_000,
     });
 
     if (!active) return { pricing: null, isLoading: false, error: null };
-    if (assets.data && currencyId !== null && !chosen) {
+    if (invalidCurrency) {
         return { pricing: null, isLoading: false, error: "That currency is not in Favor." };
     }
-    const failure = assets.error ?? pools.error ?? fx.error;
+    const failure = assets.error ?? quote.error;
     if (failure) {
         return { pricing: null, isLoading: false, error: failure.message };
     }
-    if (pools.data === null) {
-        return { pricing: null, isLoading: false, error: "No Favor pool trades this token yet." };
-    }
-    if (!pools.data || !currency || fx.data === undefined) {
+    if (!quote.data) {
         return { pricing: null, isLoading: true, error: null };
     }
 
-    const p = pools.data.price;
-    const rate = fx.data;
-    // Marginal price: pool asset per token, then that asset in the chosen currency.
-    const perToken =
-        rawToNumber(p.reserveFavor, p.asset.precision) /
-        rawToNumber(p.reserveTokens, precision);
+    const { currency, perToken, canPayWithFavor } = quote.data;
     return {
         pricing: {
             currency,
-            pool: p,
-            payPool: pools.data.pay,
-            otherPools: pools.data.others,
-            value: (raw) => rawToNumber(raw, precision) * perToken * rate,
+            canPayWithFavor,
+            value: (raw) => rawToNumber(raw, precision) * perToken,
         },
         isLoading: false,
         error: null,

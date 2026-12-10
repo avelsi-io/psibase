@@ -14316,6 +14316,34 @@ mod tests {
         assert_eq!(exp(&chain, buyer, net.john, net.aud), 0);
         assert_eq!(exp(&chain, net.john, buyer, net.aud), 0);
         assert_eq!(exp(&chain, net.dan, buyer, net.aud), debt_before - aud_out);
+
+        // 3. Exact-out buy (`exactOut: true`, used by Social): buy exactly 0.0500 tokens.
+        let exact_reply = favor_gql_as(
+            &chain,
+            buyer,
+            &format!(
+                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "0.0500", sell: false, exactOut: true) {{ sell route hopCount amountIn owed tokens owner }} }}"#,
+                net.aud, net.gas
+            ),
+        )?;
+        assert_eq!(gql_error(&exact_reply), "(no error)", "{exact_reply}");
+        let exact = exact_reply.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(exact["owner"], serde_json::Value::Null);
+        assert_eq!(exact["tokens"], serde_json::json!("500"));
+        let exact_route = exact["route"].as_str().unwrap().to_string();
+        let exact_in: u64 = exact["amountIn"].as_str().unwrap().parse().unwrap();
+        let exact_owed: u64 = exact["owed"].as_str().unwrap().parse().unwrap();
+        Wrapper::push_from(&chain, buyer)
+            .path_cash(
+                exact_route,
+                Quantity::new(exact_in),
+                net.gas,
+                buyer,
+                Quantity::new(500),
+                Quantity::new(exact_owed),
+            )
+            .get()?;
+        assert!(shared_from_favor(&chain, net.gas, buyer) >= 500);
         Ok(())
     }
 
