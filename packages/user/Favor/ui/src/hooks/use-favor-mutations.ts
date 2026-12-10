@@ -1477,6 +1477,40 @@ export function useTokenRelayIn() {
     });
 }
 
+export function useTokenSellPath() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            route: string;
+            tokenId: number;
+            /** Human decimal tokens. */
+            amountTokens: string;
+            /** Raw units floor for the final hop. */
+            minReturn: string;
+        }) =>
+            withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.amountTokens,
+                    memo: "relay",
+                    failure: "The swap did not go through.",
+                },
+                () =>
+                    favorCall("tokenSellPath", [
+                        p.route,
+                        p.tokenId,
+                        p.amountTokens,
+                        p.minReturn,
+                    ]),
+            ),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Swap succeeded");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+    });
+}
+
 export function usePathCash() {
     const invalidate = useInvalidateFavor();
     return useMutation({

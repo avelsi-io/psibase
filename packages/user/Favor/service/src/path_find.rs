@@ -178,13 +178,22 @@ fn note_payee(
     to_asset: Option<u16>,
     sender: AccountNumber,
     from_asset: u16,
+    allow_same_asset_return: bool,
 ) {
     if label.account != payee || label.amount == 0 {
         return;
     }
-    // A payment to yourself is only the last hop, and only in another asset.
-    if payee == sender && (label.hops.len() < 2 || label.asset == from_asset) {
-        return;
+    // A payment to yourself is only the last hop, normally in another asset;
+    // routed token sells may return in the same asset through a middleman (>= 3 hops).
+    if payee == sender {
+        let ok = if label.asset == from_asset {
+            allow_same_asset_return && label.hops.len() >= 3
+        } else {
+            label.hops.len() >= 2
+        };
+        if !ok {
+            return;
+        }
     }
     if let Some(want) = to_asset {
         if label.asset != want {
@@ -270,6 +279,7 @@ fn index_lines(lines: &[LineEdge]) -> LineIndex<'_> {
 /// `now` is unix seconds for policy expiry (use 0 to ignore wall-clock).
 ///
 /// Optional `to_asset`: require final hop in that asset.
+#[allow(clippy::too_many_arguments)]
 pub fn find_favor_path(
     lines: &[LineEdge],
     routing: &[RoutingEdge],
@@ -282,12 +292,59 @@ pub fn find_favor_path(
     max_hops: u8,
     now: i64,
 ) -> Option<PathQuote> {
+    find_favor_path_inner(
+        lines, routing, fx, sender, payee, amount_in, from_asset, to_asset, max_hops, now, false,
+    )
+}
+
+/// Like [`find_favor_path`], for routed token sells (`tok_sell_path`), where
+/// hop 0 unwinds a freshly booked pool-sale claim and a `>= 3`-hop same-asset
+/// return delivers the claim back to `sender` via a middleman.
+#[allow(clippy::too_many_arguments)]
+pub fn find_favor_path_sell(
+    lines: &[LineEdge],
+    routing: &[RoutingEdge],
+    fx: &[FxEdge],
+    sender: AccountNumber,
+    payee: AccountNumber,
+    amount_in: u64,
+    from_asset: u16,
+    to_asset: Option<u16>,
+    max_hops: u8,
+    now: i64,
+) -> Option<PathQuote> {
+    find_favor_path_inner(
+        lines, routing, fx, sender, payee, amount_in, from_asset, to_asset, max_hops, now, true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_favor_path_inner(
+    lines: &[LineEdge],
+    routing: &[RoutingEdge],
+    fx: &[FxEdge],
+    sender: AccountNumber,
+    payee: AccountNumber,
+    amount_in: u64,
+    from_asset: u16,
+    to_asset: Option<u16>,
+    max_hops: u8,
+    now: i64,
+    allow_same_asset_return: bool,
+) -> Option<PathQuote> {
     if amount_in == 0 || max_hops == 0 {
         return None;
     }
-    // One hop cannot draw the sender. A same-asset payment to yourself nets away.
-    if sender == payee && (max_hops < 2 || to_asset == Some(from_asset)) {
-        return None;
+    // One hop cannot draw the sender. A same-asset return requires a middleman
+    // (>= 3 hops) and is only valid for `tok_sell_path`.
+    if sender == payee {
+        if to_asset == Some(from_asset) {
+            if !allow_same_asset_return || max_hops < 3 {
+                return None;
+            }
+        } else if max_hops < 2 {
+            return None;
+        }
     }
 
     let LineIndex {
@@ -331,7 +388,15 @@ pub fn find_favor_path(
 
     let mut best_payee: Option<Label> = None;
     for label in &frontier {
-        note_payee(&mut best_payee, label, payee, to_asset, sender, from_asset);
+        note_payee(
+            &mut best_payee,
+            label,
+            payee,
+            to_asset,
+            sender,
+            from_asset,
+            allow_same_asset_return,
+        );
     }
 
     // Later hops. Asset changes use the current debtor's FX quote.
@@ -349,6 +414,7 @@ pub fn find_favor_path(
                 routing,
                 now,
                 sender,
+                allow_same_asset_return,
                 &mut admitted,
                 &mut next,
             );
@@ -369,6 +435,7 @@ pub fn find_favor_path(
                         routing,
                         now,
                         sender,
+                        allow_same_asset_return,
                         &mut admitted,
                         &mut next,
                     );
@@ -379,7 +446,15 @@ pub fn find_favor_path(
             break;
         }
         for label in &next {
-            note_payee(&mut best_payee, label, payee, to_asset, sender, from_asset);
+            note_payee(
+                &mut best_payee,
+                label,
+                payee,
+                to_asset,
+                sender,
+                from_asset,
+                allow_same_asset_return,
+            );
         }
         // Do not draw onward from the sender. The return is only a final hop.
         frontier = next
@@ -761,6 +836,7 @@ fn sequence_fits(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expand_hops(
     parent: &Label,
     hop_asset: u16,
@@ -771,6 +847,7 @@ fn expand_hops(
     routing: &[RoutingEdge],
     now: i64,
     sender: AccountNumber,
+    allow_same_asset_return: bool,
     admitted: &mut Vec<Label>,
     out: &mut Vec<Label>,
 ) {
@@ -785,9 +862,13 @@ fn expand_hops(
         if line.creditor == debtor {
             continue;
         }
-        // The sender may receive the last hop in another asset. The caller
-        // drops that label from the frontier so the path does not continue.
-        if line.creditor == sender && hop_asset == parent.hops[0].1 {
+        // The sender may receive the last hop in another asset, or in the same
+        // asset once at least one middleman sits between hop 0 and the return.
+        // The caller drops that label from the frontier so the path does not continue.
+        if line.creditor == sender
+            && hop_asset == parent.hops[0].1
+            && (!allow_same_asset_return || parent.hops.len() < 2)
+        {
             continue;
         }
         if parent.visited.contains(&(line.creditor, hop_asset)) {

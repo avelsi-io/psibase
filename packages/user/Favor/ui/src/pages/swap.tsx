@@ -28,6 +28,7 @@ import {
     usePathPay,
     useQuotePath,
     useTokenRelayIn,
+    useTokenSellPath,
     type PathQuote,
 } from "@/hooks/use-favor-mutations";
 import {
@@ -109,6 +110,7 @@ export function SwapPage() {
     const pathPay = usePathPay();
     const pathCash = usePathCash();
     const relayIn = useTokenRelayIn();
+    const sellPath = useTokenSellPath();
     const debitTokens = useDebitTokens();
     const [searchParams, setSearchParams] = useSearchParams();
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
@@ -238,7 +240,10 @@ export function SwapPage() {
         receiveToken,
     };
     const paying =
-        pathPay.isPending || pathCash.isPending || relayIn.isPending;
+        pathPay.isPending ||
+        pathCash.isPending ||
+        relayIn.isPending ||
+        sellPath.isPending;
 
     // IOU for a token ("buy") or a token for an IOU ("sell").
     const side: TokenSwapSide | null =
@@ -452,16 +457,28 @@ export function SwapPage() {
                 payToken != null &&
                 receiveAsset != null
             ) {
-                relayIn.mutate(
-                    {
-                        owner: plan.owner,
-                        assetId: receiveAsset,
-                        tokenId: payToken,
-                        amountTokens: plan.amountTokens,
-                        minFavor: plan.minFavor,
-                    },
-                    { onSuccess: () => clearIfUnchanged(sent) },
-                );
+                if (plan.route) {
+                    sellPath.mutate(
+                        {
+                            route: plan.route,
+                            tokenId: payToken,
+                            amountTokens: plan.amountTokens,
+                            minReturn: plan.minReturnRaw,
+                        },
+                        { onSuccess: () => clearIfUnchanged(sent) },
+                    );
+                } else if (plan.owner) {
+                    relayIn.mutate(
+                        {
+                            owner: plan.owner,
+                            assetId: receiveAsset,
+                            tokenId: payToken,
+                            amountTokens: plan.amountTokens,
+                            minFavor: plan.minFavor,
+                        },
+                        { onSuccess: () => clearIfUnchanged(sent) },
+                    );
+                }
             }
             return;
         }
@@ -623,7 +640,7 @@ export function SwapPage() {
                                     {receiveShown} {receiveSymbol}
                                 </span>
                             </div>
-                            {plan.side === "buy" ? (
+                            {plan.side === "buy" || plan.route ? (
                                 <div className="text-muted-foreground flex justify-between gap-3 text-xs">
                                     <span>Route</span>
                                     <span className="text-right">

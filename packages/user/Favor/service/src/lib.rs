@@ -13,9 +13,10 @@ pub mod tables;
 pub mod service {
     use crate::tables::{
         assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
-        path_required_send, pay_from_vault, run_path, vault_balance, ActivityKind, Asset, BookAuth,
-        CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow,
-        InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, Row, TokenRelay,
+        path_required_send, pay_from_vault, run_path, run_sell_path, vault_balance, ActivityKind,
+        Asset, BookAuth, CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer,
+        FxOffer, InitRow, InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, Row,
+        TokenRelay,
     };
     use psibase::{
         services::events,
@@ -1209,7 +1210,10 @@ pub mod service {
     /// pool owner. `min_return` floors what the last hop receives.
     #[action]
     fn tok_sell_path(route: String, token_id: u32, amount_tokens: Quantity, min_return: Quantity) {
-        assert!(amount_tokens.value > 0, "tok_sell_path amount must be positive");
+        assert!(
+            amount_tokens.value > 0,
+            "tok_sell_path amount must be positive"
+        );
         let opened = open_route(&route);
         assert_route_payer(&opened);
         assert!(
@@ -1228,14 +1232,12 @@ pub mod service {
             amount_tokens,
             Quantity::new(opened.terms.amount_in),
         );
-        run_path(
+        run_sell_path(
             sender,
             opened.hops,
             &opened.amounts,
             Quantity::new(opened.terms.amount_in),
             min_return,
-            0,
-            "",
         );
     }
 

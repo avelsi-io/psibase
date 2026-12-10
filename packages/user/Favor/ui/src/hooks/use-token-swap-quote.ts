@@ -32,16 +32,21 @@ export type TokenSwapPlan =
       }
     | {
           side: "sell";
-          /** For the action only. Not for display. */
-          owner: string;
+          /** Direct neighbour sell (`tok_relay_in`). Undefined for routed sells. */
+          owner?: string;
+          /** Sealed route for multi-hop sells (`tok_sell_path`). Undefined for direct sells. */
+          route?: string;
+          hopCount: number;
           /** Human decimal tokens you send. */
           amountTokens: string;
           /** Raw tokens you send. */
           tokensIn: string;
-          /** Raw IOU the owner will owe you. */
+          /** Raw IOU you receive. */
           favorOut: string;
-          /** Human decimal floor that still fills. */
+          /** Human decimal floor that still fills (for direct `tok_relay_in`). */
           minFavor: string;
+          /** Raw floor that still fills (for routed `tok_sell_path`). */
+          minReturnRaw: string;
       };
 
 // Exactly `precision` fraction digits: the chain rejects a longer fraction.
@@ -140,16 +145,20 @@ export function useTokenSwapQuote({
                 };
             }
             const favorOut = BigInt(found.owed);
-            if (!found.owner || favorOut <= 0n) {
+            if ((!found.owner && !found.route) || favorOut <= 0n) {
                 throw new Error("No pool can fill that many tokens.");
             }
+            const minRaw = floorForSlippage(favorOut);
             return {
                 side: "sell",
-                owner: found.owner,
+                owner: found.owner ?? undefined,
+                route: found.route ?? undefined,
+                hopCount: found.hopCount,
                 amountTokens: human,
                 tokensIn: found.amountIn,
                 favorOut: favorOut.toString(),
-                minFavor: plain(floorForSlippage(favorOut), assetPrecision),
+                minFavor: plain(minRaw, assetPrecision),
+                minReturnRaw: minRaw.toString(),
             };
         };
 

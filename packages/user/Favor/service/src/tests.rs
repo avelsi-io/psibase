@@ -9490,10 +9490,20 @@ mod tests {
         ensure_route_key(&chain);
         // Alice holds 1,000 tokens.
         psibase::services::tokens::Wrapper::push_from(&chain, john)
-            .credit(gas, alice, Quantity::new(1_000), "sell".to_string().try_into().unwrap())
+            .credit(
+                gas,
+                alice,
+                Quantity::new(1_000),
+                "sell".to_string().try_into().unwrap(),
+            )
             .get()?;
         psibase::services::tokens::Wrapper::push_from(&chain, alice)
-            .debit(gas, john, Quantity::new(1_000), "take".to_string().try_into().unwrap())
+            .debit(
+                gas,
+                john,
+                Quantity::new(1_000),
+                "take".to_string().try_into().unwrap(),
+            )
             .get()?;
 
         let ask = |to_asset: u16| {
@@ -9525,7 +9535,11 @@ mod tests {
         // Same curve as `test_token_relay_in`: 1,000 tokens book 625 AUD.
         assert_eq!(num(&q["claim"]), 625);
         let route = &q["route"];
-        assert_eq!(route["hopCount"].as_u64(), Some(2), "john (AUD), alice (USD)");
+        assert_eq!(
+            route["hopCount"].as_u64(),
+            Some(2),
+            "john (AUD), alice (USD)"
+        );
         assert_eq!(num(&route["amountIn"]), 625);
         let usd_out = num(&route["amountOut"]);
         assert!(usd_out > 0);
@@ -14185,9 +14199,123 @@ mod tests {
             "{hers}"
         );
 
-        // A stranger has no neighbour with a pool to sell to.
+        // A stranger has no neighbour or route to a pool to sell to.
         let none = plan(stranger, "0.1000", true)?;
-        assert!(gql_error(&none).contains("no pool you can reach"), "{none}");
+        assert!(gql_error(&none).contains("no path"), "{none}");
+        Ok(())
+    }
+
+    /// Selling tokens through `tokenSwapPlan` when you are not a neighbour of
+    /// the pool owner routes the same-asset proceeds back through a middleman
+    /// via `tok_sell_path`, without naming the pool owner.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_swap_plan_routes_sell_through_middleman(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let net = shared_pool(&chain, 1_000);
+        ensure_route_key(&chain);
+        let buyer = account!("bigproblem");
+        chain.new_account(buyer).unwrap();
+
+        // `net.dan` is a middleman between `buyer` and pool owner `net.john`.
+        // `buyer` has no direct line or pair with `net.john`.
+        Wrapper::push_from(&chain, net.john)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, net.dan)
+            .st_crd_lne(buyer, net.aud, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, net.dan)
+            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, net.john)
+            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, net.dan)
+            .st_crd_lne(net.john, net.aud, Quantity::new(100_000), false)
+            .get()?;
+        Wrapper::push_from(&chain, buyer)
+            .st_crd_lne(net.dan, net.aud, Quantity::new(100_000), false)
+            .get()?;
+
+        // 1. Buy tokens with AUD through `net.dan`.
+        let buy_reply = favor_gql_as(
+            &chain,
+            buyer,
+            &format!(
+                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "0.1000", sell: false) {{ sell route hopCount amountIn owed tokens owner }} }}"#,
+                net.aud, net.gas
+            ),
+        )?;
+        assert_eq!(gql_error(&buy_reply), "(no error)", "{buy_reply}");
+        let buy = buy_reply.pointer("/data/tokenSwapPlan").unwrap();
+        let buy_route = buy["route"].as_str().unwrap().to_string();
+        let tokens_bought: u64 = buy["tokens"].as_str().unwrap().parse().unwrap();
+        assert!(tokens_bought > 0);
+        Wrapper::push_from(&chain, buyer)
+            .path_cash(
+                buy_route,
+                Quantity::new(1_000),
+                net.gas,
+                buyer,
+                Quantity::new(tokens_bought),
+                Quantity::new(1_000),
+            )
+            .get()?;
+        // Debit the bought tokens from Favor into `buyer`'s wallet.
+        psibase::services::tokens::Wrapper::push_from(&chain, buyer)
+            .debit(
+                net.gas,
+                Wrapper::SERVICE,
+                Quantity::new(tokens_bought),
+                "claim".to_string().try_into().unwrap(),
+            )
+            .get()?;
+        assert_eq!(token_balance(&chain, net.gas, buyer), tokens_bought);
+
+        // 2. Sell half of them back to AUD via `tokenSwapPlan(sell: true)`.
+        let sell_raw = tokens_bought / 2;
+        let sell_human =
+            Decimal::new(Quantity::new(sell_raw), Precision::new(4).unwrap()).to_string();
+        let sell_reply = favor_gql_as(
+            &chain,
+            buyer,
+            &format!(
+                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "{sell_human}", sell: true) {{ sell route hopCount amountIn owed tokens owner }} }}"#,
+                net.aud, net.gas
+            ),
+        )?;
+        assert_eq!(gql_error(&sell_reply), "(no error)", "{sell_reply}");
+        let sell = sell_reply.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(
+            sell["owner"],
+            serde_json::Value::Null,
+            "routed sell hides owner: {sell}"
+        );
+        assert_eq!(
+            sell["hopCount"],
+            serde_json::json!(3),
+            "john -> dan -> buyer: {sell}"
+        );
+        let sell_route = sell["route"].as_str().unwrap().to_string();
+        let aud_out: u64 = sell["owed"].as_str().unwrap().parse().unwrap();
+        assert!(aud_out > 0);
+
+        let debt_before = exp(&chain, net.dan, buyer, net.aud);
+        credit_relay(&chain, buyer, net.gas, sell_raw);
+        Wrapper::push_from(&chain, buyer)
+            .tok_sell_path(
+                sell_route,
+                net.gas,
+                Quantity::new(sell_raw),
+                Quantity::new(aud_out),
+            )
+            .get()?;
+
+        // Pool owner owes `buyer` nothing; `buyer`'s debt to `net.dan` shrank by `aud_out`.
+        assert_eq!(exp(&chain, buyer, net.john, net.aud), 0);
+        assert_eq!(exp(&chain, net.john, buyer, net.aud), 0);
+        assert_eq!(exp(&chain, net.dan, buyer, net.aud), debt_before - aud_out);
         Ok(())
     }
 

@@ -80,17 +80,20 @@ pub fn path_required_send(hops: &[PathHop], target_out: Quantity) -> Quantity {
 }
 
 /// The same account once per asset. The sender may be the last hop only
-/// when that asset differs from the first: those two claims do not net away.
-/// A same-asset return spends a depleting line and then unwinds the draw. A
-/// return that continues draws the sender a second time.
-fn assert_path_shape(sender: AccountNumber, hops: &[PathHop]) {
+/// when that asset differs from the first (those two claims do not net away),
+/// or when `allow_same_asset_return` is set for `tok_sell_path` with at least
+/// 3 hops (hop 0 unwinds the sale's claim on the pool owner and the last hop
+/// comes from a distinct middleman).
+fn assert_path_shape(sender: AccountNumber, hops: &[PathHop], allow_same_asset_return: bool) {
     let first_asset = hops[0].asset_id;
     let last_index = hops.len() - 1;
     let mut debtor = sender;
     for (i, hop) in hops.iter().enumerate() {
         assert!(hop.account != debtor, "path cannot draw on self");
+        let self_return_ok = i == last_index
+            && (hop.asset_id != first_asset || (allow_same_asset_return && hops.len() >= 3));
         assert!(
-            hop.account != sender || (i == last_index && hop.asset_id != first_asset),
+            hop.account != sender || self_return_ok,
             "path cannot route back through the sender"
         );
         assert!(
@@ -118,13 +121,23 @@ pub(crate) fn execute_path(
     expected: &[u64],
     amount: Quantity,
 ) -> Quantity {
+    execute_path_inner(sender, hops, expected, amount, false)
+}
+
+fn execute_path_inner(
+    sender: AccountNumber,
+    hops: Vec<PathHop>,
+    expected: &[u64],
+    amount: Quantity,
+    allow_same_asset_return: bool,
+) -> Quantity {
     assert!(!hops.is_empty(), "path must include at least one hop");
     assert!(amount.value > 0, "path amount must be positive");
     assert!(
         hops.len() == expected.len(),
         "route amounts do not match its hops"
     );
-    assert_path_shape(sender, &hops);
+    assert_path_shape(sender, &hops, allow_same_asset_return);
     let read = read_path(&hops, now().seconds).unwrap_or_else(|e| panic!("{e}"));
     let priced = read
         .terms
@@ -213,6 +226,41 @@ pub fn run_path(
             last_hop.asset_id,
             request_id,
             memo,
+        );
+    }
+    forward
+}
+
+/// Like [`run_path`], for [`crate::service::tok_sell_path`], where hop 0
+/// unwinds the claim just booked by `TokenRelay::relay_in` and a same-asset
+/// return of `>= 3` hops delivers the claim back to `sender` via a middleman.
+pub fn run_sell_path(
+    sender: AccountNumber,
+    hops: Vec<PathHop>,
+    expected: &[u64],
+    amount: Quantity,
+    min_return: Quantity,
+) -> Quantity {
+    let hop_count = hops.len();
+    let first_asset = hops[0].asset_id;
+    let last_hop = hops[hops.len() - 1];
+    let forward = execute_path_inner(sender, hops, expected, amount, true);
+    assert!(
+        forward.value >= min_return.value,
+        "path_pay final amount below min_return"
+    );
+    if hop_count >= 2 {
+        emit_pair_activity(
+            sender,
+            sender,
+            last_hop.account,
+            first_asset,
+            ActivityKind::PathPay,
+            amount,
+            forward,
+            last_hop.asset_id,
+            0,
+            "",
         );
     }
     forward
