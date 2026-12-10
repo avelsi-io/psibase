@@ -11,7 +11,7 @@ Open items from reviewing the composition PR series. Each PR has its own section
 
 Branch: `mm/composition-pr1-separate-host-identity-from-bridge`
 
-- [ ] `reset` on `supervisor:callstack/read` looks like a leftover from the proof of concept. Nothing calls it, and it lets `host:client` clear the call stack. Decide whether to remove it or move it to the write side.
+- [x] `reset` on `supervisor:callstack/read` looks like a leftover from the proof of concept. Nothing calls it, and it lets `host:client` clear the call stack. Decided: remove `reset` from the read interface entirely; it does not move to the write side.
 - [ ] `supervisor:callstack/write` is a placeholder: it is defined in WIT, nothing implements it, and the loader refuses it for every plugin. Confirm PR2 delivers the tracer implementation.
 - [ ] The branch is 53 commits behind `main`. Rebase it onto `main`.
 
