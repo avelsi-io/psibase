@@ -580,6 +580,8 @@ namespace
          std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>> claimed;
          PSIBASE_SUBJECTIVE_TX
          {
+            trace.reset();
+            claimed = {};
             if (auto iter = byExpiration.begin(); iter != byExpiration.end())
             {
                auto failedTx = *iter;
@@ -866,6 +868,8 @@ void RTransact::onVerify(std::uint64_t                      id,
    auto broadcastTxId = std::optional<Checksum256>{};
    PSIBASE_SUBJECTIVE_TX
    {
+      errorTxId.reset();
+      broadcastTxId.reset();
       to<XRun>().finish(id);
       if (auto row = pendingVerifies.get(id))
       {
@@ -958,6 +962,8 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::view<const TransactionTrace> t
    std::optional<Checksum256> broadcastTxId;
    PSIBASE_SUBJECTIVE_TX
    {
+      errorTxId.reset();
+      broadcastTxId.reset();
       to<XRun>().finish(id);
       if (auto row = speculative.get(id))
       {
@@ -1091,6 +1097,7 @@ namespace
       bool result = true;
       PSIBASE_SUBJECTIVE_TX
       {
+         result = true;
          if (client)
          {
             auto clients = RTransact{}.open<TraceClientTable>();
