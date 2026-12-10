@@ -22,6 +22,7 @@ namespace
          std::vector<OriginServerRow> result;
          PSIBASE_SUBJECTIVE_TX
          {
+            result.clear();
             auto table = XProxy{}.open<OriginServerTable>();
             for (auto row : table.getIndex<0>())
                result.push_back(std::move(row));
@@ -124,8 +125,8 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest req, std::optional<std::in
             std::string_view msg = "Content-Type must be application/json\n";
             return makeError(HttpStatus::unsupportedMediaType, msg);
          }
-         auto originSubdomain = psio::convert_from_json<AccountNumber>(
-             std::string(req.body.begin(), req.body.end()));
+         auto originSubdomain =
+             psio::convert_from_json<AccountNumber>(std::string(req.body.begin(), req.body.end()));
          auto table = open<OriginServerTable>();
          PSIBASE_SUBJECTIVE_TX
          {
@@ -153,9 +154,8 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest req, std::optional<std::in
          req.removeCookie("__HOST-SESSION");
          req.removeCookie("SESSION");
          std::erase_if(req.headers, [](auto& header) { return header.matches("authorization"); });
-         auto reply = from(HttpServer::service)
-                          .to<ServerInterface>(*registered)
-                          .serveSys(req, socket, user);
+         auto reply =
+             from(HttpServer::service).to<ServerInterface>(*registered).serveSys(req, socket, user);
 
          if (!to<XHttp>().takeSocket(*socket, false))
             return {};
@@ -213,16 +213,19 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest req, std::optional<std::in
 void XProxy::onReply(std::int32_t socket, psibase::HttpReply reply)
 {
    check(getSender() == XHttp::service, "Wrong sender");
-   auto table = open<ProxyTable>();
+   auto                    table = open<ProxyTable>();
+   std::optional<ProxyRow> row;
    PSIBASE_SUBJECTIVE_TX
    {
-      if (auto row = table.get(socket))
+      row = table.get(socket);
+      if (row)
       {
          to<XHttp>().autoClose(row->socket2, true);
-         to<XHttp>().sendReply(row->socket2, std::move(reply));
          table.remove(*row);
       }
    }
+   if (row)
+      to<XHttp>().sendReply(row->socket2, std::move(reply));
 }
 
 void XProxy::onAccept(std::int32_t socket, psibase::HttpReply reply)
@@ -262,15 +265,18 @@ void XProxy::onError(std::int32_t socket, std::optional<psibase::HttpReply> repl
       std::string_view msg{"Bad Gateway"};
       reply = makeError(HttpStatus::badGateway, msg);
    }
+   std::optional<ProxyRow> row;
    PSIBASE_SUBJECTIVE_TX
    {
-      if (auto row = table.get(socket))
+      row = table.get(socket);
+      if (row)
       {
          to<XHttp>().autoClose(row->socket2, true);
-         to<XHttp>().sendReply(row->socket2, std::move(*reply));
          table.remove(*row);
       }
    }
+   if (row)
+      to<XHttp>().sendReply(row->socket2, std::move(*reply));
 }
 
 void XProxy::close(std::int32_t socket)
