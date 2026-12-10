@@ -27,7 +27,7 @@ fn expiry_margin() -> i64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenState {
-    Fresh,
+    Recent,
     Stale,
     Expired,
 }
@@ -37,8 +37,8 @@ impl TokenState {
         !matches!(self, Self::Expired)
     }
 
-    pub(crate) fn is_fresh(self) -> bool {
-        matches!(self, Self::Fresh)
+    pub(crate) fn is_recent(self) -> bool {
+        matches!(self, Self::Recent)
     }
 }
 
@@ -100,7 +100,7 @@ pub fn remaining_lifetime(token: &str, now: i64) -> Result<i64, String> {
     token_expiry(token).map(|exp| remaining_lifetime_from_exp(exp, now))
 }
 
-/// Classifies `token` as of `now` (Unix seconds): `Fresh` when live and issued
+/// Classifies `token` as of `now` (Unix seconds): `Recent` when live and issued
 /// less than 24 hours ago, `Stale` when live but at least 24 hours old, or
 /// `Expired` once past the expiry margin. Errs when the token has no readable `exp`.
 pub(crate) fn token_state(token: &str, now: i64) -> Result<TokenState, String> {
@@ -110,7 +110,7 @@ pub(crate) fn token_state(token: &str, now: i64) -> Result<TokenState, String> {
     }
     let issued_at = exp.saturating_sub(CHAIN_TOKEN_LIFETIME_SECS);
     if now.saturating_sub(issued_at) < REFRESH_AGE_SECS {
-        Ok(TokenState::Fresh)
+        Ok(TokenState::Recent)
     } else {
         Ok(TokenState::Stale)
     }

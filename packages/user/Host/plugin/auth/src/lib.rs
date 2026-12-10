@@ -131,7 +131,7 @@ impl Api for HostAuth {
     fn get_fresh_query_token(app: String, user: String) -> Option<String> {
         check_caller(&["host"], "get-fresh-query-token@host:auth/api");
         load_active_token(&user, &app)
-            .filter(|(_, state)| state.is_fresh())
+            .filter(|(_, state)| state.is_recent())
             .map(|(token, _)| token)
     }
 }
