@@ -2,6 +2,7 @@ import { pluginString, postGraphQLGetJson, siblingUrl } from "@psibase/common-li
 
 import { ServiceMap } from "../component-loading/loader";
 import { HostInterface } from "../host-interface";
+import { readHint, writeHint } from "../utils";
 import { Plugin } from "./plugin";
 
 export interface LoadedPlugin {
@@ -48,11 +49,86 @@ interface PendingLookup {
     reject: (err: unknown) => void;
 }
 
+type ServiceMapHints = Record<string, ServiceMap | null>;
+const SERVICE_MAP_HINTS = "serviceMaps";
+const MAX_SERVICE_MAP_HINTS = 128;
+const NAME = /^[a-z0-9-]+$/;
+
+let cachedHints: ServiceMapHints | undefined;
+
+function isValidServiceMap(value: unknown): value is ServiceMap | null {
+    if (value === null) return true;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return false;
+    }
+    return Object.entries(value).every(
+        ([k, v]) =>
+            typeof k === "string" &&
+            typeof v === "string" &&
+            NAME.test(k) &&
+            NAME.test(v),
+    );
+}
+
+function readServiceMapHints(): ServiceMapHints {
+    if (!cachedHints) {
+        const raw = readHint<ServiceMapHints>(SERVICE_MAP_HINTS);
+        const clean: ServiceMapHints = {};
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+            for (const [service, map] of Object.entries(raw)) {
+                if (NAME.test(service) && isValidServiceMap(map)) {
+                    clean[service] = map;
+                }
+            }
+        }
+        cachedHints = clean;
+    }
+    return cachedHints;
+}
+
+function rememberServiceMaps(updates: Array<[string, ServiceMap | null]>): void {
+    if (updates.length === 0) return;
+    const hints = readServiceMapHints();
+    let changed = false;
+    for (const [service, map] of updates) {
+        if (!NAME.test(service)) continue;
+        if (
+            Object.prototype.hasOwnProperty.call(hints, service) &&
+            JSON.stringify(hints[service]) === JSON.stringify(map)
+        ) {
+            continue;
+        }
+        delete hints[service];
+        hints[service] = map;
+        changed = true;
+    }
+    if (!changed) return;
+    const keys = Object.keys(hints);
+    for (const old of keys.slice(0, keys.length - MAX_SERVICE_MAP_HINTS)) {
+        delete hints[old];
+    }
+    writeHint(SERVICE_MAP_HINTS, hints);
+}
+
 // One lookup per service per page. Concurrent misses in the same tick are
-//   coalesced into a single aliased GraphQL query to dyn-ld.
+//   coalesced into a single aliased GraphQL query to dyn-ld. Previously seen
+//   maps are served from localStorage immediately and refreshed in the
+//   background (stale-while-revalidate).
 const serviceMaps = new Map<string, Promise<ServiceMap | null>>();
 let pendingBatch: PendingLookup[] = [];
 let batchScheduled = false;
+
+function scheduleBatchLookup(service: string): Promise<ServiceMap | null> {
+    return new Promise<ServiceMap | null>((resolve, reject) => {
+        pendingBatch.push({ service, resolve, reject });
+        if (!batchScheduled) {
+            batchScheduled = true;
+            queueMicrotask(() => {
+                void flushServiceMapBatch();
+            });
+        }
+    });
+}
 
 async function flushServiceMapBatch(): Promise<void> {
     const batch = pendingBatch;
@@ -63,7 +139,9 @@ async function flushServiceMapBatch(): Promise<void> {
     if (batch.length === 1) {
         const item = batch[0];
         try {
-            item.resolve(await fetchSingleServiceMap(item.service));
+            const map = await fetchSingleServiceMap(item.service);
+            rememberServiceMaps([[item.service, map]]);
+            item.resolve(map);
         } catch (err) {
             item.reject(err);
         }
@@ -88,35 +166,44 @@ async function flushServiceMapBatch(): Promise<void> {
             throw new Error("Batched dyn-ld query failed");
         }
         const data = result.data;
+        const updates: Array<[string, ServiceMap | null]> = [];
         batch.forEach((item, i) => {
-            item.resolve(toServiceMap(data[`s${i}`]));
+            const map = toServiceMap(data[`s${i}`]);
+            updates.push([item.service, map]);
+            item.resolve(map);
         });
+        rememberServiceMaps(updates);
     } catch {
         // Isolate a single bad service (e.g. from a stale hint) from the rest.
+        const updates: Array<[string, ServiceMap | null]> = [];
         await Promise.all(
             batch.map(async (item) => {
                 try {
-                    item.resolve(await fetchSingleServiceMap(item.service));
+                    const map = await fetchSingleServiceMap(item.service);
+                    updates.push([item.service, map]);
+                    item.resolve(map);
                 } catch (err) {
                     item.reject(err);
                 }
             }),
         );
+        rememberServiceMaps(updates);
     }
 }
 
 export function serviceMapOnce(service: string): Promise<ServiceMap | null> {
     let map = serviceMaps.get(service);
     if (!map) {
-        map = new Promise<ServiceMap | null>((resolve, reject) => {
-            pendingBatch.push({ service, resolve, reject });
-            if (!batchScheduled) {
-                batchScheduled = true;
-                queueMicrotask(() => {
-                    void flushServiceMapBatch();
-                });
-            }
-        });
+        const hints = readServiceMapHints();
+        if (Object.prototype.hasOwnProperty.call(hints, service)) {
+            const remembered = hints[service];
+            map = Promise.resolve(remembered ? { ...remembered } : null);
+            serviceMaps.set(service, map);
+            // Refresh in the background so relinked packages are picked up next load.
+            scheduleBatchLookup(service).catch(() => {});
+            return map;
+        }
+        map = scheduleBatchLookup(service);
         serviceMaps.set(service, map);
         // A failed lookup is not kept: the next caller tries again.
         map.catch(() => {
@@ -138,6 +225,7 @@ export function resetServiceMapCacheForTest(): void {
     serviceMaps.clear();
     pendingBatch = [];
     batchScheduled = false;
+    cachedHints = undefined;
 }
 
 // A service can serve multiple plugins, but each plugin does not have a meaninful identity

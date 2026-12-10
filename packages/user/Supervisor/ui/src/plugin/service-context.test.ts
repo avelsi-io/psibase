@@ -11,12 +11,14 @@ describe("service-context dyn-ld batching", () => {
 
     beforeEach(() => {
         window.location.href = "http://supervisor.psibase.localhost:8080/";
+        window.localStorage.clear();
         resetServiceMapCacheForTest();
         fetchMock = vi.fn();
         vi.stubGlobal("fetch", fetchMock);
     });
 
     afterEach(() => {
+        window.localStorage.clear();
         resetServiceMapCacheForTest();
         vi.unstubAllGlobals();
     });
@@ -89,5 +91,61 @@ describe("service-context dyn-ld batching", () => {
             json: async () => ({ data: { depsFor: null } }),
         });
         expect(await serviceMapOnce("bad")).toBeNull();
+    });
+
+    it("serves remembered service maps immediately and refreshes in the background", async () => {
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                data: {
+                    s0: { deps: [{ name: "a", service: "old-svc" }] },
+                    s1: null,
+                },
+            }),
+        });
+
+        await Promise.all([
+            serviceMapOnce("svc-one"),
+            serviceMapOnce("svc-two"),
+        ]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Simulate a fresh page load (in-memory cache cleared, localStorage kept).
+        resetServiceMapCacheForTest();
+        let resolveRefresh!: (val: unknown) => void;
+        fetchMock.mockReturnValueOnce(
+            new Promise((r) => (resolveRefresh = r)),
+        );
+
+        // Resolves immediately before the background refresh finishes.
+        const [one, two] = await Promise.all([
+            serviceMapOnce("svc-one"),
+            serviceMapOnce("svc-two"),
+        ]);
+        expect(one).toEqual({ a: "old-svc" });
+        expect(two).toBeNull();
+
+        // Background refresh runs as one batched query and updates localStorage.
+        resolveRefresh({
+            ok: true,
+            json: async () => ({
+                data: {
+                    s0: { deps: [{ name: "a", service: "new-svc" }] },
+                    s1: null,
+                },
+            }),
+        });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+
+        // Next page load sees the refreshed value immediately.
+        resetServiceMapCacheForTest();
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                data: { depsFor: { deps: [{ name: "a", service: "new-svc" }] } },
+            }),
+        });
+        expect(await serviceMapOnce("svc-one")).toEqual({ a: "new-svc" });
     });
 });
