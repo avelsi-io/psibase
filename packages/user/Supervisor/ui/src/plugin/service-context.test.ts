@@ -93,59 +93,72 @@ describe("service-context dyn-ld batching", () => {
         expect(await serviceMapOnce("bad")).toBeNull();
     });
 
-    it("serves remembered service maps immediately and refreshes in the background", async () => {
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({
-                data: {
-                    s0: { deps: [{ name: "a", service: "old-svc" }] },
-                    s1: null,
-                },
-            }),
-        });
+    it("serves fresh remembered service maps without refetching and refreshes in the background once stale", async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date("2026-12-10T10:00:00Z"));
+        try {
+            fetchMock.mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    data: {
+                        s0: { deps: [{ name: "a", service: "old-svc" }] },
+                        s1: null,
+                    },
+                }),
+            });
 
-        await Promise.all([
-            serviceMapOnce("svc-one"),
-            serviceMapOnce("svc-two"),
-        ]);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+            await Promise.all([
+                serviceMapOnce("svc-one"),
+                serviceMapOnce("svc-two"),
+            ]);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
 
-        // Simulate a fresh page load (in-memory cache cleared, localStorage kept).
-        resetServiceMapCacheForTest();
-        let resolveRefresh!: (val: unknown) => void;
-        fetchMock.mockReturnValueOnce(
-            new Promise((r) => (resolveRefresh = r)),
-        );
+            // Simulate a fresh page load within the 5-minute freshness window:
+            // serves immediately with zero background dyn-ld requests.
+            resetServiceMapCacheForTest();
+            vi.advanceTimersByTime(60_000);
+            const [freshOne, freshTwo] = await Promise.all([
+                serviceMapOnce("svc-one"),
+                serviceMapOnce("svc-two"),
+            ]);
+            expect(freshOne).toEqual({ a: "old-svc" });
+            expect(freshTwo).toBeNull();
+            expect(fetchMock).toHaveBeenCalledTimes(1);
 
-        // Resolves immediately before the background refresh finishes.
-        const [one, two] = await Promise.all([
-            serviceMapOnce("svc-one"),
-            serviceMapOnce("svc-two"),
-        ]);
-        expect(one).toEqual({ a: "old-svc" });
-        expect(two).toBeNull();
+            // Once stale (>= 5 minutes), serves immediately and refreshes in the background.
+            resetServiceMapCacheForTest();
+            vi.advanceTimersByTime(5 * 60 * 1000);
+            let resolveRefresh!: (val: unknown) => void;
+            fetchMock.mockReturnValueOnce(
+                new Promise((r) => (resolveRefresh = r)),
+            );
 
-        // Background refresh runs as one batched query and updates localStorage.
-        resolveRefresh({
-            ok: true,
-            json: async () => ({
-                data: {
-                    s0: { deps: [{ name: "a", service: "new-svc" }] },
-                    s1: null,
-                },
-            }),
-        });
-        await new Promise((r) => setTimeout(r, 0));
-        expect(fetchMock).toHaveBeenCalledTimes(2);
+            const [one, two] = await Promise.all([
+                serviceMapOnce("svc-one"),
+                serviceMapOnce("svc-two"),
+            ]);
+            expect(one).toEqual({ a: "old-svc" });
+            expect(two).toBeNull();
 
-        // Next page load sees the refreshed value immediately.
-        resetServiceMapCacheForTest();
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({
-                data: { depsFor: { deps: [{ name: "a", service: "new-svc" }] } },
-            }),
-        });
-        expect(await serviceMapOnce("svc-one")).toEqual({ a: "new-svc" });
+            // Background refresh runs as one batched query and updates localStorage.
+            resolveRefresh({
+                ok: true,
+                json: async () => ({
+                    data: {
+                        s0: { deps: [{ name: "a", service: "new-svc" }] },
+                        s1: null,
+                    },
+                }),
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+
+            // Next page load sees the refreshed value immediately without refetching.
+            resetServiceMapCacheForTest();
+            expect(await serviceMapOnce("svc-one")).toEqual({ a: "new-svc" });
+            expect(fetchMock).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

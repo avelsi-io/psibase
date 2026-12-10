@@ -1,4 +1,5 @@
 import { BodyType, HttpRequest } from "../host-interface";
+import { cachedHttpRequest } from "./http-cache";
 
 export interface RawHttpResponse {
     status: number;
@@ -32,7 +33,7 @@ export function headersRecord(
     return record;
 }
 
-export async function performHttpRequest(
+async function fetchHttpRequest(
     req: HttpRequest,
     uri: string,
     withCredentials: boolean,
@@ -59,4 +60,14 @@ export async function performHttpRequest(
         contentType: response.headers.get("content-type") || "",
         body: new Uint8Array(await response.arrayBuffer()),
     };
+}
+
+export function performHttpRequest(
+    req: HttpRequest,
+    uri: string,
+    withCredentials: boolean,
+): Promise<RawHttpResponse> {
+    return cachedHttpRequest(req, uri, withCredentials, () =>
+        fetchHttpRequest(req, uri, withCredentials),
+    );
 }

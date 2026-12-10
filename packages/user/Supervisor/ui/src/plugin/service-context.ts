@@ -49,9 +49,15 @@ interface PendingLookup {
     reject: (err: unknown) => void;
 }
 
-type ServiceMapHints = Record<string, ServiceMap | null>;
+interface ServiceMapHintEntry {
+    map: ServiceMap | null;
+    fetchedAt: number;
+}
+
+type ServiceMapHints = Record<string, ServiceMapHintEntry>;
 const SERVICE_MAP_HINTS = "serviceMaps";
 const MAX_SERVICE_MAP_HINTS = 128;
+const SERVICE_MAP_FRESH_MS = 5 * 60 * 1000;
 const NAME = /^[a-z0-9-]+$/;
 
 let cachedHints: ServiceMapHints | undefined;
@@ -70,14 +76,41 @@ function isValidServiceMap(value: unknown): value is ServiceMap | null {
     );
 }
 
+function parseHintEntry(raw: unknown): ServiceMapHintEntry | undefined {
+    if (
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        "map" in raw &&
+        "fetchedAt" in raw
+    ) {
+        const entry = raw as { map: unknown; fetchedAt: unknown };
+        if (
+            isValidServiceMap(entry.map) &&
+            typeof entry.fetchedAt === "number" &&
+            Number.isFinite(entry.fetchedAt)
+        ) {
+            return { map: entry.map, fetchedAt: entry.fetchedAt };
+        }
+        return undefined;
+    }
+    // Backwards-compatible with older un-timestamped hint format: treat as stale.
+    if (isValidServiceMap(raw)) {
+        return { map: raw, fetchedAt: 0 };
+    }
+    return undefined;
+}
+
 function readServiceMapHints(): ServiceMapHints {
     if (!cachedHints) {
-        const raw = readHint<ServiceMapHints>(SERVICE_MAP_HINTS);
+        const raw = readHint<Record<string, unknown>>(SERVICE_MAP_HINTS);
         const clean: ServiceMapHints = {};
         if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-            for (const [service, map] of Object.entries(raw)) {
-                if (NAME.test(service) && isValidServiceMap(map)) {
-                    clean[service] = map;
+            for (const [service, value] of Object.entries(raw)) {
+                if (!NAME.test(service)) continue;
+                const entry = parseHintEntry(value);
+                if (entry) {
+                    clean[service] = entry;
                 }
             }
         }
@@ -89,17 +122,12 @@ function readServiceMapHints(): ServiceMapHints {
 function rememberServiceMaps(updates: Array<[string, ServiceMap | null]>): void {
     if (updates.length === 0) return;
     const hints = readServiceMapHints();
+    const now = Date.now();
     let changed = false;
     for (const [service, map] of updates) {
         if (!NAME.test(service)) continue;
-        if (
-            Object.prototype.hasOwnProperty.call(hints, service) &&
-            JSON.stringify(hints[service]) === JSON.stringify(map)
-        ) {
-            continue;
-        }
         delete hints[service];
-        hints[service] = map;
+        hints[service] = { map, fetchedAt: now };
         changed = true;
     }
     if (!changed) return;
@@ -108,6 +136,21 @@ function rememberServiceMaps(updates: Array<[string, ServiceMap | null]>): void 
         delete hints[old];
     }
     writeHint(SERVICE_MAP_HINTS, hints);
+}
+
+export function invalidateServiceMapFreshness(): void {
+    const hints = readServiceMapHints();
+    let changed = false;
+    for (const service of Object.keys(hints)) {
+        if (hints[service].fetchedAt !== 0) {
+            hints[service] = { map: hints[service].map, fetchedAt: 0 };
+            changed = true;
+        }
+    }
+    if (changed) {
+        writeHint(SERVICE_MAP_HINTS, hints);
+    }
+    serviceMaps.clear();
 }
 
 // One lookup per service per page. Concurrent misses in the same tick are
@@ -196,11 +239,15 @@ export function serviceMapOnce(service: string): Promise<ServiceMap | null> {
     if (!map) {
         const hints = readServiceMapHints();
         if (Object.prototype.hasOwnProperty.call(hints, service)) {
-            const remembered = hints[service];
+            const entry = hints[service];
+            const remembered = entry.map;
             map = Promise.resolve(remembered ? { ...remembered } : null);
             serviceMaps.set(service, map);
-            // Refresh in the background so relinked packages are picked up next load.
-            scheduleBatchLookup(service).catch(() => {});
+            // Refresh in the background once older than SERVICE_MAP_FRESH_MS so
+            // relinked packages are picked up without hitting dyn-ld on every reload.
+            if (Date.now() - entry.fetchedAt >= SERVICE_MAP_FRESH_MS) {
+                scheduleBatchLookup(service).catch(() => {});
+            }
             return map;
         }
         map = scheduleBatchLookup(service);

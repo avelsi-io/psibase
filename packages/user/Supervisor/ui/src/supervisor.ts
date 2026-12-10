@@ -25,10 +25,12 @@ import { isWasmJspiAvailable } from "./component-loading/loader";
 import { HttpRequest } from "./host-interface";
 import { HostDb, ReadOnlyMutationError } from "./hostdb";
 import { PluginDownloadFailed, getRecoverableError } from "./plugin/errors";
+import { invalidateHttpCache } from "./plugin/http-cache";
 import { PluginInstance } from "./plugin/plugin";
 import { PluginHost, PluginHostRuntime } from "./plugin/plugin-host";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
+import { invalidateServiceMapFreshness } from "./plugin/service-context";
 import { supervisorLock } from "./serialize";
 import {
     OriginationData,
@@ -345,11 +347,12 @@ class ReadOnlyEntryRuntime implements PluginHostRuntime {
     }
 }
 
-const AUTH_SERVICES_TTL_MS = 60_000;
+const AUTH_SERVICES_TTL_MS = 300_000;
 const MAX_TRACKED_CALLS = 64;
 const MAX_PATHS_PER_CALL = 16;
 const MAX_MUTATING_CALL_KEYS = 64;
 const HOSTDB_PRELOAD_PATHS_KEY = "supervisor.hint.hostdbPreloadPaths";
+const HOSTDB_CALL_PATHS_KEY = "supervisor.hint.hostdbCallPaths";
 const MUTATING_CALL_KEYS_HINT = "mutatingCallKeys";
 const STORAGE_PATH_RE = /^(?:persistent|session)\/[0-9a-f]{64}$/;
 
@@ -403,6 +406,54 @@ const writeRememberedPreloadPaths = (paths: Set<string>): void => {
     }
 };
 
+const readRememberedCallPaths = (): Map<string, Set<string>> => {
+    const out = new Map<string, Set<string>>();
+    try {
+        const raw = window.sessionStorage.getItem(HOSTDB_CALL_PATHS_KEY);
+        if (!raw) return out;
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const [k, v] of Object.entries(
+                parsed as Record<string, unknown>,
+            )) {
+                if (typeof k !== "string" || k.length === 0 || k.length > 160) {
+                    continue;
+                }
+                if (!Array.isArray(v)) continue;
+                const set = new Set<string>();
+                for (const p of v) {
+                    if (typeof p === "string" && STORAGE_PATH_RE.test(p)) {
+                        set.add(p);
+                        if (set.size >= MAX_PATHS_PER_CALL) break;
+                    }
+                }
+                if (set.size > 0) {
+                    out.set(k, set);
+                    if (out.size >= MAX_TRACKED_CALLS) break;
+                }
+            }
+        }
+    } catch {
+        // Storage unavailable; optimization only.
+    }
+    return out;
+};
+
+const writeRememberedCallPaths = (map: Map<string, Set<string>>): void => {
+    try {
+        const obj: Record<string, string[]> = {};
+        for (const [k, set] of map.entries()) {
+            obj[k] = [...set];
+        }
+        window.sessionStorage.setItem(
+            HOSTDB_CALL_PATHS_KEY,
+            JSON.stringify(obj),
+        );
+    } catch {
+        // Storage unavailable; optimization only.
+    }
+};
+
 interface AuthServicesCache {
     user: string | undefined;
     checkedAt: number;
@@ -439,7 +490,7 @@ export class Supervisor implements AppInterface {
 
     private preloadReadPaths = readRememberedPreloadPaths();
 
-    private callReadPaths = new Map<string, Set<string>>();
+    private callReadPaths = readRememberedCallPaths();
 
     private authServicesCache: AuthServicesCache | undefined;
 
@@ -516,6 +567,11 @@ export class Supervisor implements AppInterface {
             if (limited.size >= MAX_PATHS_PER_CALL) break;
             limited.add(p);
         }
+        const prev = this.callReadPaths.get(callKey);
+        const unchanged =
+            prev !== undefined &&
+            prev.size === limited.size &&
+            [...limited].every((p) => prev.has(p));
         this.callReadPaths.delete(callKey);
         this.callReadPaths.set(callKey, limited);
         if (this.callReadPaths.size > MAX_TRACKED_CALLS) {
@@ -523,6 +579,9 @@ export class Supervisor implements AppInterface {
             if (oldest !== undefined) {
                 this.callReadPaths.delete(oldest);
             }
+        }
+        if (!unchanged) {
+            writeRememberedCallPaths(this.callReadPaths);
         }
     }
 
@@ -1272,11 +1331,23 @@ export class Supervisor implements AppInterface {
             this.recordCallReadPaths(callKey, callPaths);
 
             // Closes the current tx context. If actions were added, tx is submitted.
-            const txResult = await Promise.resolve(
-                this.supervisorCall(
-                    getCallArgs("transact", "admin", "admin", "finish-tx", []),
-                ),
-            );
+            // Track hostdb reads during finish-tx (e.g. signing key lookup in auth-sig)
+            // so future loads and transactions prefetch them in parallel.
+            const { result: txResult, paths: finishPaths } =
+                await this.hostDb.trackReadsAsync(async () =>
+                    Promise.resolve(
+                        this.supervisorCall(
+                            getCallArgs(
+                                "transact",
+                                "admin",
+                                "admin",
+                                "finish-tx",
+                                [],
+                            ),
+                        ),
+                    ),
+                );
+            this.recordPreloadReadPaths(finishPaths);
             txSubmitted = true;
             if (txResult !== null && txResult !== undefined) {
                 console.warn(txResult);
@@ -1320,6 +1391,25 @@ export class Supervisor implements AppInterface {
         }
         if (this.hostDb.hasQueuedWrites() || args.service === "accounts") {
             this.authServicesDirty = true;
+            invalidateHttpCache({ services: ["accounts", "auth-sig"] });
+        }
+        if (txSubmitted) {
+            if (
+                args.service === "setcode" ||
+                args.service === "packages" ||
+                args.service === "dyn-ld"
+            ) {
+                invalidateHttpCache({ all: true });
+                invalidateServiceMapFreshness();
+            } else if (
+                args.service === "accounts" ||
+                args.service.startsWith("auth-") ||
+                args.service === "staged-tx"
+            ) {
+                invalidateHttpCache({ services: ["accounts", "auth-sig"] });
+            } else if (args.service === "vserver") {
+                invalidateHttpCache({ services: ["vserver"] });
+            }
         }
         try {
             await this.flushAndReply(id, result, txSubmitted);
