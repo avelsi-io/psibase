@@ -16,6 +16,7 @@
 #include <psibase/serviceEntry.hpp>
 #include <psio/finally.hpp>
 #include <psio/to_json.hpp>
+#include <ranges>
 #include <unordered_set>
 
 namespace beast     = boost::beast;
@@ -51,6 +52,16 @@ namespace psibase::http
    {
       std::string lower_name = ToLower{}(name);
       return private_headers.find(lower_name) != private_headers.end();
+   }
+
+   // Replace any pre-existing native fields with the same name while
+   // preserving multiple instances of each user-defined field.
+   void setReplyHeaders(auto& res, auto&& headers)
+   {
+      for (const auto& h : headers)
+         res.erase(h.name);
+      for (const auto& h : headers)
+         res.insert(h.name, h.value);
    }
 
    template <typename T>
@@ -432,23 +443,13 @@ namespace psibase::http
                     websocket::stream_base::decorator(
                         [reply = std::move(result)](auto& rep)
                         {
-                           for (const auto& h : reply.headers)
+                           auto allowed = [](const HttpHeader& h)
                            {
-                              if (h.matches("Sec-WebSocket-Accept") || h.matches("Upgrade") ||
-                                  h.matches("Sec-WebSocket-Extensions"))
-                              {
-                                 // Beast sets these headers
-                              }
-                              else if (h.matches("Connection"))
-                              {
-                                 // Connection may contain additional tokens besides websocket
-                                 rep.set(bhttp::field::connection, h.value);
-                              }
-                              else
-                              {
-                                 rep.insert(h.name, h.value);
-                              }
-                           }
+                              // Beast sets these headers
+                              return !h.matches("Sec-WebSocket-Accept") && !h.matches("Upgrade") &&
+                                     !h.matches("Sec-WebSocket-Extensions");
+                           };
+                           setReplyHeaders(rep, reply.headers | std::views::filter(allowed));
                         }));
              });
       }
@@ -701,7 +702,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::get)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "GET"));
             }
             runNativeHandlerGeneric(server.http_config->get_pkcs11_tokens, "application/json");
          }
@@ -709,7 +710,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::post)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
             }
             if (req[bhttp::field::content_type] != "application/json")
             {
@@ -722,7 +723,7 @@ namespace psibase::http
          {
             if (req.method() != bhttp::verb::post)
             {
-               send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
+               return send(builder.methodNotAllowed(req.target(), req.method_string(), "POST"));
             }
             if (req[bhttp::field::content_type] != "application/json")
             {
@@ -820,7 +821,7 @@ namespace psibase::http
 
             psio::finally f{[&]() { server.sharedState->addSystemContext(std::move(system)); }};
             BlockContext  bc{*system, system->sharedDatabase.getHead(),
-                            system->sharedDatabase.createWriter(), true};
+                             system->sharedDatabase.createWriter(), true};
             bc.start();
 
             auto socket = makeHttpSocket(
@@ -831,8 +832,7 @@ namespace psibase::http
                        bhttp::int_to_status(static_cast<std::uint16_t>(reply.status)),
                        builder.req_version};
                    res.set(bhttp::field::server, BOOST_BEAST_VERSION_STRING);
-                   for (auto& h : reply.headers)
-                      res.set(h.name, h.value);
+                   setReplyHeaders(res, reply.headers);
                    res.set(bhttp::field::content_type, reply.contentType);
                    builder.setKeepAlive(res);
                    res.body() = std::move(reply.body);
@@ -858,7 +858,7 @@ namespace psibase::http
 
                       socket->queryTimes.packTime =
                           std::chrono::duration_cast<std::chrono::microseconds>(startExecTime -
-                                                                                 startTime);
+                                                                                startTime);
                       socket->queryTimes.serviceLoadTime =
                           std::chrono::duration_cast<std::chrono::microseconds>(
                               endExecTime - startExecTime - tc.getBillableTime());

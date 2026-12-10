@@ -7,7 +7,7 @@ mod service {
     use nft::{
         service::NID,
         tables::{
-            CreditRecord, CreditTable, Nft, NftHolder, NftHolderTable, NftStatus, NftTable,
+            CreditRecord, CreditTable, Nft, NftHolder, NftStatus, NftTable,
             UserPending, UserPendingTable,
         },
     };
@@ -179,13 +179,7 @@ mod service {
 
         /// Current NFT holder settings for `user` (no history).
         async fn userConf(&self, user: AccountNumber) -> NftHolder {
-            NftHolderTable::with_service(psibase::services::nft::SERVICE)
-                .get_index_pk()
-                .get(&user)
-                .unwrap_or(NftHolder {
-                    account: user,
-                    config: 0,
-                })
+            NftHolder::get_or_new(user)
         }
 
         /// Pending NFT credits/debits for `user`.
@@ -226,6 +220,24 @@ mod service {
                 .query()
                 .await
             }
+        }
+
+        /// Id that `mint` would assign when its id argument is omitted.
+        async fn nextId(&self) -> u32 {
+            Nft::peek_next_id()
+        }
+
+        /// Whether `mint` can create `id`.
+        async fn idAvailable(&self, id: u32) -> bool {
+            Nft::id_available(id)
+        }
+
+        /// Id `mint(Some)` should use for `id`.
+        ///
+        /// Returns `id` when it is free. A taken id above `nextId` walks
+        /// forward. A taken id at or below `nextId` resumes there.
+        async fn chooseId(&self, id: u32) -> u32 {
+            Nft::choose_id(id)
         }
 
         /// First id at or after `begin` that `mint` can create. The search wraps, and never returns 0.
