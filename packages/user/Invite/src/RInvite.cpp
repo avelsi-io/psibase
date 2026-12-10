@@ -85,7 +85,7 @@ namespace UserService
             auto sys = to<Tokens>().getSysToken();
             if (!sys.has_value())
             {
-               return Decimal{Quantity{0ULL}, Precision{0}};
+               return Decimal{Quantity{static_cast<std::uint64_t>(0)}, Precision{0}};
             }
             auto cost = to<Invite>().getInvCost(numAccounts, subsidy);
             cost += cost / 2;  // 50% buffer to allow resource cost increase

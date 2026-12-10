@@ -47,6 +47,7 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(FaucetTok)
     add_usr_cargo_psibase_test(Fractals)
     add_usr_cargo_psibase_test(Guilds)
+    add_usr_cargo_psibase_test(HostDb)
     add_usr_cargo_psibase_test(Identity)
     add_usr_cargo_psibase_test(NameMarket)
     add_usr_cargo_psibase_test(Profiles)
@@ -55,6 +56,12 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(TokenStream)
     add_usr_cargo_psibase_test(TokenSwap)
     add_usr_cargo_psibase_test(Tokens)
+
+    add_test(
+        NAME supervisor-ui-vitest
+        COMMAND yarn workspace @psibase/supervisor-ui test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
 endif()
 
 if(DEFINED IS_WASM)

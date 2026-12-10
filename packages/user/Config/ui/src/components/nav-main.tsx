@@ -1,6 +1,8 @@
 import {
+    Ban,
     DollarSign,
     FolderUp,
+    Handshake,
     ListTodo,
     type LucideIcon,
     Package,
@@ -59,9 +61,19 @@ export const appMenus: Menu[] = [
         path: "resource-pricing",
     },
     {
+        title: "Resource providers",
+        icon: Handshake,
+        path: "resource-providers",
+    },
+    {
         title: "Account Marketplace",
         icon: Store,
         path: "account-marketplace",
+    },
+    {
+        title: "Freeze accounts",
+        icon: Ban,
+        path: "freeze",
     },
     {
         title: "Settings",

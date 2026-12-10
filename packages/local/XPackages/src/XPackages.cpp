@@ -1,5 +1,7 @@
 #include <services/local/XPackages.hpp>
 
+#include <algorithm>
+#include <array>
 #include <psibase/dispatch.hpp>
 #include <psibase/serveGraphQL.hpp>
 #include <services/local/XAdmin.hpp>
@@ -42,7 +44,7 @@ namespace
       return HttpReply{.status      = status,
                        .contentType = "application/html",
                        .body        = std::vector(msg.begin(), msg.end()),
-                       .headers     = allowCors(req, XAdmin::service)};
+                       .headers     = allowCorsCredentials(req, XAdmin::service)};
    }
 }  // namespace
 
@@ -51,14 +53,19 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
 {
    check(getSender() == XHttp::service, "Wrong sender");
 
-   if (auto reply = to<XAdmin>().checkAuth(req, socket))
-      return reply;
-
+   auto target = req.path();
    if (req.method == "OPTIONS")
    {
-      return HttpReply{.headers = allowCors(req, XAdmin::service)};
+      static constexpr std::array<std::string_view, 5> credentialedPaths{
+          "/graphql", "/preinstall", "/prerm", "/postinstall", "/postrm"};
+      if (std::ranges::contains(credentialedPaths, std::string_view{target}))
+         return HttpReply{.headers = allowCorsCredentials(req, XAdmin::service)};
+      // Other paths are x-sites content and get its CORS policy
+      return {};
    }
-   auto target = req.path();
+
+   if (auto reply = to<XAdmin>().checkAuth(req, socket))
+      return reply;
    if (target == "/preinstall" || target == "/prerm")
    {
       if (req.method != "POST")
@@ -70,22 +77,23 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
       }
       auto package =
           psio::convert_from_json<LocalPackage>(std::string(req.body.begin(), req.body.end()));
-      auto pendingTable = open<PendingLocalPackagesTable>();
+      auto                pendingTable = open<PendingLocalPackagesTable>();
+      PendingLocalPackage pending{
+          .name        = std::move(package.name),
+          .version     = std::move(package.version),
+          .description = std::move(package.description),
+          .depends     = std::move(package.depends),
+          .accounts    = std::move(package.accounts),
+          .services    = std::move(package.services),
+          .exports     = std::move(package.exports),
+          .sha256      = std::move(package.sha256),
+          .removing    = target == "/prerm",
+      };
       PSIBASE_SUBJECTIVE_TX
       {
-         pendingTable.put({
-             .name        = std::move(package.name),
-             .version     = std::move(package.version),
-             .description = std::move(package.description),
-             .depends     = std::move(package.depends),
-             .accounts    = std::move(package.accounts),
-             .services    = std::move(package.services),
-             .exports     = std::move(package.exports),
-             .sha256      = std::move(package.sha256),
-             .removing    = target == "/prerm",
-         });
+         pendingTable.put(pending);
       }
-      return HttpReply{.headers = allowCors(req, XAdmin::service)};
+      return HttpReply{.headers = allowCorsCredentials(req, XAdmin::service)};
    }
    else if (target == "/postinstall" || target == "/postrm")
    {
@@ -110,10 +118,11 @@ std::optional<psibase::HttpReply> XPackages::serveSys(psibase::HttpRequest      
          else
             table.put(package);
       }
-      return HttpReply{.headers = allowCors(req, XAdmin::service)};
+      return HttpReply{.headers = allowCorsCredentials(req, XAdmin::service)};
    }
    else if (auto result = serveGraphQL(req, Query{}))
    {
+      result->headers = allowCorsCredentials(req, XAdmin::service);
       return result;
    }
    return {};

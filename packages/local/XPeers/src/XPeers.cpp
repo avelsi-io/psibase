@@ -48,19 +48,9 @@ namespace
       PSIO_REFLECT(AuthorizationRequest, url, token)
    };
 
-   std::vector<HttpHeader> allowCorsCredentials(const HttpRequest& req, AccountNumber account)
+   std::vector<HttpHeader> adminCorsHeaders(const HttpRequest& req)
    {
-      auto result = allowCors(req, account);
-      result.push_back({"Access-Control-Allow-Credentials", "true"});
-      for (auto& h : result)
-      {
-         if (h.matches("Access-Control-Allow-Headers"))
-         {
-            h.value = "Content-Type, Authorization";
-            break;
-         }
-      }
-      return result;
+      return allowCorsCredentials(req, XAdmin::service);
    }
 
    HttpReply error(HttpStatus status, std::string_view msg)
@@ -184,13 +174,15 @@ namespace
          request.host = "x-peers.psibase.localhost";
          endpoint     = LocalEndpoint{peer};
       }
-      auto authTable = XPeers{}.open<UrlAuthTable>();
+      auto                      authTable = XPeers{}.open<UrlAuthTable>();
+      std::optional<UrlAuthRow> auth;
       PSIBASE_SUBJECTIVE_TX
       {
-         if (auto auth = authTable.get(peer))
-         {
-            request.headers.push_back({"Authorization", "Bearer " + auth->token});
-         }
+         auth = authTable.get(peer);
+      }
+      if (auth)
+      {
+         request.headers.push_back({"Authorization", "Bearer " + auth->token});
       }
       std::int32_t socket = to<XHttp>().websocket(request, std::move(tls), std::move(endpoint));
 
@@ -204,7 +196,7 @@ namespace
             auto connectionRequests = XPeers{}.open<ConnectionRequestTable>();
             check(originalRequest != nullptr, "request is required if requestSocket is provided");
             connectionRequests.put(
-                {socket, *requestSocket, allowCorsCredentials(*originalRequest, XAdmin::service)});
+                {socket, *requestSocket, adminCorsHeaders(*originalRequest)});
             to<XHttp>().autoClose(*requestSocket, false);
          }
 
@@ -212,11 +204,11 @@ namespace
                     .peerSocket = -1,
                     .nodeId     = 0,
                     .urls       = std::vector{peer},
-                    .hosts      = std::move(hosts),
+                    .hosts      = hosts,
                     .secure     = secure,
                     .local      = local,
                     .outgoing   = true});
-         addUrl(std::move(peer));
+         addUrl(peer);
       }
       return socket;
    }
@@ -328,7 +320,7 @@ namespace
       }
    }
 
-   void updateHosts(HostIdTable& hostIds, PeerConnection& row, std::vector<std::string>&& hosts)
+   void updateHosts(HostIdTable& hostIds, PeerConnection& row, std::vector<std::string> hosts)
    {
       for (const auto& host : row.hosts)
       {
@@ -369,6 +361,7 @@ namespace
       std::vector<std::pair<std::int32_t, DuplicateConnectionMessage>> messages;
       PSIBASE_SUBJECTIVE_TX
       {
+         messages.clear();
          auto row       = table.get(socket).value();
          row.peerSocket = msg.connectionId;
          row.nodeId     = msg.nodeId;
@@ -397,10 +390,11 @@ namespace
       bool                                                             outgoing;
       PSIBASE_SUBJECTIVE_TX
       {
+         messages.clear();
          auto row = table.get(socket).value();
          if (!row.fixedHosts())
          {
-            updateHosts(hostIds, row, std::move(msg.hosts));
+            updateHosts(hostIds, row, msg.hosts);
             table.put(row);
             getDuplicates(table, hostIds, row, messages);
          }
@@ -425,6 +419,7 @@ namespace
       std::vector<std::pair<std::int32_t, DuplicateConnectionMessage>> messages;
       PSIBASE_SUBJECTIVE_TX
       {
+         messages.clear();
          auto row = table.get(socket).value();
          getDuplicates(table, hostIds, row, messages);
       }
@@ -517,7 +512,8 @@ namespace
 
    struct GQLUrl
    {
-      std::string   url;
+      std::string url;
+      PSIO_SKIP_REFLECT
       std::uint32_t refcount;
       bool          hasToken() const { return XPeers{}.open<UrlAuthTable>().get(url).has_value(); }
       bool          connected() const { return refcount != 0; }
@@ -560,15 +556,13 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
 
       if (auto reply = webSocketHandshake(request))
       {
-         if (auto origin = request.getHeader("origin"))
+         if (auto origin = request.getHeader("origin");
+             origin && !subdomainOrigin(*origin, rootHost(request)))
          {
-            if (allowCorsSubdomains(request).empty())
-            {
-               std::string_view msg{"Cross-origin request refused"};
-               return HttpReply{.status      = HttpStatus::badRequest,
-                                .contentType = "text/html",
-                                .body{msg.begin(), msg.end()}};
-            }
+            std::string_view msg{"Cross-origin request refused"};
+            return HttpReply{.status      = HttpStatus::badRequest,
+                             .contentType = "text/html",
+                             .body{msg.begin(), msg.end()}};
          }
          to<XHttp>().accept(*socket, *reply);
          auto table = Native::session().open<SocketTable>();
@@ -606,7 +600,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
 
    if (request.method == "OPTIONS")
    {
-      HttpReply result{.headers = allowCorsCredentials(request, XAdmin::service)};
+      HttpReply result{.headers = adminCorsHeaders(request)};
       result.headers.push_back({"Allow", "GET, POST, PUT, OPTIONS, DELETE"});
       return result;
    }
@@ -658,7 +652,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       }
       if (row)
       {
-         return HttpReply{.headers = allowCorsCredentials(request, XAdmin::service)};
+         return HttpReply{.headers = adminCorsHeaders(request)};
       }
       else
       {
@@ -666,7 +660,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
          return HttpReply{.status      = HttpStatus::notFound,
                           .contentType = "text/html",
                           .body{msg.begin(), msg.end()},
-                          .headers = allowCorsCredentials(request, XAdmin::service)};
+                          .headers = adminCorsHeaders(request)};
       }
    }
    else if (target == "/users")
@@ -691,7 +685,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
             table.erase(body.account);
          }
       }
-      return HttpReply{.headers = allowCorsCredentials(request, XAdmin::service)};
+      return HttpReply{.headers = adminCorsHeaders(request)};
    }
    else if (target == "/authorization")
    {
@@ -715,7 +709,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
             table.erase(body.url);
          }
       }
-      return HttpReply{.headers = allowCorsCredentials(request, XAdmin::service)};
+      return HttpReply{.headers = adminCorsHeaders(request)};
    }
    else if (target == "/peers")
    {
@@ -723,6 +717,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       auto                        peers = open<PeerConnectionTable>();
       PSIBASE_SUBJECTIVE_TX
       {
+         result.clear();
          for (auto row : peers.getIndex<0>())
          {
             result.push_back(std::move(row));
@@ -739,6 +734,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       auto                urls = open<UrlTable>();
       PSIBASE_SUBJECTIVE_TX
       {
+         result.clear();
          for (auto row : urls.getIndex<0>())
          {
             result.push_back(std::move(row));
@@ -755,7 +751,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       {
          auto result = serveGraphQL(request, Query{});
          if (result)
-            result->headers = allowCorsCredentials(request, XAdmin::service);
+            result->headers = adminCorsHeaders(request);
          return result;
       }
    }
@@ -771,6 +767,7 @@ void XPeers::onConfig()
    std::vector<std::string> newConnections;
    PSIBASE_SUBJECTIVE_TX
    {
+      newConnections.clear();
       auto options    = to<XAdmin>().options();
       auto oldOptions = opts.get({}).value_or(AdminOptionsRow{});
       // Unset autoconnect for urls that are no longer in peers
