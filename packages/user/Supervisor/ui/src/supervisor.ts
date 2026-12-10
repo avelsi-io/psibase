@@ -80,6 +80,39 @@ class PromptSignal extends Error {
 const AUTH_SERVICES_TTL_MS = 60_000;
 const MAX_TRACKED_CALLS = 64;
 const MAX_PATHS_PER_CALL = 16;
+const HOSTDB_PRELOAD_PATHS_KEY = "supervisor.hint.hostdbPreloadPaths";
+const STORAGE_PATH_RE = /^(?:persistent|session)\/[0-9a-f]{64}$/;
+
+const readRememberedPreloadPaths = (): Set<string> => {
+    const out = new Set<string>();
+    try {
+        const raw = window.sessionStorage.getItem(HOSTDB_PRELOAD_PATHS_KEY);
+        if (!raw) return out;
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+            for (const p of parsed) {
+                if (typeof p === "string" && STORAGE_PATH_RE.test(p)) {
+                    out.add(p);
+                    if (out.size >= MAX_PATHS_PER_CALL) break;
+                }
+            }
+        }
+    } catch {
+        // Storage unavailable; optimization only.
+    }
+    return out;
+};
+
+const writeRememberedPreloadPaths = (paths: Set<string>): void => {
+    try {
+        window.sessionStorage.setItem(
+            HOSTDB_PRELOAD_PATHS_KEY,
+            JSON.stringify([...paths]),
+        );
+    } catch {
+        // Storage unavailable; optimization only.
+    }
+};
 
 interface AuthServicesCache {
     user: string | undefined;
@@ -115,7 +148,7 @@ export class Supervisor implements AppInterface {
 
     private systemPluginsLoaded = false;
 
-    private preloadReadPaths = new Set<string>();
+    private preloadReadPaths = readRememberedPreloadPaths();
 
     private callReadPaths = new Map<string, Set<string>>();
 
@@ -162,10 +195,13 @@ export class Supervisor implements AppInterface {
         }
     }
 
-    // Starts downloading system plugins and their remembered dependencies
-    //   during supervisor boot, in parallel with cookie/key initialization.
+    // Starts downloading system plugins, their remembered dependencies, and
+    //   remembered hostdb preload keys during supervisor boot.
     public prefetchSystemPlugins(): void {
         this.loader.prefetch([...systemPlugins]);
+        if (this.preloadReadPaths.size > 0) {
+            void this.hostDb.prefetch(this.preloadReadPaths);
+        }
     }
 
     // Starts downloading plugins for a queued incoming request before it
@@ -198,9 +234,16 @@ export class Supervisor implements AppInterface {
     }
 
     private recordPreloadReadPaths(paths: Set<string>): void {
+        let added = false;
         for (const p of paths) {
             if (this.preloadReadPaths.size >= MAX_PATHS_PER_CALL) break;
-            this.preloadReadPaths.add(p);
+            if (!this.preloadReadPaths.has(p)) {
+                this.preloadReadPaths.add(p);
+                added = true;
+            }
+        }
+        if (added) {
+            writeRememberedPreloadPaths(this.preloadReadPaths);
         }
     }
 
@@ -296,18 +339,18 @@ export class Supervisor implements AppInterface {
             }
 
             const { result: session, paths: sessionPaths } =
-                this.hostDb.trackReads(() => this.getSession());
+                await this.hostDb.trackReadsAsync(() => this.getSession());
             this.recordPreloadReadPaths(sessionPaths);
             setQueryToken(session.token);
 
             // Phase 1: Compile app plugins (NO instantiation yet — Memory deferred).
-            // The sync call to getAuthServices below only touches Phase 0 plugins.
+            // The call to getAuthServices below only touches Phase 0 plugins.
             this.loader.trackPlugins([...plugins]);
             await this.loader.processPlugins();
             await this.loader.awaitReady();
 
             // Phase 2: Load the auth services for all connected accounts.
-            // This sync call uses accounts:plugin (Phase 0, already instantiated).
+            // This call uses accounts:plugin (Phase 0, already instantiated).
             // Skipped when the session has expired: host:http refuses the lookup,
             //  and nothing can be signed until the user reconnects.
             // Also skipped for entry calls whose transitive plugin graph cannot
@@ -322,17 +365,19 @@ export class Supervisor implements AppInterface {
 
             if (!skipAuthServices) {
                 const { result: auth_services, paths: authPaths } =
-                    this.hostDb.trackReads(
-                        () =>
-                            this.supervisorCall(
-                                getCallArgs(
-                                    "accounts",
-                                    "plugin",
-                                    "admin",
-                                    "get-auth-services",
-                                    [],
+                    await this.hostDb.trackReadsAsync(
+                        async () =>
+                            (await Promise.resolve(
+                                this.supervisorCall(
+                                    getCallArgs(
+                                        "accounts",
+                                        "plugin",
+                                        "admin",
+                                        "get-auth-services",
+                                        [],
+                                    ),
                                 ),
-                            ) as string[],
+                            )) as string[],
                     );
                 this.recordPreloadReadPaths(authPaths);
 
@@ -403,48 +448,67 @@ export class Supervisor implements AppInterface {
     private supervisorCall(callArgs: QualifiedFunctionCallArgs): any {
         const context = this.getCallContext();
         context.stack.push("supervisor", "callFunction");
-
-        let ret: any;
         try {
-            ret = this.call(callArgs);
-        } finally {
+            const ret = this.call(callArgs);
+            if (
+                ret != null &&
+                typeof (ret as { then?: unknown }).then === "function"
+            ) {
+                return (ret as Promise<unknown>).finally(() =>
+                    context.stack.pop(),
+                );
+            }
             context.stack.pop();
+            return ret;
+        } catch (e) {
+            context.stack.pop();
+            throw e;
         }
-
-        return ret;
     }
 
     private supervisorResourceCall(callArgs: QualifiedResourceCallArgs): any {
         const context = this.getCallContext();
         context.stack.push("supervisor", "callResource");
-        let ret: any;
         try {
-            ret = this.callResource(callArgs);
-        } finally {
+            const ret = this.callResource(callArgs);
+            if (
+                ret != null &&
+                typeof (ret as { then?: unknown }).then === "function"
+            ) {
+                return (ret as Promise<unknown>).finally(() =>
+                    context.stack.pop(),
+                );
+            }
             context.stack.pop();
+            return ret;
+        } catch (e) {
+            context.stack.pop();
+            throw e;
         }
-
-        return ret;
     }
 
-    private getSession(): { user?: string; token?: string } {
+    private async getSession(): Promise<{ user?: string; token?: string }> {
         assertTruthy(this.parentOrigination, "Parent origination corrupted");
         assertTruthy(this.parentOrigination.app, "Root app unrecognized");
 
-        const user = this.supervisorCall(
-            getCallArgs("host", "accounts", "api", "get-current-user", []),
-        );
+        const user = (await Promise.resolve(
+            this.supervisorCall(
+                getCallArgs("host", "accounts", "api", "get-current-user", []),
+            ),
+        )) as string | undefined;
 
         if (!user) {
             return {};
         }
 
-        const token = this.supervisorCall(
-            getCallArgs("host", "auth", "api", "get-active-query-token", [
-                this.parentOrigination.app,
-                user,
-            ]),
-        );
+        const token = (await Promise.resolve(
+            this.supervisorCall(
+                getCallArgs("host", "auth", "api", "get-active-query-token", [
+                    this.parentOrigination.app,
+                    user,
+                ]),
+            ),
+        )) as string | undefined;
         return { user, token };
     }
 
@@ -474,6 +538,11 @@ export class Supervisor implements AppInterface {
     getServiceStack(): string[] {
         assertTruthy(this.context, "Uninitialized call context");
         return this.context.stack.export();
+    }
+
+    resetServiceStack(): void {
+        assertTruthy(this.context, "Uninitialized call context");
+        this.context.stack.reset();
     }
 
     importKey(privateKey: string): string {
@@ -525,14 +594,24 @@ export class Supervisor implements AppInterface {
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         this.context.stack.push(args.service, toString(args));
-        let ret: any;
         try {
-            ret = p.call(intf, method, params);
-        } finally {
+            const ret = p.call(intf, method, params);
+            // JSPI promising exports return a Promise; keep the call stack
+            // until it settles. Sync exports pop immediately.
+            if (
+                ret != null &&
+                typeof (ret as { then?: unknown }).then === "function"
+            ) {
+                return (ret as Promise<unknown>).finally(() =>
+                    this.context!.stack.pop(),
+                );
+            }
             this.context.stack.pop();
+            return ret;
+        } catch (e) {
+            this.context.stack.pop();
+            throw e;
         }
-
-        return ret;
     }
 
     callDyn(args: QualifiedDynCallArgs): any {
@@ -570,6 +649,24 @@ export class Supervisor implements AppInterface {
             ),
         );
 
+        const isThenable = (v: unknown): v is Promise<string> =>
+            v != null && typeof (v as { then?: unknown }).then === "function";
+
+        if (isThenable(service) || isThenable(plugin) || isThenable(intf)) {
+            return Promise.all([service, plugin, intf]).then(
+                ([resolvedService, resolvedPlugin, resolvedIntf]) =>
+                    this.call(
+                        getCallArgs(
+                            resolvedService,
+                            resolvedPlugin,
+                            resolvedIntf,
+                            args.method,
+                            args.params,
+                        ),
+                    ),
+            );
+        }
+
         return this.call(
             getCallArgs(service, plugin, intf, args.method, args.params),
         );
@@ -581,14 +678,22 @@ export class Supervisor implements AppInterface {
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
         this.context.stack.push(service, toString(args));
-        let ret: any;
         try {
-            ret = p.resourceCall(intf, type, handle, method, params);
-        } finally {
+            const ret = p.resourceCall(intf, type, handle, method, params);
+            if (
+                ret != null &&
+                typeof (ret as { then?: unknown }).then === "function"
+            ) {
+                return (ret as Promise<unknown>).finally(() =>
+                    this.context!.stack.pop(),
+                );
+            }
             this.context.stack.pop();
+            return ret;
+        } catch (e) {
+            this.context.stack.pop();
+            throw e;
         }
-
-        return ret;
     }
 
     private cleanupSessionState(): void {
@@ -672,19 +777,25 @@ export class Supervisor implements AppInterface {
             this.context = this.getCallContext();
 
             // Starts the tx context.
-            this.supervisorCall(
-                getCallArgs("transact", "admin", "admin", "start-tx", []),
+            await Promise.resolve(
+                this.supervisorCall(
+                    getCallArgs("transact", "admin", "admin", "start-tx", []),
+                ),
             );
 
-            // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
-            //   preloaded.
+            // Plugin call may return a Promise when the export is JSPI-promising.
+            // Sync plugins still return values directly.
             const { result: callResult, paths: callPaths } =
-                this.hostDb.trackReads(() => this.call(args));
+                await this.hostDb.trackReadsAsync(async () =>
+                    Promise.resolve(this.call(args)),
+                );
             this.recordCallReadPaths(callKey, callPaths);
 
             // Closes the current tx context. If actions were added, tx is submitted.
-            const txResult = this.supervisorCall(
-                getCallArgs("transact", "admin", "admin", "finish-tx", []),
+            const txResult = await Promise.resolve(
+                this.supervisorCall(
+                    getCallArgs("transact", "admin", "admin", "finish-tx", []),
+                ),
             );
             txSubmitted = true;
             if (txResult !== null && txResult !== undefined) {

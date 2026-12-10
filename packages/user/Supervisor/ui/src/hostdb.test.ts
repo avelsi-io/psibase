@@ -40,6 +40,18 @@ describe("HostDb cache", () => {
         expect(db.get(0, HEX_KEY, PLAINTEXT_KEY, send)).toBe(value);
         expect(send).not.toHaveBeenCalled();
     });
+
+    it("get resolves through an async send and caches the value", async () => {
+        const db = new HostDb();
+        const stored = makeValue(8);
+        const send = vi.fn(async () => httpOkBytes(stored));
+
+        await expect(db.get(0, HEX_KEY, PLAINTEXT_KEY, send)).resolves.toBe(
+            stored,
+        );
+        expect(db.get(0, HEX_KEY, PLAINTEXT_KEY, send)).toBe(stored);
+        expect(send).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe("HostDb flush", () => {

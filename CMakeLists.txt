@@ -41,7 +41,8 @@ set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/target)
 
 add_subdirectory(native)
 add_subdirectory(rust)
-file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"native\" \"rust\")\n")
+add_subdirectory(e2e)
+file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"native\" \"rust\" \"e2e\")\n")
 
 option(BUILD_DEBUG_WASM "Build debug wasms" OFF)
 
@@ -321,6 +322,12 @@ add_rs_component_workspace(packages/:Plugins
     homepage
     homepage-explorer
     producers
+)
+
+# Test-only plugins for the e2e suite; not shipped in any package
+add_rs_component_workspace(packages/user/Host/plugin/e2e-probe:E2eProbePlugins
+    host-e2e-probe
+    host-e2e-probe-user
 )
 
 include(GNUInstallDirs)

@@ -255,6 +255,19 @@ export class HostDb {
         }
     }
 
+    // Async variant of `trackReads` for JSPI calls that suspend across `fetch`.
+    async trackReadsAsync<T>(
+        fn: () => Promise<T>,
+    ): Promise<{ result: T; paths: Set<string> }> {
+        const paths = new Set<string>();
+        this.trackers.add(paths);
+        try {
+            return { result: await fn(), paths };
+        } finally {
+            this.trackers.delete(paths);
+        }
+    }
+
     // Returns the fresh value for `path` if it was prefetched, read in this
     // entry, or cached in the current read burst; otherwise `undefined`.
     peek(path: string): Uint8Array | null | undefined {
@@ -339,16 +352,17 @@ export class HostDb {
         }
     }
 
-    // `send` is the synchronous request path. Throws on any response other
-    //   than a value or 404 (absent). `debugKey` is the plaintext
+    // Returns a Promise only when `send` does (JSPI); cache hits are always
+    //   synchronous. Throws on any response other than a value or 404
+    //   (absent). `debugKey` is the plaintext
     //   `{mode}:{service}:{identifier}:{key}`; it is named on a miss and is
     //   not sent to the node.
     get(
         duration: number,
         key: string,
         debugKey: string,
-        send: (req: HttpRequest) => HttpResponse,
-    ): Uint8Array | null {
+        send: (req: HttpRequest) => HttpResponse | Promise<HttpResponse>,
+    ): Uint8Array | null | Promise<Uint8Array | null> {
         const path = storagePath(durationName(duration), key);
         for (const tracker of this.trackers) {
             tracker.add(path);
@@ -388,19 +402,50 @@ export class HostDb {
             method: "GET",
             headers: [{ key: "Accept", value: "application/octet-stream" }],
         };
-        let res = send(getReq);
-        if (res.status === 401) {
+        const res = send(getReq);
+        if (res instanceof Promise) {
+            return res.then(async (r) => {
+                if (r.status === 401) {
+                    writeSessionReady(false);
+                    try {
+                        await postHostDbDevice();
+                        const retried = await send(getReq);
+                        return this.recordRead(path, debugKey, retried);
+                    } catch {
+                        return this.recordRead(path, debugKey, r);
+                    }
+                }
+                return this.recordRead(path, debugKey, r);
+            });
+        }
+        let syncRes = res;
+        if (syncRes.status === 401) {
             writeSessionReady(false);
             const deviceRes = send({
                 uri: siblingUrl(null, "hostdb", "/kv/device"),
                 method: "POST",
                 headers: [],
             });
-            if (deviceRes.status >= 200 && deviceRes.status < 300) {
+            if (
+                !(deviceRes instanceof Promise) &&
+                deviceRes.status >= 200 &&
+                deviceRes.status < 300
+            ) {
                 writeSessionReady(true);
-                res = send(getReq);
+                const retried = send(getReq);
+                if (!(retried instanceof Promise)) {
+                    syncRes = retried;
+                }
             }
         }
+        return this.recordRead(path, debugKey, syncRes);
+    }
+
+    private recordRead(
+        path: string,
+        debugKey: string,
+        res: HttpResponse,
+    ): Uint8Array | null {
         let value: Uint8Array | null;
         if (res.status === 200) {
             value = res.body ? (res.body.val as Uint8Array) : new Uint8Array();

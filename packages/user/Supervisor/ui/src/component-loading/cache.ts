@@ -5,8 +5,11 @@ const DB_VERSION = 1;
 const STORE_NAME = "artifacts";
 
 // Bump when the parser output shape or jco transpile options/version change.
-const CACHE_SCHEMA_VERSION = "jco-1.35.0-v1";
+const PARSE_SCHEMA_VERSION = "parse-v1";
+const TRANSPILE_SCHEMA_VERSION = "jco-1.41.0-v1";
 const MAX_ENTRIES = 200;
+
+export type TranspileMode = "sync" | "jspi";
 
 export interface TranspiledArtifact {
     jsSource: string;
@@ -151,7 +154,7 @@ export async function getCachedComponentAPI(
     wasmHash: string,
 ): Promise<ComponentAPI | undefined> {
     const raw = await readRecord<unknown>(
-        `parse:${CACHE_SCHEMA_VERSION}:${wasmHash}`,
+        `parse:${PARSE_SCHEMA_VERSION}:${wasmHash}`,
     );
     return isValidComponentAPI(raw) ? raw : undefined;
 }
@@ -160,14 +163,15 @@ export async function setCachedComponentAPI(
     wasmHash: string,
     api: ComponentAPI,
 ): Promise<void> {
-    await writeRecord(`parse:${CACHE_SCHEMA_VERSION}:${wasmHash}`, api);
+    await writeRecord(`parse:${PARSE_SCHEMA_VERSION}:${wasmHash}`, api);
 }
 
 export async function getCachedTranspiled(
     wasmHash: string,
+    mode: TranspileMode = "sync",
 ): Promise<TranspiledArtifact | undefined> {
     const raw = await readRecord<unknown>(
-        `transpile:${CACHE_SCHEMA_VERSION}:${wasmHash}`,
+        `transpile:${TRANSPILE_SCHEMA_VERSION}:${mode}:${wasmHash}`,
     );
     return isValidTranspiled(raw) ? raw : undefined;
 }
@@ -175,9 +179,10 @@ export async function getCachedTranspiled(
 export async function setCachedTranspiled(
     wasmHash: string,
     artifact: TranspiledArtifact,
+    mode: TranspileMode = "sync",
 ): Promise<void> {
     await writeRecord(
-        `transpile:${CACHE_SCHEMA_VERSION}:${wasmHash}`,
+        `transpile:${TRANSPILE_SCHEMA_VERSION}:${mode}:${wasmHash}`,
         artifact,
     );
 }
