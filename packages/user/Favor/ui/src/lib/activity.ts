@@ -1,5 +1,6 @@
 import { displayAmount, humanToRaw, rawToFixed } from "@/lib/amount";
 import type { ActivityEvent } from "@/lib/graphql";
+import { tokenLabel } from "@/lib/token";
 
 export type ActivityFilter =
     | "all"
@@ -61,6 +62,14 @@ export function activityMatches(
     if (filter === "books") return BOOK_KINDS.has(kind);
     if (filter === "requests") return REQUEST_KINDS.has(kind);
     return LINE_KINDS.has(kind);
+}
+
+/**
+ * The viewer's own token buy routed through the network. The row names no
+ * pool, so its counterparty is the viewer: show "Network", not their name.
+ */
+export function isNetworkBuy(e: ActivityEvent, viewer: string): boolean {
+    return e.kind === "relay_out" && e.counterparty === viewer;
 }
 
 export function kindLabel(kind: string): string {
@@ -344,6 +353,37 @@ export function describeEvent(
         case "relay":
         case "relay_out":
         case "relay_in": {
+            // A buy routed through the network. Memo: `{tokens} of token
+            // {id} to {recipient}`, the tokens as a decimal. A direct swap
+            // has no memo.
+            const bought =
+                e.kind === "relay_out"
+                    ? memo?.match(/^(\S+) of token (\d+) to (\S+)$/)
+                    : null;
+            if (bought) {
+                const tokens = `${bought[1]} ${tokenLabel(Number(bought[2]))}`;
+                const recipient = bought[3];
+                const paid = qty(e.amount, sym);
+                if (isNetworkBuy(e, viewer)) {
+                    // The buyer's row names no pool.
+                    return recipient === viewer
+                        ? {
+                              title: `You bought ${tokens} for ${paid}`,
+                              detail: "Through the network",
+                          }
+                        : {
+                              title: `You bought ${tokens} for ${nameOf(recipient)}`,
+                              detail: `Paid ${paid} through the network`,
+                          };
+                }
+                return {
+                    title: `${actor} bought ${tokens} from your pool`,
+                    detail:
+                        recipient === e.actor
+                            ? `${paid} reached your pool`
+                            : `${paid} reached your pool · Tokens paid to ${nameOf(recipient)}`,
+                };
+            }
             const title = you
                 ? `You swapped ${qty(e.amount, sym)} with ${other}`
                 : `${actor} swapped ${qty(e.amount, sym)} with you`;

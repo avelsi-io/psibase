@@ -25,9 +25,10 @@ pub(crate) use helpers::{
     live_specific_or_global, now,
 };
 pub use helpers::{
-    assert_account_exists, cash_sub, emit_pair_activity, relay_sub, ActivityKind, GLOBAL,
+    assert_account_exists, cash_sub, emit_activity_row, emit_pair_activity, relay_sub,
+    ActivityKind, GLOBAL,
 };
-pub use path::{path_required_send, run_path};
+pub use path::{draw_path, path_required_send, run_path};
 #[cfg(test)]
 pub(crate) use path::{peek_hop_amounts, peek_required_send};
 pub use vault::{pay_from_vault, vault_balance};

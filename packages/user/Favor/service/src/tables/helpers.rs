@@ -251,6 +251,35 @@ pub fn emit_pair_activity(
     }
 }
 
+/// Emit one history row, on `account` alone.
+///
+/// [`emit_pair_activity`] gives both parties a row. This is for an event the
+/// two sides are told about differently: a token buy routed through the
+/// network names the buyer to the pool's owner, and nobody to the buyer.
+pub fn emit_activity_row(
+    actor: AccountNumber,
+    account: AccountNumber,
+    counterparty: AccountNumber,
+    asset_id: u16,
+    kind: ActivityKind,
+    amount: Quantity,
+    memo: &str,
+) {
+    let precision = Asset::get_assert(asset_id).precision;
+    crate::Wrapper::emit().history().activity(
+        account,
+        counterparty,
+        asset_id,
+        kind.as_str().to_string(),
+        Decimal::new(amount, precision).to_string(),
+        Decimal::new(Quantity::new(0), precision).to_string(),
+        asset_id,
+        actor,
+        0,
+        memo.to_string(),
+    );
+}
+
 /// One path hop. `payer` started the path. Memo is the hop debtor.
 pub(crate) fn emit_path_draw(
     payer: AccountNumber,

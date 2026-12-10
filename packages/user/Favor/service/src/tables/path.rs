@@ -150,6 +150,24 @@ pub(crate) fn execute_path(
     Quantity::new(priced.draws[priced.draws.len() - 1])
 }
 
+/// Execute hops and write no summary row. Returns the last-hop amount, which
+/// must be positive.
+///
+/// [`run_path`] also writes a `path_pay` row between the sender and the last
+/// hop. A path that buys tokens from a pool must not: the buyer is not told
+/// whose pool filled the trade, and that row would name its owner. Each hop
+/// still writes its own `path_draw` row for the two accounts on that hop.
+pub fn draw_path(
+    sender: AccountNumber,
+    hops: Vec<PathHop>,
+    expected: &[u64],
+    amount: Quantity,
+) -> Quantity {
+    let forward = execute_path(sender, hops, expected, amount);
+    assert!(forward.value > 0, "path_pay final amount below min_return");
+    forward
+}
+
 /// Execute hops, optionally tick an invoice, emit sender↔payee activity.
 /// Returns last-hop amount. Panics if `forward < min_return`.
 ///

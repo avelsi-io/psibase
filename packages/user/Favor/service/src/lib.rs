@@ -12,14 +12,14 @@ pub mod tables;
 #[psibase::service(name = "favor", tables = "tables::tables")]
 pub mod service {
     use crate::tables::{
-        assert_account_exists, emit_pair_activity, path_required_send, pay_from_vault, run_path,
-        vault_balance, ActivityKind, Asset, BookAuth, CashQuote, ClaimOffer, Connection,
-        FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow, InitTable, Pair, PayAuth,
-        PayRequest, RouteKey, RouteKeyTable, Row, TokenRelay,
+        assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
+        path_required_send, pay_from_vault, run_path, vault_balance, ActivityKind, Asset, BookAuth,
+        CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer, FxOffer, InitRow,
+        InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, Row, TokenRelay,
     };
     use psibase::{
         services::events,
-        services::tokens::{Precision, Quantity},
+        services::tokens::{Decimal, Precision, Quantity},
         AccountNumber, EventDb, MethodNumber, TimePointSec, *,
     };
 
@@ -1111,6 +1111,13 @@ pub mod service {
     /// `tok_relay_out`. `max_owed` caps that Favor before netting, and zero
     /// is a cap of zero. A longer path draws exactly `amount` on the first
     /// hop and does not use `max_owed`.
+    ///
+    /// A longer path does not tell the sender whose pool it was. Their
+    /// history gets one `relay_out` row with themselves as the counterparty,
+    /// which stands for "the network". The owner gets one with the sender as
+    /// the counterparty. Both carry the memo `{tokens} of token {id} to
+    /// {recipient}`, the tokens as a decimal. A one-hop path leaves the
+    /// sender owing the owner, so it names them.
     #[action]
     fn path_cash(
         route: String,
@@ -1130,25 +1137,21 @@ pub mod service {
         );
         let sender = get_sender();
         let hops = opened.hops;
+        let first_asset = hops[0].asset_id;
         let last = hops[hops.len() - 1];
-        let favor_in = if hops.len() == 1 {
+        let direct = hops.len() == 1;
+        let favor_in = if direct {
             assert!(last.account != sender, "path cannot draw on self");
             let owed = TokenRelay::owed_with_forward(last.account, last.asset_id, amount);
             TokenRelay::assert_max_owed(owed, max_owed);
             Connection::get_live(last.account, sender, last.asset_id).draw(owed, sender);
             amount
         } else {
-            run_path(
-                sender,
-                hops,
-                &opened.amounts,
-                amount,
-                Quantity::new(1),
-                0,
-                "",
-            )
+            // Not `run_path`: its summary row would name the pool's owner in
+            // the sender's history.
+            draw_path(sender, hops, &opened.amounts, amount)
         };
-        TokenRelay::pay_tokens_for_favor(
+        let tokens_out = TokenRelay::pay_tokens_for_favor(
             last.account,
             last.asset_id,
             token_id,
@@ -1156,6 +1159,37 @@ pub mod service {
             recipient,
             min_tokens,
         );
+        if !direct {
+            let precision = psibase::services::tokens::Wrapper::call()
+                .getToken(token_id)
+                .precision;
+            let memo = format!(
+                "{} of token {token_id} to {recipient}",
+                Decimal::new(tokens_out, precision)
+            );
+            // The sender's row says what they spent and names no pool: its
+            // counterparty is the sender.
+            emit_activity_row(
+                sender,
+                sender,
+                sender,
+                first_asset,
+                ActivityKind::RelayOut,
+                amount,
+                &memo,
+            );
+            // The owner's row is with the buyer, and says what reached the
+            // pool.
+            emit_activity_row(
+                sender,
+                last.account,
+                sender,
+                last.asset_id,
+                ActivityKind::RelayOut,
+                favor_in,
+                &memo,
+            );
+        }
     }
 
     /// Pay a live invoice by walking hops **backward** from remaining.

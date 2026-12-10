@@ -9382,6 +9382,37 @@ mod tests {
             )),
             "token recipient has no Favor claim on the relay owner"
         );
+        // Bob bought through Brandon and is not told whose pool it was:
+        // nothing in his history names John. He has one row for the buy,
+        // with himself as the counterparty. Its memo says how many tokens
+        // moved and that Alice, not Bob, received them.
+        let bobs = activity_nodes(&chain, bob);
+        assert!(
+            bobs.iter().all(|row| {
+                row["counterparty"] != "john"
+                    && row["actor"] != "john"
+                    && !row["memo"].as_str().unwrap_or("").contains("john")
+            }),
+            "{bobs:?}"
+        );
+        let bought: Vec<_> = bobs
+            .iter()
+            .filter(|row| row["kind"] == "relay_out")
+            .collect();
+        assert_eq!(bought.len(), 1, "{bobs:?}");
+        assert_eq!(bought[0]["counterparty"], "bob");
+        assert_eq!(bought[0]["amount"], "0.1000");
+        assert_eq!(bought[0]["memo"], format!("0.1363 of token {gas} to alice"));
+        // John's history says who bought from his pool, as a row with Bob,
+        // so it shows on Bob's page in John's history.
+        let sold: Vec<_> = activity_nodes(&chain, john)
+            .into_iter()
+            .filter(|row| row["kind"] == "relay_out")
+            .collect();
+        assert_eq!(sold.len(), 1, "{sold:?}");
+        assert_eq!(sold[0]["actor"], "bob");
+        assert_eq!(sold[0]["counterparty"], "bob");
+        assert_eq!(sold[0]["memo"], format!("0.1363 of token {gas} to alice"));
         assert_eq!(shared_from_favor(&chain, gas, alice), 1_363);
         assert_eq!(token_balance(&chain, gas, alice), 0);
         assert_eq!(pair_bal(&chain, john, aud, gas), 13_637);
@@ -13203,7 +13234,14 @@ mod tests {
         credit_relay(&chain, brandon, gas, 10_000);
 
         let closed = Wrapper::push_from(&chain, brandon)
-            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(u64::MAX))
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(10_000),
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()
             .expect_err("a closed pool takes no other provider");
         assert!(closed.to_string().contains("not open"), "{closed}");
@@ -13211,7 +13249,14 @@ mod tests {
         // The owner tops up their own pool without opening it.
         credit_relay(&chain, john, gas, 10_000);
         let shares = Wrapper::push_from(&chain, john)
-            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(u64::MAX))
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(10_000),
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         assert_eq!(shares, 10_000 * PER_TOKEN);
         assert_eq!(pair_bal(&chain, john, aud, gas), 20_000);
@@ -13225,10 +13270,20 @@ mod tests {
             .get()?;
         // Open is open to accounts John has lined, and he has not lined Brandon.
         let unknown = Wrapper::push_from(&chain, brandon)
-            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(u64::MAX))
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(10_000),
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()
             .expect_err("an open pool still needs the owner's line");
-        assert!(unknown.to_string().contains("has not lined you"), "{unknown}");
+        assert!(
+            unknown.to_string().contains("has not lined you"),
+            "{unknown}"
+        );
         // A line in any asset will do.
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, john)
@@ -13236,7 +13291,14 @@ mod tests {
             .get()?;
         // A price bound the add would break fails it.
         let pricey = Wrapper::push_from(&chain, brandon)
-            .add_pool_liq(john, aud, gas, Quantity::new(10_000), 0, Quantity::new(9_999))
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(10_000),
+                0,
+                Quantity::new(9_999),
+            )
             .get()
             .expect_err("max_favor caps the entry slice");
         assert!(pricey.to_string().contains("max_favor"), "{pricey}");
@@ -13269,7 +13331,11 @@ mod tests {
             .settle_pool(john, brandon, aud, gas, u64::MAX, Quantity::new(u64::MAX))
             .get()
             .expect_err("a stranger cannot settle");
-        assert!(err.to_string().contains("only the pool owner or the provider"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("only the pool owner or the provider"),
+            "{err}"
+        );
         let err = Wrapper::push_from(&chain, john)
             .settle_pool(john, john, aud, gas, u64::MAX, Quantity::new(u64::MAX))
             .get()
@@ -13326,19 +13392,28 @@ mod tests {
         );
         assert_eq!(stake(&net, net.john).unwrap().shares, 14_999_250_038);
         assert_eq!(
-            TokenRelay::get(net.john, net.aud, net.gas).unwrap().total_shares,
+            TokenRelay::get(net.john, net.aud, net.gas)
+                .unwrap()
+                .total_shares,
             Some(20_000 * PER_TOKEN)
         );
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
         assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 0);
         assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 30_000);
-        assert!(activity_nodes(&chain, net.brandon).iter().any(|row| {
-            row.get("kind").and_then(|k| k.as_str()) == Some("pool_settle")
-        }));
+        assert!(activity_nodes(&chain, net.brandon)
+            .iter()
+            .any(|row| { row.get("kind").and_then(|k| k.as_str()) == Some("pool_settle") }));
 
         // Settling again finds nothing new.
         Wrapper::push_from(&chain, net.brandon)
-            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         assert_eq!(stake(&net, net.brandon).unwrap().shares, 5_000_749_962);
 
@@ -13359,7 +13434,9 @@ mod tests {
         assert_eq!(pair_bal(&chain, net.john, net.aud, net.gas), 22_499);
         assert_eq!(reserve_favor(&net), 10_001);
         assert_eq!(
-            TokenRelay::get(net.john, net.aud, net.gas).unwrap().total_shares,
+            TokenRelay::get(net.john, net.aud, net.gas)
+                .unwrap()
+                .total_shares,
             Some(14_999_250_038)
         );
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
@@ -13381,7 +13458,14 @@ mod tests {
         dan_dumps(&chain, &net, 10_000);
 
         Wrapper::push_from(&chain, net.john)
-            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 1_667);
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
@@ -13419,7 +13503,15 @@ mod tests {
         assert_eq!(reserve_favor(&net), 25_000);
 
         let out = Wrapper::push_from(&chain, net.brandon)
-            .rm_pool_liq(net.john, net.aud, net.gas, u64::MAX, u64::MAX, Quantity::new(u64::MAX), Quantity::new(1))
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                u64::MAX,
+                Quantity::new(u64::MAX),
+                Quantity::new(1),
+            )
             .get()?;
         assert_eq!(out.value, 8_000);
         assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 2_500);
@@ -13523,9 +13615,7 @@ mod tests {
     /// so Brandon's 3,333 is booked as a debt and he is paid all his shares:
     /// half of the 30,000 gas.
     #[psibase::test_case(packages("Favor"))]
-    fn test_pool_close_pays_providers_first(
-        chain: psibase::Chain,
-    ) -> Result<(), psibase::Error> {
+    fn test_pool_close_pays_providers_first(chain: psibase::Chain) -> Result<(), psibase::Error> {
         let net = shared_pool(&chain, 10_000);
         dan_dumps(&chain, &net, 10_000);
         Wrapper::push_from(&chain, net.john)
@@ -13551,7 +13641,9 @@ mod tests {
         take_from_favor(&chain, net.john, net.gas, 15_000);
         post_token_pool(&chain, net.john, net.aud, net.gas, 5_000, 5_000);
         assert_eq!(
-            TokenRelay::get(net.john, net.aud, net.gas).unwrap().total_shares,
+            TokenRelay::get(net.john, net.aud, net.gas)
+                .unwrap()
+                .total_shares,
             None
         );
         Ok(())
@@ -13569,7 +13661,14 @@ mod tests {
         let net = shared_pool(&chain, 10_000);
         dan_dumps(&chain, &net, 10_000);
         Wrapper::push_from(&chain, net.john)
-            .settle_pool(net.john, net.brandon, net.aud, net.gas, u64::MAX, Quantity::new(u64::MAX))
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_333);
         let b = stake(&net, net.brandon).unwrap();
@@ -13593,7 +13692,14 @@ mod tests {
         assert_eq!(reserve_favor(&net), 20_000);
 
         Wrapper::push_from(&chain, net.brandon)
-            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 0);
         assert_eq!(exp(&chain, net.brandon, net.john, net.aud), 0);
@@ -13623,7 +13729,14 @@ mod tests {
         assert_eq!(relay.fee_favor, Some(667));
 
         Wrapper::push_from(&chain, net.john)
-            .settle_pool(net.john, net.brandon, net.aud, net.gas, 0, Quantity::new(u64::MAX))
+            .settle_pool(
+                net.john,
+                net.brandon,
+                net.aud,
+                net.gas,
+                0,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         // Slice of 14,001 is 7,000 against a 10,000 settled slice.
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_000);
@@ -13631,11 +13744,22 @@ mod tests {
 
         // Withdrawing takes his slice of the kept fee with his shares.
         let out = Wrapper::push_from(&chain, net.brandon)
-            .rm_pool_liq(net.john, net.aud, net.gas, u64::MAX, u64::MAX, Quantity::new(u64::MAX), Quantity::new(1))
+            .rm_pool_liq(
+                net.john,
+                net.aud,
+                net.gas,
+                u64::MAX,
+                u64::MAX,
+                Quantity::new(u64::MAX),
+                Quantity::new(1),
+            )
             .get()?;
         assert_eq!(out.value, 15_000);
         let relay = TokenRelay::get(net.john, net.aud, net.gas).unwrap();
-        assert_eq!((relay.reserve_favor.value, relay.fee_favor), (6_667, Some(334)));
+        assert_eq!(
+            (relay.reserve_favor.value, relay.fee_favor),
+            (6_667, Some(334))
+        );
         assert_eq!(exp(&chain, net.john, net.brandon, net.aud), 3_000);
         Ok(())
     }
@@ -13773,7 +13897,14 @@ mod tests {
 
         credit_relay(&chain, brandon, gas, 100_000);
         let shares = Wrapper::push_from(&chain, brandon)
-            .add_pool_liq(john, aud, gas, Quantity::new(100_000), 1, Quantity::new(u64::MAX))
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(100_000),
+                1,
+                Quantity::new(u64::MAX),
+            )
             .get()?;
         assert_eq!(shares, 9_999_000);
         let b = PoolShare::get(john, aud, gas, brandon).unwrap();
@@ -13916,7 +14047,10 @@ mod tests {
         assert_eq!(gql_error(&buy), "(no error)", "{buy}");
         let buy = buy.pointer("/data/tokenSwapPlan").unwrap();
         assert_eq!(buy["owner"], serde_json::Value::Null, "{buy}");
-        assert!(buy["route"].as_str().is_some_and(|r| !r.is_empty()), "{buy}");
+        assert!(
+            buy["route"].as_str().is_some_and(|r| !r.is_empty()),
+            "{buy}"
+        );
         assert_eq!(buy["hopCount"], serde_json::json!(1));
         assert_eq!(buy["tokens"], serde_json::json!("952"));
         assert_eq!(buy["owed"], serde_json::json!("1000"));
@@ -13956,7 +14090,10 @@ mod tests {
                 net.aud, net.gas
             ),
         )?;
-        assert!(gql_error(&hers).contains("cannot fill that amount"), "{hers}");
+        assert!(
+            gql_error(&hers).contains("cannot fill that amount"),
+            "{hers}"
+        );
 
         // A stranger has no neighbour with a pool to sell to.
         let none = plan(stranger, "0.1000", true)?;
@@ -13995,7 +14132,14 @@ mod tests {
             .unwrap();
         credit_relay(chain, brandon, gas, provider_tokens);
         Wrapper::push_from(chain, brandon)
-            .add_pool_liq(john, aud, gas, Quantity::new(provider_tokens), 1, Quantity::new(u64::MAX))
+            .add_pool_liq(
+                john,
+                aud,
+                gas,
+                Quantity::new(provider_tokens),
+                1,
+                Quantity::new(u64::MAX),
+            )
             .get()
             .unwrap();
         PoolNet {
@@ -14194,7 +14338,10 @@ mod tests {
             .get()?;
         let out = start / 101;
         let relay = TokenRelay::get(john, aud, gas).unwrap();
-        assert_eq!((relay.reserve_favor.value, relay.fee_favor), (start - out, Some(1)));
+        assert_eq!(
+            (relay.reserve_favor.value, relay.fee_favor),
+            (start - out, Some(1))
+        );
 
         let buy = |favor: u64| {
             Wrapper::push_from(&chain, dan)
