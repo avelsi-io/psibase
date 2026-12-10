@@ -50,6 +50,9 @@ export function useInvalidateLedger() {
             queryKey: QueryKey.cashVault(user),
         });
         void qc.invalidateQueries({ queryKey: ["favor", "walletBalance"] });
+        void qc.invalidateQueries({
+            queryKey: ["favor", "pendingTokenBalance"],
+        });
     }, [qc, user]);
 }
 
@@ -977,6 +980,24 @@ async function tokensUncredit(tokenId: number, amount: string, memo: string) {
     });
 }
 
+export function useDebitTokens() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: { tokenId: number; amount: string }) =>
+            supervisor.functionCall({
+                service: "tokens",
+                intf: "user",
+                method: "debit",
+                params: [p.tokenId, FAVOR_SERVICE, p.amount, "Claim from favor"],
+            }),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Tokens debited to your wallet");
+        },
+        onError: (e: Error) => toast.error(e.message),
+    });
+}
+
 /** True when a human decimal amount is more than zero. */
 function isPositive(amount: string): boolean {
     return /[1-9]/.test(amount);
@@ -1446,6 +1467,40 @@ export function useTokenRelayIn() {
                         p.tokenId,
                         p.amountTokens,
                         p.minFavor,
+                    ]),
+            ),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Swap succeeded");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+    });
+}
+
+export function useTokenSellPath() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            route: string;
+            tokenId: number;
+            /** Human decimal tokens. */
+            amountTokens: string;
+            /** Raw units floor for the final hop. */
+            minReturn: string;
+        }) =>
+            withTokenCredit(
+                {
+                    tokenId: p.tokenId,
+                    amount: p.amountTokens,
+                    memo: "relay",
+                    failure: "The swap did not go through.",
+                },
+                () =>
+                    favorCall("tokenSellPath", [
+                        p.route,
+                        p.tokenId,
+                        p.amountTokens,
+                        p.minReturn,
                     ]),
             ),
         onSuccess: () => {

@@ -526,7 +526,8 @@ pub mod tables {
         }
 
         pub fn get_or_new(creditor: AccountNumber, debitor: AccountNumber, token_id: TID) -> Self {
-            Self::get(creditor, debitor, token_id).unwrap_or(Self::new(creditor, debitor, token_id))
+            Self::get(creditor, debitor, token_id)
+                .unwrap_or_else(|| Self::new(creditor, debitor, token_id))
         }
 
         pub fn credit(&mut self, quantity: Quantity, memo: Memo) {

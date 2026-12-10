@@ -473,6 +473,16 @@ export async function fetchWalletBalance(
     return z.string().parse(data.walletBalance);
 }
 
+export async function fetchPendingTokenBalance(
+    account: string,
+    tokenId: number,
+): Promise<string> {
+    const data = await gqlAuth<{ pendingTokenBalance: string }>(
+        `{ pendingTokenBalance(account: ${JSON.stringify(account)}, tokenId: ${tokenId}) }`,
+    );
+    return z.string().parse(data.pendingTokenBalance);
+}
+
 export async function fetchTokenPrecision(tokenId: number): Promise<number> {
     const data = await gql<{ tokenPrecision: number }>(
         `{ tokenPrecision(tokenId: ${tokenId}) }`,

@@ -105,6 +105,7 @@ define_trust! {
             token_relay_out,
             token_relay_in,
             path_cash,
+            token_sell_path,
             add_pool_liquidity,
             settle_pool,
             remove_pool_liquidity,
@@ -1116,7 +1117,11 @@ impl Api for FavorPlugin {
         amount_tokens: String,
         min_favor: String,
     ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::token_relay_in)?;
+        // social cashes its app credit out into Favor in the user's currency.
+        trust::assert_authorized_with_whitelist(
+            trust::FunctionName::token_relay_in,
+            vec!["social".into()],
+        )?;
         let packed = favor::action_structs::tok_relay_in {
             owner: parse_account(&owner)?,
             asset_id,
@@ -1136,7 +1141,11 @@ impl Api for FavorPlugin {
         min_tokens: String,
         max_owed: String,
     ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::path_cash)?;
+        // social sells Favor for its token to pay fees and bids in the user's currency.
+        trust::assert_authorized_with_whitelist(
+            trust::FunctionName::path_cash,
+            vec!["social".into()],
+        )?;
         let packed = favor::action_structs::path_cash {
             route,
             amount: Quantity::new(parse_raw(&amount)?),
@@ -1147,6 +1156,30 @@ impl Api for FavorPlugin {
         }
         .packed();
         add_action_to_transaction(favor::action_structs::path_cash::ACTION_NAME, &packed)
+    }
+
+    fn token_sell_path(
+        route: String,
+        token_id: u32,
+        amount_tokens: String,
+        min_return: String,
+    ) -> Result<(), Error> {
+        // social cashes its tokens out into the user's currency through a route.
+        trust::assert_authorized_with_whitelist(
+            trust::FunctionName::token_sell_path,
+            vec!["social".into()],
+        )?;
+        if route.trim().is_empty() {
+            return Err(ErrorType::ConversionError("route required".into()).into());
+        }
+        let packed = favor::action_structs::tok_sell_path {
+            route,
+            token_id,
+            amount_tokens: parse_token_amount_nonzero(token_id, &amount_tokens)?,
+            min_return: Quantity::new(parse_raw(&min_return)?),
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::tok_sell_path::ACTION_NAME, &packed)
     }
 
     fn create_invite(
@@ -1215,7 +1248,11 @@ impl Api for FavorPlugin {
 
 impl Authorized for FavorPlugin {
     fn graphql(query: String) -> Result<String, Error> {
-        trust::assert_authorized(trust::FunctionName::graphql)?;
+        // social quotes prices in the user's Favor currency.
+        trust::assert_authorized_with_whitelist(
+            trust::FunctionName::graphql,
+            vec!["social".into()],
+        )?;
         bindings::host::http::api::post_graphql_get_json(&query)
     }
 }

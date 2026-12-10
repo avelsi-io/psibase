@@ -16,16 +16,19 @@ import { useAssetMap } from "@/hooks/use-assets";
 import {
     useCreditLines,
     useObligations,
+    usePendingTokenBalance,
     useTokenPrecisionMap,
     useTokenSwapPairs,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
 
 import {
+    useDebitTokens,
     usePathCash,
     usePathPay,
     useQuotePath,
     useTokenRelayIn,
+    useTokenSellPath,
     type PathQuote,
 } from "@/hooks/use-favor-mutations";
 import {
@@ -107,6 +110,8 @@ export function SwapPage() {
     const pathPay = usePathPay();
     const pathCash = usePathCash();
     const relayIn = useTokenRelayIn();
+    const sellPath = useTokenSellPath();
+    const debitTokens = useDebitTokens();
     const [searchParams, setSearchParams] = useSearchParams();
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
         "favor.swap.fromAsset",
@@ -235,7 +240,10 @@ export function SwapPage() {
         receiveToken,
     };
     const paying =
-        pathPay.isPending || pathCash.isPending || relayIn.isPending;
+        pathPay.isPending ||
+        pathCash.isPending ||
+        relayIn.isPending ||
+        sellPath.isPending;
 
     // IOU for a token ("buy") or a token for an IOU ("sell").
     const side: TokenSwapSide | null =
@@ -357,8 +365,14 @@ export function SwapPage() {
     const { data: walletBalance, isSuccess: walletReady } = useWalletBalance(
         payToken ?? undefined,
     );
+    const { data: payPendingBalance } = usePendingTokenBalance(
+        payToken ?? undefined,
+    );
     const { data: receiveBalance, isSuccess: receiveBalanceReady } =
         useWalletBalance(receiveToken ?? undefined);
+    const { data: receivePendingBalance } = usePendingTokenBalance(
+        receiveToken ?? undefined,
+    );
     const walletShort =
         side === "sell" &&
         walletReady &&
@@ -443,16 +457,28 @@ export function SwapPage() {
                 payToken != null &&
                 receiveAsset != null
             ) {
-                relayIn.mutate(
-                    {
-                        owner: plan.owner,
-                        assetId: receiveAsset,
-                        tokenId: payToken,
-                        amountTokens: plan.amountTokens,
-                        minFavor: plan.minFavor,
-                    },
-                    { onSuccess: () => clearIfUnchanged(sent) },
-                );
+                if (plan.route) {
+                    sellPath.mutate(
+                        {
+                            route: plan.route,
+                            tokenId: payToken,
+                            amountTokens: plan.amountTokens,
+                            minReturn: plan.minReturnRaw,
+                        },
+                        { onSuccess: () => clearIfUnchanged(sent) },
+                    );
+                } else if (plan.owner) {
+                    relayIn.mutate(
+                        {
+                            owner: plan.owner,
+                            assetId: receiveAsset,
+                            tokenId: payToken,
+                            amountTokens: plan.amountTokens,
+                            minFavor: plan.minFavor,
+                        },
+                        { onSuccess: () => clearIfUnchanged(sent) },
+                    );
+                }
             }
             return;
         }
@@ -502,6 +528,19 @@ export function SwapPage() {
                                 : undefined
                         }
                         onUseBalance={() => setPayAmount(walletBalance ?? "")}
+                        pendingBalance={
+                            payToken != null ? payPendingBalance : undefined
+                        }
+                        onDebitPending={
+                            payToken != null && payPendingBalance
+                                ? () =>
+                                      debitTokens.mutate({
+                                          tokenId: payToken,
+                                          amount: payPendingBalance,
+                                      })
+                                : undefined
+                        }
+                        debitingPending={debitTokens.isPending}
                     />
                     {amountError ? (
                         <p className="text-destructive -mt-2 text-xs">
@@ -554,6 +593,21 @@ export function SwapPage() {
                                 ? (receiveBalance ?? "0")
                                 : undefined
                         }
+                        pendingBalance={
+                            receiveToken != null
+                                ? receivePendingBalance
+                                : undefined
+                        }
+                        onDebitPending={
+                            receiveToken != null && receivePendingBalance
+                                ? () =>
+                                      debitTokens.mutate({
+                                          tokenId: receiveToken,
+                                          amount: receivePendingBalance,
+                                      })
+                                : undefined
+                        }
+                        debitingPending={debitTokens.isPending}
                     />
                     {payAsset != null && payAsset === receiveAsset ? (
                         <p className="text-destructive text-sm">
@@ -586,7 +640,7 @@ export function SwapPage() {
                                     {receiveShown} {receiveSymbol}
                                 </span>
                             </div>
-                            {plan.side === "buy" ? (
+                            {plan.side === "buy" || plan.route ? (
                                 <div className="text-muted-foreground flex justify-between gap-3 text-xs">
                                     <span>Route</span>
                                     <span className="text-right">

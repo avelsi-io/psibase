@@ -37,6 +37,8 @@ export const QueryKey = {
         ["favor", "cashVault", account ?? ""] as const,
     walletBalance: (account: string | null | undefined, tokenId: number) =>
         ["favor", "walletBalance", account ?? "", tokenId] as const,
+    pendingTokenBalance: (account: string | null | undefined, tokenId: number) =>
+        ["favor", "pendingTokenBalance", account ?? "", tokenId] as const,
     tokenPrecision: (tokenId: number) =>
         ["favor", "tokenPrecision", tokenId] as const,
     requests: (account: string | null | undefined) =>

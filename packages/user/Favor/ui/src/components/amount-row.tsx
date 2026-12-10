@@ -33,6 +33,9 @@ export function AmountRow({
     onToken,
     balance,
     onUseBalance,
+    pendingBalance,
+    onDebitPending,
+    debitingPending,
 }: {
     label: string;
     amount: string;
@@ -55,8 +58,15 @@ export function AmountRow({
     balance?: string;
     /** Fills the amount with the balance. Without it the balance is plain text. */
     onUseBalance?: () => void;
+    /** Unclaimed token balance credited by Favor, waiting to be debited. */
+    pendingBalance?: string;
+    /** Debits `pendingBalance` from Favor into the user's wallet. */
+    onDebitPending?: () => void;
+    debitingPending?: boolean;
 }) {
     const inputId = useId();
+    const hasPending =
+        pendingBalance !== undefined && /[1-9]/.test(pendingBalance);
     return (
         <div className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-2">
@@ -66,21 +76,37 @@ export function AmountRow({
                 >
                     {label}
                 </Label>
-                {balance === undefined ? null : onUseBalance &&
-                  /[1-9]/.test(balance) &&
-                  !disabled &&
-                  !readOnly ? (
-                    <button
-                        type="button"
-                        className="text-muted-foreground hover:text-foreground cursor-pointer text-xs hover:underline"
-                        onClick={onUseBalance}
-                    >
-                        Balance: {displayAmount(balance)}
-                    </button>
-                ) : (
-                    <span className="text-muted-foreground text-xs">
-                        Balance: {displayAmount(balance)}
-                    </span>
+                {balance === undefined && !hasPending ? null : (
+                    <div className="flex items-center gap-2">
+                        {hasPending && onDebitPending ? (
+                            <button
+                                type="button"
+                                disabled={disabled || debitingPending}
+                                onClick={onDebitPending}
+                                className="bg-primary/10 text-primary hover:bg-primary/20 cursor-pointer rounded-full px-2 py-0.5 text-xs font-medium transition-colors disabled:opacity-50"
+                            >
+                                {debitingPending
+                                    ? "Debiting…"
+                                    : `Debit ${displayAmount(pendingBalance)}`}
+                            </button>
+                        ) : null}
+                        {balance === undefined ? null : onUseBalance &&
+                          /[1-9]/.test(balance) &&
+                          !disabled &&
+                          !readOnly ? (
+                            <button
+                                type="button"
+                                className="text-muted-foreground hover:text-foreground cursor-pointer text-xs hover:underline"
+                                onClick={onUseBalance}
+                            >
+                                Balance: {displayAmount(balance)}
+                            </button>
+                        ) : (
+                            <span className="text-muted-foreground text-xs">
+                                Balance: {displayAmount(balance)}
+                            </span>
+                        )}
+                    </div>
                 )}
             </div>
             <div className="relative">
