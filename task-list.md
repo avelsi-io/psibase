@@ -36,3 +36,12 @@ Not yet reviewed.
 Branch: `mm/composition-pr6-provider-ownership`
 
 Not yet reviewed.
+
+## PR summaries
+
+- PR1: Call stack read side split out; write side defined but unused.
+- PR2: Generated per-plugin tracers implement the callstack write side.
+- PR3: App plugins composed into one tracer-wrapped component; inter-plugin calls stay in-process instead of crossing JavaScript.
+- PR4: To be filled in.
+- PR5: To be filled in.
+- PR6: To be filled in.
