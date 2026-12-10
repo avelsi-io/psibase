@@ -1,5 +1,14 @@
-import { Hash, House, Info, MessagesSquare, Settings } from "lucide-react";
-import { Link, NavLink, Outlet } from "react-router-dom";
+import {
+    Hash,
+    House,
+    Info,
+    LogOut,
+    MessagesSquare,
+    MoreHorizontal,
+    Settings,
+    Users,
+} from "lucide-react";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { AppSettingsDialog } from "@/components/app-settings-dialog";
 import { OutbidAlerts } from "@/components/outbid-alerts";
@@ -12,8 +21,17 @@ import { useConfig } from "@/hooks/use-social";
 import { Avatar } from "@shared/components/avatar";
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
+import { useLogout } from "@shared/hooks/use-logout";
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from "@shared/shadcn/ui/dropdown-menu";
 import {
     Select,
     SelectContent,
@@ -89,16 +107,93 @@ function NotSetUp() {
 }
 
 function SignInButton({ className }: { className?: string }) {
+    const location = useLocation();
     const { mutate: login, isPending } = useConnectAccount();
     return (
         <Button
             size="sm"
             className={cn("rounded-full font-bold", className)}
             disabled={isPending}
-            onClick={() => login({ enabled: true, returnPath: location.pathname })}
+            onClick={() =>
+                login({
+                    enabled: true,
+                    returnPath: `${location.pathname}${location.search}${location.hash}`,
+                })
+            }
         >
             Sign in
         </Button>
+    );
+}
+
+function AccountMenu({ user, compact = false }: { user: string; compact?: boolean }) {
+    const location = useLocation();
+    const { mutateAsync: login, isPending: isSwitching } = useConnectAccount();
+    const { mutateAsync: logout, isPending: isLoggingOut } = useLogout();
+
+    const onSwitchAccount = async () => {
+        await login({
+            enabled: true,
+            returnPath: `${location.pathname}${location.search}${location.hash}`,
+        });
+    };
+
+    const onLogout = async () => {
+        await logout();
+        window.location.replace("/");
+    };
+
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                {compact ? (
+                    <button
+                        type="button"
+                        aria-label={`Account menu (${user})`}
+                        className="hover:bg-muted flex items-center rounded-full p-0.5 transition-colors"
+                    >
+                        <Avatar account={user} className="size-8" />
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        aria-label={`Account menu (${user})`}
+                        className="hover:bg-muted flex w-full items-center gap-3 rounded-full p-2 text-left transition-colors xl:pr-4"
+                    >
+                        <Avatar account={user} className="size-10 shrink-0" />
+                        <span className="hidden min-w-0 flex-1 truncate font-bold xl:inline">
+                            {user}
+                        </span>
+                        <MoreHorizontal className="text-muted-foreground hidden size-4 shrink-0 xl:inline" />
+                    </button>
+                )}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+                side={compact ? "bottom" : "top"}
+                align="start"
+                sideOffset={6}
+                className="min-w-48 rounded-xl"
+            >
+                <DropdownMenuLabel className="truncate font-semibold">
+                    @{user}
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                    disabled={isSwitching || isLoggingOut}
+                    onClick={onSwitchAccount}
+                >
+                    <Users className="size-4" />
+                    Switch account
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                    disabled={isSwitching || isLoggingOut}
+                    onClick={onLogout}
+                >
+                    <LogOut className="size-4" />
+                    Log out
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
     );
 }
 
@@ -154,10 +249,7 @@ function SideNav() {
                 </nav>
                 <div className="mt-auto py-3">
                     {user ? (
-                        <div className="flex items-center gap-3 rounded-full p-2 xl:pr-4">
-                            <Avatar account={user} className="size-10" />
-                            <span className="hidden truncate font-bold xl:inline">{user}</span>
-                        </div>
+                        <AccountMenu user={user} />
                     ) : (
                         <SignInButton className="h-11 px-5 text-base" />
                     )}
@@ -202,7 +294,7 @@ function TopBar() {
         <div className="bg-background/85 sticky top-0 z-20 flex h-[53px] items-center gap-2 border-b px-3 backdrop-blur-md lg:hidden">
             <div className="flex w-20 shrink-0 items-center">
                 {user ? (
-                    <Avatar account={user} className="size-8" />
+                    <AccountMenu user={user} compact />
                 ) : (
                     <SignInButton className="h-8 px-3" />
                 )}
