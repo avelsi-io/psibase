@@ -3,8 +3,8 @@
 pub mod tables {
     use async_graphql::SimpleObject;
     use psibase::{
-        abort_message, define_flags, get_sender, AccountNumber, Memo, Pack, ServiceWrapper, Table,
-        ToSchema, Unpack,
+        abort_message, get_sender, AccountNumber, Memo, Pack, ServiceWrapper, Table, ToSchema,
+        Unpack,
     };
     use serde::{Deserialize, Serialize};
 
@@ -17,10 +17,6 @@ pub mod tables {
     pub const CREDITED: u8 = 2;
     pub const DEBITED: u8 = 3;
     pub const UNCREDITED: u8 = 4;
-
-    define_flags!(NftHolderFlags, u8, {
-        auto_debit,
-    });
 
     #[table(name = "ConfigTable", index = 0)]
     #[derive(Pack, Unpack, ToSchema, Serialize, Deserialize, Debug)]
@@ -59,7 +55,9 @@ pub mod tables {
     }
 
     #[table(name = "NftTable", index = 1)]
-    #[derive(Pack, Unpack, ToSchema, Serialize, Deserialize, Debug, Clone, PartialEq, SimpleObject)]
+    #[derive(
+        Pack, Unpack, ToSchema, Serialize, Deserialize, Debug, Clone, PartialEq, SimpleObject,
+    )]
     pub struct Nft {
         #[primary_key]
         pub id: NID,
@@ -115,6 +113,31 @@ pub mod tables {
                     abort_message("no NFT id available");
                 }
             }
+        }
+
+        /// True when `mint(Some(id))` can create this id. Id 0 is never available.
+        pub fn id_available(id: NID) -> bool {
+            id != 0 && Self::status(id) == NftStatus::Available
+        }
+
+        /// Id `mint(None)` would assign, without moving the counter.
+        pub fn peek_next_id() -> NID {
+            Self::first_available_id(ConfigRow::get_assert().next_id.wrapping_add(1))
+        }
+
+        /// Id `mint(Some)` should use for `guess`.
+        ///
+        /// A free guess is returned as-is. A taken guess above the sequential
+        /// cursor walks forward from that guess, wrapping past the end and
+        /// skipping 0. A taken guess at or below the cursor resumes at the
+        /// cursor, so the packed prefix is not scanned.
+        pub fn choose_id(guess: NID) -> NID {
+            if Self::id_available(guess) {
+                return guess;
+            }
+            let next_id = Self::peek_next_id();
+            let start = if guess > next_id { guess } else { next_id };
+            Self::first_available_id(start)
         }
 
         pub fn check_is_owner(&self, account: AccountNumber) {
@@ -195,11 +218,10 @@ pub mod tables {
 
     #[table(name = "NftHolderTable", index = 2)]
     #[derive(Pack, Unpack, ToSchema, Serialize, Deserialize, SimpleObject, Debug, Clone)]
-    #[graphql(complex)]
     pub struct NftHolder {
         #[primary_key]
         pub account: AccountNumber,
-        pub config: u8,
+        pub autodebit: bool,
     }
 
     #[table(name = "CreditTable", index = 3)]
@@ -377,32 +399,43 @@ pub mod tables {
         }
     }
 
-    impl NftHolder {
-        pub fn get_or_default(account: AccountNumber) -> Self {
-            NftHolderTable::read()
-                .get_index_pk()
-                .get(&account)
-                .unwrap_or(Self { account, config: 0 })
-        }
-
-        pub fn get_flag(&self, flag: NftHolderFlags) -> bool {
-            psibase::Flags::new(self.config).get(flag)
-        }
-
-        pub fn set_flag(&mut self, flag: NftHolderFlags, enable: bool) {
-            self.config = psibase::Flags::new(self.config).set(flag, enable).value();
-            self.save();
-        }
-
-        pub fn save(&self) {
-            NftHolderTable::read_write().put(self).unwrap();
-        }
+    fn account_has_service(account: AccountNumber) -> bool {
+        let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
+        let key = (
+            psibase::CODE_TABLE,
+            psibase::NATIVE_TABLE_PRIMARY_INDEX,
+            account,
+        );
+        psibase::kv_get::<psibase::CodeRow, _>(&native, &key)
+            .unwrap()
+            .is_some_and(|row| row.codeHash != psibase::Checksum256::default())
     }
 
-    #[ComplexObject]
     impl NftHolder {
-        pub async fn settings(&self) -> NftHolderFlagsJson {
-            NftHolderFlagsJson::from(psibase::Flags::new(self.config))
+        fn new(account: AccountNumber) -> Self {
+            Self {
+                account,
+                autodebit: !account_has_service(account),
+            }
+        }
+
+        fn get(account: AccountNumber) -> Option<Self> {
+            NftHolderTable::read().get_index_pk().get(&account)
+        }
+
+        pub fn get_or_new(account: AccountNumber) -> Self {
+            Self::get(account).unwrap_or_else(|| Self::new(account))
+        }
+
+        pub fn set(account: AccountNumber, autodebit: bool) {
+            NftHolderTable::read_write()
+                .put(&Self { account, autodebit })
+                .unwrap();
+        }
+
+        /// Drop a stored setting so the next read uses the default.
+        pub fn remove(account: AccountNumber) {
+            NftHolderTable::read_write().erase(&account);
         }
     }
 }
@@ -412,6 +445,7 @@ pub mod service {
     use crate::tables::*;
     use psibase::{
         get_sender, services::events, AccountNumber, EventDb, Memo, MethodNumber, ServiceWrapper,
+        Table, TableIndex, ToKey,
     };
 
     pub type NID = u32;
@@ -459,19 +493,23 @@ pub mod service {
     pub fn credit(nft_id: NID, debitor: AccountNumber, memo: Memo) {
         let creditor = get_sender();
         Nft::get_assert(nft_id).check_is_owner(creditor);
+        CreditRecord::add(nft_id, creditor, debitor, memo);
+    }
+
+    #[action]
+    pub fn transfer(nft_id: NID, debitor: AccountNumber, memo: Memo) {
+        let creditor = get_sender();
+        Nft::get_assert(nft_id).check_is_owner(creditor);
 
         let credit_record = CreditRecord::add(nft_id, creditor, debitor, memo.clone());
-
-        let receiver_holder = NftHolder::get_or_default(debitor);
-        let auto_debit = receiver_holder.get_flag(NftHolderFlags::AUTO_DEBIT);
-        if auto_debit {
+        if NftHolder::get_or_new(debitor).autodebit {
             credit_record.debit(memo);
         }
     }
 
     #[action]
     fn getNftHolder(account: AccountNumber) -> NftHolder {
-        NftHolder::get_or_default(account)
+        NftHolder::get_or_new(account)
     }
 
     #[action]
@@ -501,19 +539,40 @@ pub mod service {
         credit_record.debit(memo);
     }
 
+    /// Set the sender's auto-debit flag, or clear it.
+    ///
+    /// `Some` stores the choice. `None` deletes the row so the account
+    /// falls back to the default: on for a user, off for a service.
     #[action]
-    pub fn setUserConf(index: u8, enable: bool) {
-        NftHolder::get_or_default(get_sender()).set_flag(index.into(), enable);
-    }
-
-    #[action]
-    pub fn getUserConf(account: AccountNumber, index: u8) -> bool {
-        NftHolder::get_or_default(account).get_flag(index.into())
+    pub fn setAutoDebit(autodebit: Option<bool>) {
+        let account = get_sender();
+        match autodebit {
+            Some(value) => NftHolder::set(account, value),
+            None => NftHolder::remove(account),
+        }
     }
 
     #[action]
     pub fn getNft(nftId: NID) -> Option<Nft> {
         Nft::get(nftId)
+    }
+
+    /// Ids `issuer` created that `owner` currently holds.
+    ///
+    /// The sender must share `issuer`'s base account, so a service and its
+    /// subaccounts can read each other's issuances.
+    #[action]
+    pub fn getHeldIds(issuer: AccountNumber, owner: AccountNumber) -> Vec<NID> {
+        assert_eq!(
+            get_sender().base(),
+            issuer.base(),
+            "Missing required authority",
+        );
+        let index = NftTable::read().get_index_by_issuer();
+        let mut prefix = index.prefix;
+        (issuer, owner).append_key(&mut prefix);
+        let held = TableIndex::<NID, Nft>::new(&index.db, prefix, true);
+        held.iter().map(|nft| nft.id).collect()
     }
 
     #[action]
@@ -531,4 +590,3 @@ pub mod service {
     ) {
     }
 }
-

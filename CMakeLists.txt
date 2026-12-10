@@ -77,7 +77,7 @@ if(DEFINED WASI_SDK_PREFIX)
     # The stack protector requires an entropy source so we can't support it.
     #  -msimd128 is disabled because binaryen 105 doesn't fully support it
     ExternalProject_Add(wasm-botan
-        URL https://github.com/gofractally/psibase/releases/download/deps/Botan-3.1.1.tar.xz
+        URL https://github.com/avelsi-io/psibase/releases/download/deps/Botan-3.1.1.tar.xz
         URL_HASH SHA256=30c84fe919936a98fef5331f246c62aa2c0e4d2085b2d4511207f6a20afa3a6b
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan
@@ -301,10 +301,12 @@ add_rs_component_workspace(packages/:Plugins
     host-types
     login-prompt
     host-auth
+    host-login
     host-crypto
     web-crypto
     transact
     transact-admin
+    transact-query-auth
     workshop
     fractal-core
     config
@@ -351,6 +353,7 @@ psibase_package(
     SERVICE transact
         DATA ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
         DATA ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
+        DATA ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
@@ -474,6 +477,7 @@ psibase_package(
         DATA ${Plugins_OUTPUT_FILE_host_prompt} /prompt.wasm
         DATA ${Plugins_OUTPUT_FILE_host_types} /types.wasm
         DATA ${Plugins_OUTPUT_FILE_host_auth} /auth.wasm
+        DATA ${Plugins_OUTPUT_FILE_host_login} /login.wasm
         DATA ${Plugins_OUTPUT_FILE_host_crypto} /crypto.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "Aes(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)"
@@ -1421,7 +1425,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Events Explorer Homepage Host HostLoginPrompt HttpServer Invite Kdf Nft Nov5 Packages Permissions Producers Profiles Registry ReservedNames
+                    Docs DiffAdjust Events Explorer Homepage Host HostDb HostLoginPrompt HttpServer Invite Kdf Nft Nov5 Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Symbol Tokens NameMarket TokenSwap Transact VirtualServer WebCrypto Workshop WsAuth SingleProd
 )
 
@@ -1756,7 +1760,7 @@ cpack_add_component(WASI GROUP SDK)
 cpack_add_component(libpsibase GROUP SDK)
 
 set(CPACK_PACKAGE_NAME psidk)
-set(CPACK_PACKAGE_VENDOR "Fractally, LLC")
+set(CPACK_PACKAGE_VENDOR "Avelsi")
 set(CPACK_PACKAGE_DESCRIPTION)
 set(CPACK_PACKAGE_HOMEPAGE_URL https://about.psibase.io)
 set(CPACK_GENERATOR TGZ)

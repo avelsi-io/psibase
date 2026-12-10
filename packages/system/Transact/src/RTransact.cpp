@@ -107,13 +107,14 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       {
          flushTransactions(reverify, invalidated, verifyId);
       }
-      nextSequence = std::max(nextSequence, invalidated.endSequence);
-      auto table   = Subjective{}.open<PendingTransactionTable>();
-      auto index   = table.getIndex<1>();
-      for (auto iter = index.lower_bound(nextSequence), end = index.end(); iter != end; ++iter)
+      result.reset();
+      auto sequence = std::max(nextSequence, invalidated.endSequence);
+      auto table    = Subjective{}.open<PendingTransactionTable>();
+      auto index    = table.getIndex<1>();
+      for (auto iter = index.lower_bound(sequence), end = index.end(); iter != end; ++iter)
       {
-         auto item    = *iter;
-         nextSequence = item.sequence + 1;
+         auto item = *iter;
+         sequence  = item.sequence + 1;
          if (!included.get(std::tuple(item.expiration, item.id)))
          {
             auto trxData = Subjective{}.open<TransactionDataTable>();
@@ -123,7 +124,7 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
             break;
          }
       }
-      unapplied.put({nextSequence});
+      unapplied.put({sequence});
       if (!result)
       {
          to<XTransact>().removeCallback(TransactionCallbackType::nextTransaction,
@@ -349,6 +350,8 @@ namespace
 
          PSIBASE_SUBJECTIVE_TX
          {
+            json_clients.clear();
+            bin_clients.clear();
             if (auto row_opt = clients.get(id))
             {
                auto& row = *row_opt;
@@ -530,15 +533,18 @@ namespace
          }
          else
          {
+            psio::shared_view_ptr<TxFailedRecord> failedTx;
             PSIBASE_SUBJECTIVE_TX
             {
-               if (auto tx = failedTxs.getView(id))
-               {
-                  traceView.emplace(tx->trace());
-                  failedTxs.remove(*tx);
-                  traceStorage = std::move(tx).shared_data();
-                  ++stats.failed;
-               }
+               failedTx = failedTxs.getView(id);
+               if (failedTx)
+                  failedTxs.remove(*failedTx);
+            }
+            if (failedTx)
+            {
+               traceView.emplace(failedTx->trace());
+               traceStorage = std::move(failedTx).shared_data();
+               ++stats.failed;
             }
          }
 
@@ -796,6 +802,8 @@ void RTransact::onBlock()
 
    PSIBASE_SUBJECTIVE_TX
    {
+      // Each pass of the body starts from the successful ones alone
+      txids.resize(nSuccessful);
       // Get all expired transactions
       for (auto pendingTx : pendingTxTable.getIndex<3>())
       {
@@ -812,13 +820,11 @@ void RTransact::onBlock()
    std::size_t                       i = 0;
    for (auto id : txids)
    {
+      bool hasClient = false;
       PSIBASE_SUBJECTIVE_TX
       {
-         if (auto client = clientTable.get(id))
-         {
-            needsReply.push_back(id);
-         }
-         else
+         hasClient = clientTable.get(id).has_value();
+         if (!hasClient)
          {  // Stop tracking a finalized tx if no client is waiting for a reply.
             if (auto pending = pendingTxTable.get(id))
             {
@@ -838,6 +844,8 @@ void RTransact::onBlock()
             statsTable.put(stats);
          }
       }
+      if (hasClient)
+         needsReply.push_back(id);
       ++i;
    }
 
@@ -870,7 +878,7 @@ void RTransact::onVerify(std::uint64_t                      id,
             if (auto* vid = std::get_if<std::uint64_t>(&v))
             {
                if (*vid == id)
-                  v = std::move(token.value());
+                  v = token.value();
                else
                   ready = false;
             }
@@ -1220,7 +1228,7 @@ namespace
       else if (request.contentType == "application/octet-stream")
       {
          psio::input_stream stream{request.body};
-         from_frac(result, stream);
+         check(from_frac(result, stream), "Invalid fracpack data");
       }
       else
       {
