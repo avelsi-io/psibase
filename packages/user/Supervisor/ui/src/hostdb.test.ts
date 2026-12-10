@@ -304,8 +304,8 @@ describe("HostDb prefetch", () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(send).not.toHaveBeenCalled();
 
-        // Entry 3 (after 3s TTL): refetches fresh value from server.
-        vi.advanceTimersByTime(3_001);
+        // Entry 3 (after 15s TTL): refetches fresh value from server.
+        vi.advanceTimersByTime(15_001);
         await db.prefetch([`persistent/${key1}`]);
         expect(db.get(0, key1, "k1", send)).toEqual(v2);
         expect(fetchMock).toHaveBeenCalledTimes(2);

@@ -50,7 +50,7 @@ async function postBatch(body: string): Promise<void> {
 const HOSTDB_COOKIE_LOCK = "hostdb-device";
 const HOSTDB_COOKIES_READY_KEY = "supervisor.hostdb.cookiesReady";
 const HOSTDB_WRITE_CHANNEL = "hostdb-writes";
-const RECENT_READ_TTL_MS = 3_000;
+const RECENT_READ_TTL_MS = 15_000;
 
 let pendingDeviceRefresh: Promise<void> | undefined;
 
