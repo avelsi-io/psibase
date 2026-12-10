@@ -1,13 +1,15 @@
 #include <services/user/EventIndex.hpp>
 
+#include <map>
 #include <optional>
 #include <psibase/Table.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psio/schema.hpp>
 #include <services/user/Events.hpp>
+#include <services/user/Packages.hpp>
 
-#include "SchemaCache.hpp"
+#include "EventSchemaCache.hpp"
 #include "eventKeys.hpp"
 #include "types.hpp"
 
@@ -20,6 +22,12 @@ void EventIndex::update(EventDb db, psibase::AccountNumber service, psibase::Met
    // mark the table as dirty
    auto dirtyTable = EventIndex{}.open<IndexDirtyTable>();
    dirtyTable.put(IndexDirtyRecord{db, service, event});
+}
+
+void EventIndex::clearSchema(psibase::AccountNumber service)
+{
+   check(getSender() == Packages::service, "Wrong sender");
+   EventSchemaCache::clear(service);
 }
 
 namespace
@@ -71,18 +79,15 @@ namespace
       return {db, service, event, {SecondaryIndexInfo{}}};
    }
 
-   struct IndexWriter
+   class IndexWriter
    {
+     public:
       explicit IndexWriter(KvHandle selfRoot)
-          : secondary(selfRoot, psio::convert_to_key(secondaryIndexTableNum), KvMode::read),
+          : cache(selfRoot),
+            secondary(selfRoot, psio::convert_to_key(secondaryIndexTableNum), KvMode::read),
             handle(selfRoot, KvMode::write)
       {
       }
-
-      std::vector<char>   key;
-      SchemaCache&        cache = SchemaCache::instance();
-      SecondaryIndexTable secondary;
-      EventIndexHandle    handle;
 
       bool operator()(EventTable& events, EventDb db, std::uint64_t eventNum)
       {
@@ -90,27 +95,121 @@ namespace
          if (!row)
             return false;
 
-         const CompiledType* ctype = cache.getSchemaType({}, db, row->service(), row->type());
-         if (!ctype)
+         auto  svc   = row->service().unpack();
+         auto  ev    = row->type().unpack();
+         auto& entry = getEntry(db, svc, ev);
+         if (!entry.type)
             return true;
 
-         FracParser parser(psio::FracStream{row->rawData()}, ctype, psibase_builtins, false);
+         if (!ensureColBounds(entry, db, svc, ev))
+            return true;
 
-         // validate remaining data
-         while (auto item = parser.next())
+         std::optional<FracParser> parser;
+         auto                      rawData = row->rawData();
+         auto [ok, hasUnknown]             = validate(parser, rawData, entry.type->root());
+         if ((!ok || hasUnknown) && refreshEntry(entry, db, svc, ev))
+         {
+            if (entry.colOutOfBounds())
+               return true;
+            std::tie(ok, hasUnknown) = validate(parser, rawData, entry.type->root());
+         }
+         if (!entry.type || !ok)
+            return true;
+
+         writeKeys(entry, *parser, eventNum);
+         return true;
+      }
+
+     private:
+      using EventKey = std::tuple<EventDb, AccountNumber, MethodNumber>;
+
+      struct EventEntry
+      {
+         std::optional<MaterializedType> type;
+         std::vector<SecondaryIndexInfo> indexes;
+         std::vector<char>               keyPrefix;
+         std::uint8_t                    maxCol    = 0;
+         bool                            hasCols   = false;
+         bool                            fromCache = false;
+         bool                            refreshed = false;
+
+         bool colOutOfBounds() const
+         {
+            return hasCols && maxCol >= type->root()->children.size();
+         }
+      };
+
+      EventEntry& getEntry(EventDb db, AccountNumber svc, MethodNumber ev)
+      {
+         EventKey k{db, svc, ev};
+         if (lastEntry && lastKey == k)
+            return *lastEntry;
+
+         auto [it, inserted] = entries.try_emplace(k);
+         if (inserted)
+         {
+            auto& e                       = it->second;
+            std::tie(e.type, e.fromCache) = cache.load(db, svc, ev);
+            if (e.type)
+            {
+               e.indexes = lookupIndexes(secondary, k);
+               for (const auto& idx : e.indexes)
+               {
+                  for (auto col : idx.columns())
+                  {
+                     if (!e.hasCols || col > e.maxCol)
+                     {
+                        e.maxCol  = col;
+                        e.hasCols = true;
+                     }
+                  }
+               }
+               psio::vector_stream stream{e.keyPrefix};
+               to_key(EventIndexTable{db, svc, ev}, stream);
+            }
+         }
+         lastKey   = k;
+         lastEntry = &it->second;
+         return *lastEntry;
+      }
+
+      bool refreshEntry(EventEntry& entry, EventDb db, AccountNumber svc, MethodNumber ev)
+      {
+         if (!entry.fromCache || entry.refreshed)
+            return false;
+         entry.refreshed = true;
+         entry.fromCache = false;
+         entry.type      = cache.refresh(db, svc, ev, true);
+         return entry.type.has_value();
+      }
+
+      bool ensureColBounds(EventEntry& entry, EventDb db, AccountNumber svc, MethodNumber ev)
+      {
+         if (!entry.colOutOfBounds())
+            return true;
+         return refreshEntry(entry, db, svc, ev) && !entry.colOutOfBounds();
+      }
+
+      static std::pair<bool, bool> validate(std::optional<FracParser>& parser,
+                                            auto&&                     rawData,
+                                            const CompiledType*        ct)
+      {
+         parser.emplace(psio::FracStream{rawData}, ct, psibase_builtins, false);
+         while (auto item = parser->next())
          {
             if (item.kind == FracParser::error)
-               return true;
+               return {false, false};
          }
+         return {true, parser->in.has_unknown};
+      }
 
-         auto indexes = secondary.getIndex<0>().get(
-             std::tuple(db, row->service().unpack(), row->type().unpack()));
-         if (!indexes)
-            indexes.emplace(SecondaryIndexRecord{.indexes = std::vector{SecondaryIndexInfo{}}});
-         for (const auto& index : indexes->indexes)
+      void writeKeys(const EventEntry& entry, FracParser& parser, std::uint64_t eventNum)
+      {
+         const CompiledType* ctype = entry.type->root();
+         for (const auto& index : entry.indexes)
          {
+            key.assign(entry.keyPrefix.begin(), entry.keyPrefix.end());
             psio::vector_stream stream{key};
-            to_key(EventIndexTable{db, row->service(), row->type()}, stream);
             to_key(index.indexNum, stream);
             for (const auto& column : index.columns())
             {
@@ -121,10 +220,16 @@ namespace
             }
             to_key(eventNum, stream);
             psibase::raw::kvPut(handle, key.data(), key.size(), nullptr, 0);
-            key.clear();
          }
-         return true;
       }
+
+      std::vector<char>              key;
+      EventSchemaCache               cache;
+      SecondaryIndexTable            secondary;
+      EventIndexHandle               handle;
+      std::map<EventKey, EventEntry> entries;
+      EventKey                       lastKey{};
+      EventEntry*                    lastEntry = nullptr;
    };
 
    bool processInit(EventDb db, std::uint32_t& max_steps, std::uint64_t& end)
@@ -182,11 +287,22 @@ namespace
       };
       if (item.endKey != 0)
       {
-         auto&               cache  = SchemaCache::instance();
+         EventSchemaCache cache{selfRoot};
+         auto [mat, fromCache] = cache.load(item.db, item.service, item.event);
+         if (mat && fromCache && item.info.indexNum != 0xff &&
+             item.info.indexNum >= mat->root()->children.size())
+         {
+            mat = cache.refresh(item.db, item.service, item.event, true);
+         }
+         if (!mat ||
+             (item.info.indexNum != 0xff && item.info.indexNum >= mat->root()->children.size()))
+         {
+            return false;
+         }
+         const CompiledType* ctype  = mat->root();
          auto                evRoot = openEventsRoot();
          EventTable          events{evRoot, psio::convert_to_key(eventLogTableNum(item.db)),
                            KvMode::read};
-         const CompiledType* ctype = cache.getSchemaType({}, item.db, item.service, item.event);
          std::vector<char>   subkey{key.begin(), key.begin() + prefixLen};
          subkey.back() = item.info.indexNum;
          bool more     = processRows(
