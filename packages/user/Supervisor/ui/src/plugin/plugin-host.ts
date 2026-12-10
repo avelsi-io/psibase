@@ -6,6 +6,7 @@ import {
 } from "@psibase/common-lib";
 
 import { isWasmJspiAvailable } from "../component-loading/loader";
+import { networkName } from "../utils";
 import {
     BridgeImports,
     CallstackImports,
@@ -13,10 +14,29 @@ import {
     HttpRequest,
     HttpResponse,
 } from "../host-interface";
-import { Supervisor } from "../supervisor";
-import { networkName } from "../utils";
+import { HostDb } from "../hostdb";
 import { RecoverableErrorPayload } from "./errors";
 import { performHttpRequest } from "./http-request";
+
+export interface PluginHostRuntime {
+    readonly hostDb: HostDb;
+    getRootDomain(): string;
+    getClientKey(): Uint8Array;
+    getServiceStack(): string[];
+    resetServiceStack(): void;
+    sign(msg: Uint8Array, publicKey: string): Uint8Array | Promise<Uint8Array>;
+    signExplicit(
+        msg: Uint8Array,
+        privateKey: string,
+    ): Uint8Array | Promise<Uint8Array>;
+    importKey(privateKey: string): string | Promise<string>;
+    importKeyTransient(privateKey: string): string | Promise<string>;
+    requestPrompt(): never;
+    call(args: QualifiedFunctionCallArgs): any;
+    callDyn(args: QualifiedDynCallArgs): any;
+    callResource(args: QualifiedResourceCallArgs): any;
+    assertHttpAllowed?(req: HttpRequest): void;
+}
 
 function convert(
     headers: { key: string; value: string }[],
@@ -38,12 +58,12 @@ function convertBack(
 //   that injects the service's identity into calls back to the supervisor. Therefore, caller
 //   identity is automatically managed and plugins may not self-report their identity.
 export class PluginHost implements HostInterface {
-    private supervisor: Supervisor;
+    private supervisor: PluginHostRuntime;
 
     public bridge: BridgeImports;
     public callstack: CallstackImports;
 
-    constructor(supervisor: Supervisor) {
+    constructor(supervisor: PluginHostRuntime) {
         this.supervisor = supervisor;
         this.bridge = this.privilegedPluginImports();
         this.callstack = this.callstackImports();
@@ -234,6 +254,7 @@ export class PluginHost implements HostInterface {
         req: HttpRequest,
         withCredentials: boolean = false,
     ): HttpResponse | Promise<HttpResponse> {
+        this.supervisor.assertHttpAllowed?.(req);
         if (isWasmJspiAvailable()) {
             return this.sendRequestAsync(req, withCredentials);
         }

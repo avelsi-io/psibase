@@ -19,14 +19,14 @@ const GENESIS_TIME_CACHE_KEY = "explorerGenesisTime";
 
 /** psibase numbers the genesis block 2; there is no block 1. */
 const GENESIS_BLOCK = 2;
-const POLL_MS = 2000;
-const STALL_MS = 6000;
+const POLL_MS = 10_000;
+const STALL_MS = 20_000;
 /** Blocks counted by the most-active-apps leaderboard (about 10 minutes at 1 block/s). */
 const ACTIVITY_WINDOW = 600;
-const ACTIVITY_POLL_MS = 15_000;
+const ACTIVITY_POLL_MS = 30_000;
 /** Matches the explorer's "My dashboard" seed window (about 5 minutes at 1 block/s). */
 const USER_ACTIVITY_WINDOW = 300;
-const USER_ACTIVITY_POLL_MS = 5000;
+const USER_ACTIVITY_POLL_MS = 15_000;
 const USER_ACTIVITY_SPARK_BLOCKS = 90;
 
 export type ExplorerFeedStatus = "connecting" | "live" | "stalled" | "error";
@@ -202,7 +202,10 @@ export const useExplorerFeed = (enabled = true) => {
 
 const zBlocksPage = z.object({
     blocks: z.object({
-        pageInfo: z.object({ hasPreviousPage: z.boolean() }),
+        pageInfo: z.object({
+            hasPreviousPage: z.boolean(),
+            hasNextPage: z.boolean().optional(),
+        }),
         edges: z.array(
             z.object({
                 node: z.object({
@@ -264,8 +267,28 @@ const userActionsReceived = (block: BlockActivity) =>
         }))
         .filter(({ service, count }) => service !== "" && count > 0);
 
-const fetchServiceActivity = async (): Promise<ServiceActivity> => {
-    const blocks = await fetchRecentBlocks(ACTIVITY_WINDOW);
+/** Appends blocks newer than the cached window, or reseeds if it fell too far behind. */
+const fetchServiceActivityBlocks = async (
+    previous?: BlockActivity[],
+): Promise<BlockActivity[]> => {
+    const newest = previous?.[previous.length - 1]?.header.blockNum;
+    if (newest === undefined) return fetchRecentBlocks(ACTIVITY_WINDOW);
+    const page = await queryExplorerField(
+        "blocks",
+        `blocks(gt: ${newest}, first: ${ACTIVITY_WINDOW}) {
+            pageInfo { hasPreviousPage hasNextPage }
+            edges { node { header { blockNum time } actionsReceived { service count } } }
+        }`,
+        zBlocksPage,
+    );
+    if (page.blocks.pageInfo.hasNextPage) {
+        return fetchRecentBlocks(ACTIVITY_WINDOW);
+    }
+    const added = page.blocks.edges.map((e) => e.node);
+    return [...previous!, ...added].slice(-ACTIVITY_WINDOW);
+};
+
+const summarizeServiceActivity = (blocks: BlockActivity[]): ServiceActivity => {
     const counts = new Map<string, number>();
     for (const block of blocks) {
         for (const { service, count } of userActionsReceived(block)) {
@@ -289,13 +312,20 @@ const fetchServiceActivity = async (): Promise<ServiceActivity> => {
 };
 
 /** Actions each service received across the recent block window, excluding system actions. */
-export const useServiceActivity = (enabled = true) =>
-    useQuery({
-        queryKey: QueryKey.explorerServiceActivity(),
-        queryFn: fetchServiceActivity,
+export const useServiceActivity = (enabled = true) => {
+    const queryClient = useQueryClient();
+    const queryKey = QueryKey.explorerServiceActivity();
+    return useQuery({
+        queryKey,
+        queryFn: () =>
+            fetchServiceActivityBlocks(
+                queryClient.getQueryData<BlockActivity[]>(queryKey),
+            ),
         enabled,
         refetchInterval: ACTIVITY_POLL_MS,
+        select: summarizeServiceActivity,
     });
+};
 
 interface BlockRange {
     gt?: number;

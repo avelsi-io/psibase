@@ -1,4 +1,4 @@
-import { serialize } from "./serialize";
+import { supervisorLock } from "./serialize";
 
 export interface CallHandler {
     checkType: (param: any) => boolean;
@@ -10,14 +10,19 @@ export const addCallHandler = (
     checkType: (param: any) => boolean,
     dispatch: (param: MessageEvent<any>) => Promise<void> | void,
     onReceive?: (param: MessageEvent<any>) => void,
+    options?: { concurrent?: boolean },
 ) => {
     handlers.push({
         checkType,
         dispatch: (param) => {
             onReceive?.(param);
-            void serialize(async () => {
-                await dispatch(param);
-            });
+            if (options?.concurrent) {
+                void dispatch(param);
+            } else {
+                void supervisorLock.runExclusive(async () => {
+                    await dispatch(param);
+                });
+            }
         },
     });
 };

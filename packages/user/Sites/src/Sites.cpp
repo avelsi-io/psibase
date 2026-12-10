@@ -467,6 +467,42 @@ namespace SystemService
          return to<DecompressorInterface>(decompressorAccount).decompress(content);
       }
 
+      bool isHashedAsset(std::string_view path)
+      {
+         if (!path.starts_with("/assets/"))
+            return false;
+         auto dot = path.rfind('.');
+         if (dot == std::string_view::npos)
+            return false;
+         auto ext = path.substr(dot);
+         if (ext != ".js" && ext != ".css" && ext != ".wasm")
+            return false;
+         auto slash = path.rfind('/');
+         if (slash == std::string_view::npos || dot <= slash + 9)
+            return false;
+         auto hashStart = dot - 8;
+         if (path[hashStart - 1] != '-')
+            return false;
+         for (auto i = hashStart; i < dot; ++i)
+         {
+            unsigned char c = static_cast<unsigned char>(path[i]);
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok)
+               return false;
+         }
+         return true;
+      }
+
+      const char* cacheControlFor(std::string_view path, std::string_view contentType)
+      {
+         if (isHashedAsset(path))
+            return "public, max-age=31536000, immutable";
+         if (!contentType.starts_with("text/html"))
+            return "max-age=300, stale-while-revalidate=86400";
+         return "max-age=0, stale-while-revalidate=86400";
+      }
+
    }  // namespace
 
    std::optional<HttpReply> Sites::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
@@ -504,13 +540,18 @@ namespace SystemService
                 getCspHeader(content, content->account, cspRootDomain(rootHost, request));
             auto etag = psio::hex(content->contentHash.data(), content->contentHash.data() + 8);
 
+            const char* cacheControl =
+                !notFound && useCache(content->account)
+                    ? cacheControlFor(content->path, content->contentType)
+                    : "no-cache";
+
             if (!notFound && useCache(content->account) && shouldCache(request, etag))
             {
                // https://issues.chromium.org/issues/40132719
                // Chrome bug - Devtools still shows 200 status code sometimes
                return HttpReply{
                    .status  = HttpStatus::notModified,
-                   .headers = {{"Cache-Control", "max-age=0, stale-while-revalidate=86400"},
+                   .headers = {{"Cache-Control", cacheControl},
                                {"ETag", etag},
                                {"Access-Control-Allow-Origin", "*"},
                                {"Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"},
@@ -522,16 +563,11 @@ namespace SystemService
                 .status      = notFound ? HttpStatus::notFound : HttpStatus::ok,
                 .contentType = content->contentType,
                 .headers     = {{"Content-Security-Policy", cspHeader},
-                                // A cached copy is shown at once and re-checked in the
-                                // background, so a repeat visit does not wait on a
-                                // round trip per file. The cost: a change is seen on
-                                // the load after the one that fetched it. Browsers
-                                // without stale-while-revalidate re-check first, as
-                                // with no-cache.
-                                {"Cache-Control",
-                                 !notFound && useCache(content->account)
-                                     ? "max-age=0, stale-while-revalidate=86400"
-                                     : "no-cache"},
+                                // Content-hashed /assets/* files are immutable; other
+                                // non-HTML assets stay fresh for 5 minutes before SWR
+                                // revalidation; HTML always revalidates in background
+                                // via SWR so upgrades take effect on the next visit.
+                                {"Cache-Control", cacheControl},
                                 {"Access-Control-Allow-Origin", "*"},
                                 {"Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"},
                                 {"Access-Control-Allow-Headers", "*"}},

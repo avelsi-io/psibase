@@ -21,10 +21,15 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 import { AppInterface } from "./app-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
-import { HostDb } from "./hostdb";
-import { getRecoverableError } from "./plugin/errors";
+import { isWasmJspiAvailable } from "./component-loading/loader";
+import { HttpRequest } from "./host-interface";
+import { HostDb, ReadOnlyMutationError } from "./hostdb";
+import { PluginDownloadFailed, getRecoverableError } from "./plugin/errors";
+import { PluginInstance } from "./plugin/plugin";
+import { PluginHost, PluginHostRuntime } from "./plugin/plugin-host";
 import { PluginLoader } from "./plugin/plugin-loader";
 import { Plugins } from "./plugin/plugins";
+import { supervisorLock } from "./serialize";
 import {
     OriginationData,
     assert,
@@ -74,6 +79,267 @@ class PromptSignal extends Error {
     constructor(readonly kind: "prompt" | "embedded-error" | "preload-error") {
         super(`prompt-signal:${kind}`);
         this.name = "PromptSignal";
+    }
+}
+
+// Control-flow signal thrown when a concurrent read-only entry attempts a
+// stateful operation (host:db write, transaction action, signing, prompt, or
+// non-GraphQL POST). Extends Error with no `payload` so JCO re-throws it
+// directly out of WASM, allowing dispatchEntry() to transparently retry under
+// the exclusive lock.
+class RetryExclusiveSignal extends Error {
+    constructor(reason: string) {
+        super(`retry-exclusive:${reason}`);
+        this.name = "RetryExclusiveSignal";
+    }
+}
+
+// Plugins whose synchronous resource constructors or sync helpers may be called
+// without JSPI suspension; pre-instantiated per read-only session (~1ms).
+const SYNC_CORE_PLUGINS: Array<QualifiedPluginId> = [
+    pluginId("host", "client"),
+    pluginId("host", "db"),
+    pluginId("host", "types"),
+];
+
+class ReadOnlyEntryRuntime implements PluginHostRuntime {
+    readonly hostDb: HostDb;
+    private readonly context: CallContext;
+    private readonly pluginHost: PluginHost;
+    private readonly instances = new Map<string, PluginInstance>();
+    private readonly pendingInstances = new Map<
+        string,
+        Promise<PluginInstance>
+    >();
+
+    constructor(
+        private readonly plugins: Plugins,
+        hostDb: HostDb,
+        app: string,
+    ) {
+        this.hostDb = hostDb;
+        this.context = new CallContext(undefined, app);
+        this.pluginHost = new PluginHost(this);
+    }
+
+    async initCorePlugins(): Promise<void> {
+        await Promise.all(
+            SYNC_CORE_PLUGINS.map((id) => this.ensureInstance(id)),
+        );
+    }
+
+    private instanceKey(id: QualifiedPluginId): string {
+        return `${id.service}:${id.plugin}`;
+    }
+
+    private ensureInstance(id: QualifiedPluginId): Promise<PluginInstance> {
+        const key = this.instanceKey(id);
+        const existing = this.instances.get(key);
+        if (existing) return Promise.resolve(existing);
+        let pending = this.pendingInstances.get(key);
+        if (!pending) {
+            const p = this.plugins.getAssertPlugin(id);
+            pending = p
+                .instantiateIsolated(this.pluginHost)
+                .then((inst) => {
+                    this.instances.set(key, inst);
+                    return inst;
+                })
+                .finally(() => {
+                    this.pendingInstances.delete(key);
+                });
+            this.pendingInstances.set(key, pending);
+        }
+        return pending;
+    }
+
+    disposeAll(): void {
+        for (const inst of this.instances.values()) {
+            inst.dispose();
+        }
+        this.instances.clear();
+        this.pendingInstances.clear();
+    }
+
+    getRootDomain(): string {
+        return rootDomain;
+    }
+
+    getClientKey(): Uint8Array {
+        return getClientKeyBytes();
+    }
+
+    getServiceStack(): string[] {
+        return this.context.stack.export();
+    }
+
+    resetServiceStack(): void {
+        this.context.stack.reset();
+    }
+
+    sign(): never {
+        throw new RetryExclusiveSignal("sign");
+    }
+
+    signExplicit(): never {
+        throw new RetryExclusiveSignal("sign-explicit");
+    }
+
+    importKey(): never {
+        throw new RetryExclusiveSignal("import-key");
+    }
+
+    importKeyTransient(): never {
+        throw new RetryExclusiveSignal("import-key-transient");
+    }
+
+    requestPrompt(): never {
+        throw new RetryExclusiveSignal("prompt");
+    }
+
+    assertHttpAllowed(req: HttpRequest): void {
+        const method = req.method.toString().toUpperCase();
+        if (method === "GET" || method === "HEAD") return;
+        if (method === "POST") {
+            try {
+                if (new URL(req.uri).pathname === "/graphql") return;
+            } catch {
+                // Fall through to retry-exclusive.
+            }
+        }
+        throw new RetryExclusiveSignal(`http:${method}`);
+    }
+
+    call(args: QualifiedFunctionCallArgs): any {
+        const { service, plugin, intf, method, params } = args;
+        if (service === "transact") {
+            throw new RetryExclusiveSignal(`transact:${plugin}/${method}`);
+        }
+        const key = this.instanceKey({ service, plugin });
+        const ready = this.instances.get(key);
+        if (ready) {
+            this.context.stack.push(service, toString(args));
+            try {
+                const ret = ready.call(intf, method, params);
+                if (
+                    ret != null &&
+                    typeof (ret as { then?: unknown }).then === "function"
+                ) {
+                    return (ret as Promise<unknown>).finally(() =>
+                        this.context.stack.pop(),
+                    );
+                }
+                this.context.stack.pop();
+                return ret;
+            } catch (e) {
+                this.context.stack.pop();
+                throw e;
+            }
+        }
+
+        return this.ensureInstance({ service, plugin }).then((inst) => {
+            this.context.stack.push(service, toString(args));
+            try {
+                const ret = inst.call(intf, method, params);
+                if (
+                    ret != null &&
+                    typeof (ret as { then?: unknown }).then === "function"
+                ) {
+                    return (ret as Promise<unknown>).finally(() =>
+                        this.context.stack.pop(),
+                    );
+                }
+                this.context.stack.pop();
+                return ret;
+            } catch (e) {
+                this.context.stack.pop();
+                throw e;
+            }
+        });
+    }
+
+    callDyn(args: QualifiedDynCallArgs): any {
+        const getField = (method: string) =>
+            this.callResource(
+                getResourceCallArgs(
+                    "host",
+                    "types",
+                    "api",
+                    "plugin-ref",
+                    args.handle,
+                    method,
+                    [],
+                ),
+            );
+        const service = getField("get-service");
+        const plugin = getField("get-plugin");
+        const intf = getField("get-intf");
+        return this.call(
+            getCallArgs(service, plugin, intf, args.method, args.params),
+        );
+    }
+
+    callResource(args: QualifiedResourceCallArgs): any {
+        const { service, plugin, intf, type, handle, method, params } = args;
+        if (
+            service === "host" &&
+            plugin === "db" &&
+            (method === "set" || method === "delete")
+        ) {
+            throw new RetryExclusiveSignal(`host:db/${method}`);
+        }
+        const key = this.instanceKey({ service, plugin });
+        const ready = this.instances.get(key);
+        if (ready) {
+            this.context.stack.push(service, toString(args));
+            try {
+                const ret = ready.resourceCall(
+                    intf,
+                    type,
+                    handle,
+                    method,
+                    params,
+                );
+                if (
+                    ret != null &&
+                    typeof (ret as { then?: unknown }).then === "function"
+                ) {
+                    return (ret as Promise<unknown>).finally(() =>
+                        this.context.stack.pop(),
+                    );
+                }
+                this.context.stack.pop();
+                return ret;
+            } catch (e) {
+                this.context.stack.pop();
+                throw e;
+            }
+        }
+        return this.ensureInstance({ service, plugin }).then((inst) => {
+            this.context.stack.push(service, toString(args));
+            try {
+                const ret = inst.resourceCall(
+                    intf,
+                    type,
+                    handle,
+                    method,
+                    params,
+                );
+                if (
+                    ret != null &&
+                    typeof (ret as { then?: unknown }).then === "function"
+                ) {
+                    return (ret as Promise<unknown>).finally(() =>
+                        this.context.stack.pop(),
+                    );
+                }
+                this.context.stack.pop();
+                return ret;
+            } catch (e) {
+                this.context.stack.pop();
+                throw e;
+            }
+        });
     }
 }
 
@@ -155,6 +421,8 @@ export class Supervisor implements AppInterface {
     private authServicesCache: AuthServicesCache | undefined;
 
     private authServicesDirty = false;
+
+    private mutatingCallKeys = new Set<string>();
 
     readonly hostDb = new HostDb();
 
@@ -741,6 +1009,117 @@ export class Supervisor implements AppInterface {
             this.plugins.disposeAll();
             await this.flushAndReply(id, result, false);
             this.cleanupSessionState();
+        }
+    }
+
+    // Dispatches an incoming app function call, running read-only calls
+    // concurrently under JSPI (up to supervisorLock's shared limit) and
+    // transparently retrying under the exclusive lock if a call attempts any
+    // stateful mutation, prompt, transaction action, or non-GraphQL POST.
+    async dispatchEntry(
+        callerOrigin: string,
+        id: string,
+        args: QualifiedFunctionCallArgs,
+    ): Promise<void> {
+        await networkNamePromise;
+        const resolved = await toHomepageAlias(args);
+        const callKey = `${resolved.service}:${resolved.plugin}/${resolved.intf ?? ""}/${resolved.method}`;
+
+        const canTryShared =
+            isWasmJspiAvailable() &&
+            !isEmbedded &&
+            this.systemPluginsLoaded &&
+            !this.mutatingCallKeys.has(callKey) &&
+            resolved.service !== "transact";
+
+        if (!canTryShared) {
+            await supervisorLock.runExclusive(() =>
+                this.entry(callerOrigin, id, args),
+            );
+            return;
+        }
+
+        let needsExclusive = false;
+        await supervisorLock.runShared(async () => {
+            const service = serviceFromOrigin(callerOrigin);
+            const app = service === networkName ? "homepage" : service;
+            assertTruthy(app, "Root app unrecognized");
+            const entryHostDb = this.hostDb.forkReadOnly();
+
+            // Load/compile the target plugin tree using a local loader cursor
+            // (this.plugins deduplicates downloads/compiles safely across calls).
+            const pathsToPrefetch = new Set(this.preloadReadPaths);
+            for (const p of this.callReadPaths.get(callKey) ?? []) {
+                pathsToPrefetch.add(p);
+            }
+            const hostDbPrefetch = entryHostDb.prefetch(pathsToPrefetch);
+
+            const localLoader = new PluginLoader(this.plugins);
+            localLoader.trackPlugins([
+                { service: resolved.service, plugin: resolved.plugin },
+            ]);
+            try {
+                await localLoader.processPlugins();
+                await localLoader.awaitReady();
+            } catch (e) {
+                if (e instanceof PluginDownloadFailed) {
+                    needsExclusive = true;
+                    return;
+                }
+                window.parent.postMessage(
+                    buildFunctionCallResponse(id, e),
+                    callerOrigin,
+                );
+                return;
+            }
+
+            const runtime = new ReadOnlyEntryRuntime(
+                this.plugins,
+                entryHostDb,
+                app,
+            );
+            let result: any;
+            try {
+                await Promise.all([runtime.initCorePlugins(), hostDbPrefetch]);
+                const { result: callResult, paths: callPaths } =
+                    await entryHostDb.trackReadsAsync(async () =>
+                        Promise.resolve(runtime.call(resolved)),
+                    );
+                this.recordCallReadPaths(callKey, callPaths);
+                result = callResult;
+            } catch (e) {
+                if (
+                    e instanceof RetryExclusiveSignal ||
+                    e instanceof ReadOnlyMutationError
+                ) {
+                    this.mutatingCallKeys.add(callKey);
+                    needsExclusive = true;
+                    return;
+                }
+                const err = getRecoverableError(e);
+                if (err) {
+                    result = new PluginErrorObject(err.producer, err.message);
+                } else {
+                    console.error(
+                        `[Supervisor] Read-only call failed (${resolved.service}:${resolved.plugin}/${resolved.intf ?? ""}->${resolved.method}):`,
+                        e,
+                    );
+                    result = e;
+                }
+            } finally {
+                runtime.disposeAll();
+            }
+
+            window.parent.postMessage(
+                buildFunctionCallResponse(id, result),
+                callerOrigin,
+            );
+        });
+
+        if (needsExclusive) {
+            await supervisorLock.runExclusive(() =>
+                this.entry(callerOrigin, id, args),
+            );
         }
     }
 

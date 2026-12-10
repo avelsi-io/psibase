@@ -174,6 +174,20 @@ interface CachedRead {
     fetchedAt: number;
 }
 
+interface HostDbShared {
+    recentReads: Map<string, CachedRead>;
+    inflightPrefetches: Map<string, Promise<void>>;
+    writeChannel: BroadcastChannel | null;
+    writeGeneration: number;
+}
+
+export class ReadOnlyMutationError extends Error {
+    constructor(op: string) {
+        super(`host:db ${op} not allowed in read-only concurrent entry`);
+        this.name = "ReadOnlyMutationError";
+    }
+}
+
 export class HostDb {
     private cache = new Map<string, Uint8Array | null>();
 
@@ -186,30 +200,36 @@ export class HostDb {
     // so unused prefetches never affect `flush()` expectations.
     private prefetched = new Map<string, Uint8Array | null>();
 
-    // In-flight prefetch requests keyed by storage path so overlapping
-    // prefetch() calls (e.g. boot prefetch + doPreload) coalesce instead of
-    // issuing duplicate network requests.
-    private inflightPrefetches = new Map<string, Promise<void>>();
+    private shared: HostDbShared;
 
-    // Incremented on any local write, cross-tab write, or explicit clear() so
-    // an older in-flight prefetch cannot populate stale bytes after a write.
-    private writeGeneration = 0;
-
-    // Short-lived in-memory read cache reused across back-to-back read-only
-    // entries (e.g. startup burst). Cleared on any local write, explicit
-    // `clear()`, or cross-tab write broadcast.
-    private recentReads = new Map<string, CachedRead>();
-
-    private writeChannel: BroadcastChannel | null;
+    private readonly readOnly: boolean;
 
     private trackers = new Set<Set<string>>();
 
-    constructor() {
-        this.writeChannel = openWriteChannel(() => {
-            this.writeGeneration++;
-            this.recentReads.clear();
-            this.inflightPrefetches.clear();
-        });
+    constructor(shared?: HostDbShared, readOnly = false) {
+        this.readOnly = readOnly;
+        if (shared) {
+            this.shared = shared;
+        } else {
+            const state: HostDbShared = {
+                recentReads: new Map(),
+                inflightPrefetches: new Map(),
+                writeChannel: null,
+                writeGeneration: 0,
+            };
+            state.writeChannel = openWriteChannel(() => {
+                state.writeGeneration++;
+                state.recentReads.clear();
+                state.inflightPrefetches.clear();
+            });
+            this.shared = state;
+        }
+    }
+
+    // Creates an isolated per-entry read-only HostDb sharing the cross-entry
+    // burst read cache and in-flight prefetch deduplication table.
+    forkReadOnly(): HostDb {
+        return new HostDb(this.shared, true);
     }
 
     private clearEntry(): void {
@@ -222,24 +242,24 @@ export class HostDb {
     // Drops all in-memory read caches (including cross-entry burst cache) and
     // any queued writes not yet flushed.
     clear(): void {
-        this.writeGeneration++;
+        this.shared.writeGeneration++;
         this.clearEntry();
-        this.recentReads.clear();
-        this.inflightPrefetches.clear();
+        this.shared.recentReads.clear();
+        this.shared.inflightPrefetches.clear();
     }
 
     private getRecentRead(path: string): Uint8Array | null | undefined {
-        const entry = this.recentReads.get(path);
+        const entry = this.shared.recentReads.get(path);
         if (!entry) return undefined;
         if (Date.now() - entry.fetchedAt > RECENT_READ_TTL_MS) {
-            this.recentReads.delete(path);
+            this.shared.recentReads.delete(path);
             return undefined;
         }
         return entry.value === null ? null : entry.value.slice();
     }
 
     private rememberRead(path: string, value: Uint8Array | null): void {
-        this.recentReads.set(path, {
+        this.shared.recentReads.set(path, {
             value: value === null ? null : value.slice(),
             fetchedAt: Date.now(),
         });
@@ -247,7 +267,7 @@ export class HostDb {
 
     private notifyCrossTabWrite(): void {
         try {
-            this.writeChannel?.postMessage({ type: "write" });
+            this.shared.writeChannel?.postMessage({ type: "write" });
         } catch {
             // Best-effort cross-tab invalidation.
         }
@@ -301,7 +321,7 @@ export class HostDb {
     async prefetch(paths: Iterable<string>): Promise<void> {
         const pending: Promise<void>[] = [];
         const seen = new Set<string>();
-        const gen = this.writeGeneration;
+        const gen = this.shared.writeGeneration;
 
         const fetchOne = async (path: string, allowReauth: boolean) => {
             try {
@@ -313,10 +333,10 @@ export class HostDb {
                         headers: { Accept: "application/octet-stream" },
                     },
                 );
-                if (this.writeGeneration !== gen) return;
+                if (this.shared.writeGeneration !== gen) return;
                 if (res.status === 200) {
                     const bytes = new Uint8Array(await res.arrayBuffer());
-                    if (this.writeGeneration !== gen) return;
+                    if (this.shared.writeGeneration !== gen) return;
                     this.prefetched.set(path, bytes);
                     this.rememberRead(path, bytes);
                 } else if (res.status === 404) {
@@ -325,7 +345,7 @@ export class HostDb {
                 } else if (res.status === 401 && allowReauth) {
                     writeSessionReady(false);
                     await postHostDbDevice();
-                    if (this.writeGeneration !== gen) return;
+                    if (this.shared.writeGeneration !== gen) return;
                     await fetchOne(path, false);
                 }
             } catch {
@@ -342,17 +362,17 @@ export class HostDb {
                 this.prefetched.set(path, recent);
                 continue;
             }
-            const existing = this.inflightPrefetches.get(path);
+            const existing = this.shared.inflightPrefetches.get(path);
             if (existing) {
                 pending.push(existing);
                 continue;
             }
             const req = fetchOne(path, true).finally(() => {
-                if (this.inflightPrefetches.get(path) === req) {
-                    this.inflightPrefetches.delete(path);
+                if (this.shared.inflightPrefetches.get(path) === req) {
+                    this.shared.inflightPrefetches.delete(path);
                 }
             });
-            this.inflightPrefetches.set(path, req);
+            this.shared.inflightPrefetches.set(path, req);
             pending.push(req);
         }
         if (pending.length === 0) return;
@@ -493,10 +513,13 @@ export class HostDb {
     }
 
     set(duration: number, key: string, value: Uint8Array): void {
+        if (this.readOnly) {
+            throw new ReadOnlyMutationError("set");
+        }
         const name = durationName(duration);
         const path = storagePath(name, key);
         this.prefetched.delete(path);
-        this.recentReads.delete(path);
+        this.shared.recentReads.delete(path);
         this.cache.set(path, value);
         this.enqueue({
             duration: name,
@@ -506,10 +529,13 @@ export class HostDb {
     }
 
     remove(duration: number, key: string): void {
+        if (this.readOnly) {
+            throw new ReadOnlyMutationError("remove");
+        }
         const name = durationName(duration);
         const path = storagePath(name, key);
         this.prefetched.delete(path);
-        this.recentReads.delete(path);
+        this.shared.recentReads.delete(path);
         this.cache.set(path, null);
         this.enqueue({ duration: name, key, value: null });
     }

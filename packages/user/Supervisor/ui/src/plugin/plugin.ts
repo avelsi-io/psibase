@@ -13,6 +13,7 @@ import {
 } from "../component-loading/cache";
 import {
     ServiceMap,
+    buildPluginImports,
     compilePlugin,
     getPluginService,
 } from "../component-loading/loader";
@@ -21,6 +22,114 @@ import { HostInterface } from "../host-interface";
 import { parser, pluginWasmUrl, wasmFromUrlOnce } from "../utils";
 import { ComponentAPI } from "../wit-extraction";
 import { InvalidCall, PluginDownloadFailed, PluginInvalid } from "./errors";
+
+export class PluginInstance {
+    private resources: Map<number, any> = new Map();
+    private nextResourceHandle: number = 1;
+    private pluginModule: any;
+
+    constructor(
+        private readonly id: QualifiedPluginId,
+        private readonly componentAPI: ComponentAPI,
+        exports: Record<string, unknown>,
+    ) {
+        this.pluginModule = exports;
+    }
+
+    private methodExists(intf: string | undefined, method: string): boolean {
+        const { exportedFuncs } = this.componentAPI;
+        if (intf !== undefined) {
+            const foundInterface = exportedFuncs.interfaces.find(
+                (i) => i.name === intf,
+            );
+            return Boolean(foundInterface?.funcs.some((f) => f.name === method));
+        }
+        return exportedFuncs.funcs.some((f) => f.name === method);
+    }
+
+    call(intf: string | undefined, method: string, params: any[]) {
+        if (!this.methodExists(intf, method)) {
+            throw new InvalidCall(this.id, intf, method);
+        }
+        if (this.pluginModule === undefined) {
+            throw new PluginInvalid(this.id);
+        }
+        const jsMethod = kebabToCamel(method);
+        const func =
+            typeof intf === "undefined" || intf === ""
+                ? this.pluginModule[jsMethod]
+                : this.pluginModule[kebabToCamel(intf)][jsMethod];
+        return func(...params);
+    }
+
+    resourceCall(
+        intf: string | undefined,
+        type: string,
+        handle: number | undefined,
+        method: string,
+        params: any[],
+    ) {
+        if (this.pluginModule === undefined) {
+            throw new PluginInvalid(this.id);
+        }
+        const jsType = kebabToPascal(type);
+        const jsMethod = kebabToCamel(method);
+
+        if (method === "constructor") {
+            if (handle !== undefined) {
+                throw new InvalidCall(
+                    this.id,
+                    intf,
+                    `Handle is not allowed for ${type}.constructor`,
+                );
+            }
+            const module = intf
+                ? this.pluginModule[kebabToCamel(intf)]
+                : this.pluginModule;
+            const resourceClass = module?.[jsType];
+            if (!resourceClass) {
+                throw new InvalidCall(this.id, intf, `${type}.constructor`);
+            }
+            const resource = new resourceClass(...params);
+            const resourceHandle = this.nextResourceHandle++;
+            this.resources.set(resourceHandle, resource);
+            return resourceHandle;
+        }
+
+        if (handle === undefined) {
+            throw new InvalidCall(
+                this.id,
+                intf,
+                `${type}.${method} call missing handle`,
+            );
+        }
+
+        const resource = this.resources.get(handle);
+        if (!resource) {
+            throw new InvalidCall(
+                this.id,
+                intf,
+                `${type}.${method} invalid handle`,
+            );
+        }
+
+        if (typeof resource[jsMethod] !== "function") {
+            throw new InvalidCall(
+                this.id,
+                intf,
+                `${type}.${method} is not a function`,
+            );
+        }
+
+        return resource[jsMethod](...params);
+    }
+
+    dispose(): void {
+        this.pluginModule = undefined;
+        this.resources.clear();
+        this.nextResourceHandle = 1;
+    }
+}
 
 export class Plugin {
     private host: HostInterface;
@@ -133,6 +242,7 @@ export class Plugin {
     private async doReady(): Promise<void> {
         const api = await this.parsed;
         const services = await this.services;
+        this.resolvedServices = services;
         const privileged = this.id.service === "host";
         this.compiledPlugin = await compilePlugin(
             this.id.service,
@@ -164,11 +274,31 @@ export class Plugin {
         this.ready = this.doReady();
     }
 
+    private resolvedServices: ServiceMap | null = null;
+
     async instantiate(): Promise<void> {
         if (this.pluginModule) return;
         if (!this.compiledPlugin) throw new PluginInvalid(this.id);
         const { exports } = await this.compiledPlugin.instantiate();
         this.pluginModule = exports;
+    }
+
+    async instantiateIsolated(host: HostInterface): Promise<PluginInstance> {
+        await this.ready;
+        if (!this.compiledPlugin || !this.componentAPI) {
+            throw new PluginInvalid(this.id);
+        }
+        const privileged = this.id.service === "host";
+        const imports = buildPluginImports(
+            this.id.service,
+            this.id.plugin,
+            privileged,
+            host,
+            this.componentAPI,
+            this.resolvedServices,
+        );
+        const { exports } = await this.compiledPlugin.instantiate(imports);
+        return new PluginInstance(this.id, this.componentAPI, exports);
     }
 
     dispose(): boolean {

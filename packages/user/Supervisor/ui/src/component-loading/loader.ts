@@ -297,7 +297,9 @@ export interface InstantiateResult {
 }
 
 export interface CompiledPlugin {
-    instantiate: () => Promise<InstantiateResult>;
+    instantiate: (
+        importsOverride?: PluginImports,
+    ) => Promise<InstantiateResult>;
 }
 
 // Transpile a WASM component via jco (or reuse cached output from IndexedDB)
@@ -408,8 +410,11 @@ async function compileWasmComponent(
     URL.revokeObjectURL(url);
 
     return {
-        instantiate: async () => ({
-            exports: await jcoModule.instantiate(getCoreModule, imports),
+        instantiate: async (importsOverride?: PluginImports) => ({
+            exports: await jcoModule.instantiate(
+                getCoreModule,
+                importsOverride ?? imports,
+            ),
         }),
     };
 }
@@ -495,16 +500,14 @@ export function bindCallstackImports(
     };
 }
 
-export async function compilePlugin(
+export function buildPluginImports(
     service: string,
     plugin: string,
     privileged: boolean,
-    wasmBytes: Uint8Array,
     pluginHost: HostInterface,
     api: ComponentAPI,
     services: ServiceMap | null,
-    wasmHash?: string,
-): Promise<CompiledPlugin> {
+): PluginImports {
     const imports: PluginImports = {
         ...getWasiImports(),
         ...(privileged ? pluginHost.bridge : {}),
@@ -521,6 +524,27 @@ export async function compilePlugin(
         privileged,
         api.importedFuncs,
         imports,
+    );
+    return imports;
+}
+
+export async function compilePlugin(
+    service: string,
+    plugin: string,
+    privileged: boolean,
+    wasmBytes: Uint8Array,
+    pluginHost: HostInterface,
+    api: ComponentAPI,
+    services: ServiceMap | null,
+    wasmHash?: string,
+): Promise<CompiledPlugin> {
+    const imports = buildPluginImports(
+        service,
+        plugin,
+        privileged,
+        pluginHost,
+        api,
+        services,
     );
     const jspiImports = collectJspiImportNames(api.importedFuncs);
     const jspi =

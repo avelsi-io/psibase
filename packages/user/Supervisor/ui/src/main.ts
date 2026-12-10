@@ -66,7 +66,7 @@ addCallHandler(
     callHandlers,
     isFunctionCallRequest,
     (msg) =>
-        supervisor.entry(
+        supervisor.dispatchEntry(
             msg.origin,
             msg.data.id,
             normalizeCallArgs(msg.data.args),
@@ -78,6 +78,7 @@ addCallHandler(
                 plugin: msg.data.args.plugin,
             },
         ]),
+    { concurrent: true },
 );
 addCallHandler(
     callHandlers,
