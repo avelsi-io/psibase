@@ -79,9 +79,23 @@ pub fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, 
     }
 }
 
-/// Attaches `account`'s claim to the open transaction and logs `account` into
-/// `app` with that claim.
 pub fn login(account: &str, app: &str) -> Result<(), Error> {
-    let claim = AuthService::of(account)?.authorize(account)?;
-    HostLoginAdmin::login_to_app(account, app, claim.as_ref())
+    if HostLoginAdmin::try_resume_recent(account, app) {
+        return Ok(());
+    }
+
+    let mint = || -> Result<(), Error> {
+        let claim = AuthService::of(account)?.authorize(account)?;
+        HostLoginAdmin::login_to_app(account, app, claim.as_ref())
+    };
+
+    if let Err(e) = mint() {
+        // Refreshing is best-effort. A network error won't block login while
+        // a live cached token exists. Refusing the token here adds no protection.
+        // that has to come from server-side revocation when the account's key changes.
+        if !HostLoginAdmin::try_resume(account, app) {
+            return Err(e);
+        }
+    }
+    Ok(())
 }

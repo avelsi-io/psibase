@@ -37,8 +37,8 @@ interface actions {
 
     /// Creates a new account with the specified name.
     /// This can only be called if there is already a logged-in user
-    /// 
-    /// The private key of the new account is returned to the caller, and is not yet 
+    ///
+    /// The private key of the new account is returned to the caller, and is not yet
     /// imported onto this device. To import, the caller must explicitly call `keyvault:import-key`.
     create-account: func(new-account-name: string) -> result<string, error>;
 }
@@ -71,6 +71,9 @@ interface session {
 
     /// Attaches the user's claim to the open transaction and returns it, so the
     /// host can mint or refresh the user's query token.
+    ///
+    /// Its `raw-data` must be a public key whose private key is in this
+    /// device's keyvault.
     ///
     /// Callable by `host` and `supervisor`.
     authorize: func(account-name: string) -> result<option<claim>, error>;

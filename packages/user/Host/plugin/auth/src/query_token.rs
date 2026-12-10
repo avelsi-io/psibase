@@ -12,9 +12,22 @@ const CHAIN_TOKEN_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
 
 const REFRESH_AGE_SECS: i64 = 24 * 60 * 60;
 
+/// `Some(secs)` treats each query token as expiring `secs` after it was issued,
+/// to exercise session expiry without waiting for the real expiry.
+/// (For testing/debugging)
+const DEBUG_TOKEN_LIFETIME_SECS: Option<i64> = None;
+
+fn expiry_margin() -> i64 {
+    if let Some(lifetime) = DEBUG_TOKEN_LIFETIME_SECS {
+        CHAIN_TOKEN_LIFETIME_SECS - lifetime
+    } else {
+        EXPIRY_MARGIN_SECS
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenState {
-    Fresh,
+    Recent,
     Stale,
     Expired,
 }
@@ -24,8 +37,8 @@ impl TokenState {
         !matches!(self, Self::Expired)
     }
 
-    pub(crate) fn is_fresh(self) -> bool {
-        matches!(self, Self::Fresh)
+    pub(crate) fn is_recent(self) -> bool {
+        matches!(self, Self::Recent)
     }
 }
 
@@ -78,7 +91,7 @@ fn token_expiry(token: &str) -> Result<i64, String> {
 }
 
 fn remaining_lifetime_from_exp(exp: i64, now: i64) -> i64 {
-    exp.saturating_sub(EXPIRY_MARGIN_SECS).saturating_sub(now)
+    exp.saturating_sub(expiry_margin()).saturating_sub(now)
 }
 
 /// Seconds `token` stays usable as of `now` (Unix seconds); zero or negative
@@ -87,7 +100,7 @@ pub fn remaining_lifetime(token: &str, now: i64) -> Result<i64, String> {
     token_expiry(token).map(|exp| remaining_lifetime_from_exp(exp, now))
 }
 
-/// Classifies `token` as of `now` (Unix seconds): `Fresh` when live and issued
+/// Classifies `token` as of `now` (Unix seconds): `Recent` when live and issued
 /// less than 24 hours ago, `Stale` when live but at least 24 hours old, or
 /// `Expired` once past the expiry margin. Errs when the token has no readable `exp`.
 pub(crate) fn token_state(token: &str, now: i64) -> Result<TokenState, String> {
@@ -97,7 +110,7 @@ pub(crate) fn token_state(token: &str, now: i64) -> Result<TokenState, String> {
     }
     let issued_at = exp.saturating_sub(CHAIN_TOKEN_LIFETIME_SECS);
     if now.saturating_sub(issued_at) < REFRESH_AGE_SECS {
-        Ok(TokenState::Fresh)
+        Ok(TokenState::Recent)
     } else {
         Ok(TokenState::Stale)
     }

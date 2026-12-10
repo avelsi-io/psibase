@@ -32,7 +32,7 @@ interface api {
     /// * If any credentials fail validation, returns a list of tuples containing the account name
     ///   and the error that caused the failure.
     ///
-    /// Any credentials that fails validation will not be imported.
+    /// Any credentials that fail validation will not be imported.
     import-existing: func(credentials: list<credential>) -> result<_, credential-errors>;
 
     /// Creates a new account, returns the private key used to authorize it.
@@ -51,8 +51,8 @@ interface api {
     /// The account is not imported onto this device.
     create-premium: func(account-name: string, max-cost: string) -> result<string, error>;
 
-    /// Logs the specified account into the active app with a login claim from the
-    ///   account's auth service, connecting it to the app if not already connected.
+    /// Logs the specified account into the active app, connecting it to the app if
+    ///   not already connected.
     /// The account must already be on this device. A failed login does not connect
     ///   the account, and leaves any existing connection in place.
     /// If there is currently an active invite, calling this will automatically accept it.

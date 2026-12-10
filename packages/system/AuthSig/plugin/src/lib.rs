@@ -66,7 +66,7 @@ impl Session for AuthSig {
             return Err(Unauthorized("session::import_credential".to_string()).into());
         }
 
-        if !Self::can_authorize(private_key.clone(), account_name.clone()) {
+        if !helpers::can_authorize(&private_key, &account_name)? {
             return Err(AuthorizationFailed(account_name).into());
         }
         HostCrypto::import_key(&private_key)?;
@@ -174,19 +174,11 @@ impl Api for AuthSig {
             panic!("Auth failure: {}", e.message);
         }
 
-        let Ok(specified_pubkey) =
-            Self::pub_from_priv(private_key).and_then(|key| HostCrypto::to_der(&key))
-        else {
-            println!("Failed to convert specified private key to public key.");
-            return false;
-        };
-        let Ok(actual_pubkey) = get_pubkey(&account_name).and_then(|key| HostCrypto::to_der(&key))
-        else {
-            println!("Failed to retrieve public key for specified account");
-            return false;
-        };
-
-        specified_pubkey == actual_pubkey
+        // WIT api::can-authorize returns bool, so verification errors map to false.
+        helpers::can_authorize(&private_key, &account_name).unwrap_or_else(|e| {
+            println!("Failed to verify authorization: {}", e.message);
+            false
+        })
     }
 }
 
