@@ -54,16 +54,20 @@ psibase::define_trust! {
 
 struct AuthSig;
 
+fn pubkey_claim(account_name: &str) -> Result<Claim, Error> {
+    Ok(Claim {
+        verify_service: psibase::services::verify_sig::SERVICE.to_string(),
+        raw_data: AuthSig::to_der(get_pubkey(account_name)?)?,
+    })
+}
+
 impl HookUserAuth for AuthSig {
     fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, Error> {
         if !from_transact() {
             return Err(Unauthorized("on_user_auth_claim".to_string()).into());
         }
 
-        Ok(Some(Claim {
-            verify_service: psibase::services::verify_sig::SERVICE.to_string(),
-            raw_data: AuthSig::to_der(get_pubkey(&account_name)?)?,
-        }))
+        Ok(Some(pubkey_claim(&account_name)?))
     }
 
     fn on_user_auth_proof(
@@ -91,6 +95,16 @@ impl Session for AuthSig {
         }
         HostCrypto::import_key(&private_key)?;
         Ok(())
+    }
+
+    fn login_claim(account_name: String) -> Result<Option<Claim>, HostTypes::Error> {
+        if Client::get_sender() != "host" {
+            return Err(Unauthorized("session::login_claim".to_string()).into());
+        }
+
+        // Only for minting the query token; transactions still take the user
+        // claim from hook-user-auth.
+        Ok(Some(pubkey_claim(&account_name)?))
     }
 }
 

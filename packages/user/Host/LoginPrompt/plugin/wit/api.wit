@@ -51,10 +51,12 @@ interface api {
     /// The account is not imported onto this device.
     create-premium: func(account-name: string, max-cost: string) -> result<string, error>;
 
-    /// Will connect the specified account with the active app, if not already
-    ///   connected, and login.
+    /// Logs the specified account into the active app, connecting it to the app if
+    ///   not already connected.
+    /// The account must already be on this device. A failed login does not connect
+    ///   the account, and leaves any existing connection in place.
     /// If there is currently an active invite, calling this will automatically accept it.
-    connect-account: func(account: string) -> result<_, error>;
+    login: func(account: string) -> result<_, error>;
 
     /// Fetches the configured system token.
     get-system-token: func() -> result<option<system-token-info>, error>;

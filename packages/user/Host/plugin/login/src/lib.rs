@@ -3,6 +3,7 @@ mod bindings;
 
 mod errors;
 mod helpers;
+mod query_token;
 mod session;
 
 use errors::ErrorType::NotConnected;
@@ -13,7 +14,7 @@ use bindings::exports::host::login::api::Guest as Api;
 use bindings::host::accounts::admin as HostAccounts;
 use bindings::host::client::api as Client;
 use bindings::host::prompt::api as Prompt;
-use bindings::host::types::types::Error;
+use bindings::host::types::types::{Claim, Error};
 
 struct HostLogin;
 
@@ -53,9 +54,19 @@ impl Api for HostLogin {
 }
 
 impl Admin for HostLogin {
-    fn login_to_app(user: String, app: String) -> Result<(), Error> {
+    fn try_resume_recent(user: String, app: String) -> bool {
+        check_caller(&[HOST_APP], "try-resume-recent@host:login/admin");
+        session::try_resume_recent(&user, &app)
+    }
+
+    fn try_resume(user: String, app: String) -> bool {
+        check_caller(&[HOST_APP], "try-resume@host:login/admin");
+        session::try_resume(&user, &app)
+    }
+
+    fn login_to_app(user: String, app: String, claim: Option<Claim>) -> Result<(), Error> {
         check_caller(&[HOST_APP], "login-to-app@host:login/admin");
-        session::login(&user, &app)
+        session::login(&user, &app, claim.as_ref())
     }
 
     fn logout(app: String) {

@@ -60,6 +60,10 @@ impl Session for AuthDelegate {
     fn import_credential(_account_name: String, _private_key: Pem) -> Result<(), Error> {
         Err(NotYetImplemented("session::import_credential"))?
     }
+
+    fn login_claim(_account_name: String) -> Result<Option<Claim>, Error> {
+        Err(NotYetImplemented("session::login_claim"))?
+    }
 }
 
 impl Api for AuthDelegate {
