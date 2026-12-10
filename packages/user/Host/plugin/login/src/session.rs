@@ -34,6 +34,10 @@ pub(crate) fn try_resume_recent(user: &str, app: &str) -> bool {
     resume_connected(user, app, HostAuth::get_fresh_query_token(app, user))
 }
 
+pub(crate) fn try_resume(user: &str, app: &str) -> bool {
+    resume_connected(user, app, HostAuth::get_active_query_token(app, user))
+}
+
 pub(crate) fn login(user: &str, app: &str, claim: Option<&Claim>) -> Result<(), Error> {
     let token = query_token::mint(app, user, claim)?;
     start_connected_session(user, app, &token);

@@ -59,6 +59,11 @@ impl Admin for HostLogin {
         session::try_resume_recent(&user, &app)
     }
 
+    fn try_resume(user: String, app: String) -> bool {
+        check_caller(&[HOST_APP], "try-resume@host:login/admin");
+        session::try_resume(&user, &app)
+    }
+
     fn login_to_app(user: String, app: String, claim: Option<Claim>) -> Result<(), Error> {
         check_caller(&[HOST_APP], "login-to-app@host:login/admin");
         session::login(&user, &app, claim.as_ref())

@@ -42,6 +42,11 @@ interface admin {
     /// Host-only.
     try-resume-recent: func(user: string, app: string) -> bool;
 
+    /// Logs the user into the specified app if they have an unexpired cached
+    /// session, and connects them to it. Returns whether it did.
+    /// Host-only.
+    try-resume: func(user: string, app: string) -> bool;
+
     /// Logs the user into the specified app with a newly minted query token,
     /// and connects them to it.
     /// Host-only; the caller is responsible for any connection policy.
