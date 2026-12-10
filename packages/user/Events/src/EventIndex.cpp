@@ -1,10 +1,10 @@
 #include <services/user/EventIndex.hpp>
 
+#include <optional>
 #include <psibase/Table.hpp>
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psio/schema.hpp>
-#include <regex>
 #include <services/user/Events.hpp>
 
 #include "SchemaCache.hpp"
@@ -24,16 +24,36 @@ void EventIndex::update(EventDb db, psibase::AccountNumber service, psibase::Met
 
 namespace
 {
-   std::uint64_t getNextEventNumber(EventDb db)
+   std::uint16_t eventLogTableNum(EventDb db)
    {
-      if (auto row = EventConfig{}.open<EventNumberTable>(KvMode::read).get(db))
+      switch (db)
       {
+         case EventDb::historyEvent:
+            return 0;
+         case EventDb::merkleEvent:
+            return 1;
+         default:
+            abortMessage("Invalid event db");
+      }
+   }
+
+   UniqueKvHandle openSelfRoot()
+   {
+      return psibase::proxyKvOpen(DbId::writeOnly, psio::convert_to_key(EventIndex::service),
+                                  KvMode::readWrite);
+   }
+
+   UniqueKvHandle openEventsRoot()
+   {
+      return psibase::proxyKvOpen(DbId::writeOnly, psio::convert_to_key(EventConfig::service),
+                                  KvMode::read);
+   }
+
+   std::uint64_t getNextEventNumber(const EventNumberTable& numTab, EventDb db)
+   {
+      if (auto row = numTab.get(db))
          return row->nextEventNumber;
-      }
-      else
-      {
-         return 1;
-      }
+      return 1;
    }
 
    std::vector<SecondaryIndexInfo> lookupIndexes(const SecondaryIndexTable& table, auto&& key)
@@ -53,15 +73,18 @@ namespace
 
    struct IndexWriter
    {
+      explicit IndexWriter(KvHandle selfRoot)
+          : secondary(selfRoot, psio::convert_to_key(secondaryIndexTableNum), KvMode::read),
+            handle(selfRoot, KvMode::write)
+      {
+      }
+
       std::vector<char>   key;
-      std::vector<char>   data;
       SchemaCache&        cache = SchemaCache::instance();
-      SecondaryIndexTable secondary{
-          DbId::writeOnly,
-          psio::convert_to_key(std::tuple(EventIndex::service, secondaryIndexTableNum))};
-      EventWrapper     wrapper{nullptr};
-      EventIndexHandle handle{KvMode::write};
-      bool             operator()(EventTable& events, EventDb db, std::uint64_t eventNum)
+      SecondaryIndexTable secondary;
+      EventIndexHandle    handle;
+
+      bool operator()(EventTable& events, EventDb db, std::uint64_t eventNum)
       {
          auto row = events.getView(eventNum);
          if (!row)
@@ -106,14 +129,14 @@ namespace
 
    bool processInit(EventDb db, std::uint32_t& max_steps, std::uint64_t& end)
    {
-      IndexWriter writer;
-      auto        events = Events{}.openEvents(db, KvMode::read);
+      auto        selfRoot = openSelfRoot();
+      auto        evRoot   = openEventsRoot();
+      IndexWriter writer{selfRoot};
+      EventTable  events{evRoot, psio::convert_to_key(eventLogTableNum(db)), KvMode::read};
       for (; max_steps; --max_steps)
       {
          if (--end == 0)
-         {
             return false;
-         }
          if (!writer(events, db, end))
             return false;
       }
@@ -122,9 +145,10 @@ namespace
 
    bool processIndex(std::uint32_t& maxSteps, PendingIndexRecord& item)
    {
-      EventIndexTable id{item.db, item.service, item.event};
-      auto            handle = EventIndexHandle{KvMode::readWrite};
-      auto            key    = psio::convert_to_key(id);
+      EventIndexTable  id{item.db, item.service, item.event};
+      auto             selfRoot = openSelfRoot();
+      EventIndexHandle handle{selfRoot, KvMode::readWrite};
+      auto             key = psio::convert_to_key(id);
       if (item.endKey != 0)
       {
          key.push_back(0xff);
@@ -158,13 +182,12 @@ namespace
       };
       if (item.endKey != 0)
       {
-         auto&               cache = SchemaCache::instance();
-         EventWrapper        wrapper;
-         auto                events = EventConfig{}.openEvents(item.db, KvMode::read);
-         std::vector<char>   data;
+         auto&               cache  = SchemaCache::instance();
+         auto                evRoot = openEventsRoot();
+         EventTable          events{evRoot, psio::convert_to_key(eventLogTableNum(item.db)),
+                           KvMode::read};
          const CompiledType* ctype = cache.getSchemaType({}, item.db, item.service, item.event);
-         wrapper.set(ctype);
-         std::vector<char> subkey{key.begin(), key.begin() + prefixLen};
+         std::vector<char>   subkey{key.begin(), key.begin() + prefixLen};
          subkey.back() = item.info.indexNum;
          bool more     = processRows(
              [&]
@@ -188,16 +211,14 @@ namespace
                 to_key(eventNum, stream);
                 psibase::raw::kvPut(handle, subkey.data(), subkey.size(), nullptr, 0);
                 subkey.resize(prefixLen);
-                data.clear();
                 return true;
              });
          if (!more)
          {
             // mark index as ready
-            auto secondary = SecondaryIndexTable{
-                DbId::writeOnly,
-                psio::convert_to_key(std::tuple(EventIndex::service, secondaryIndexReadyTableNum)),
-                KvMode::readWrite};
+            SecondaryIndexTable secondary{selfRoot,
+                                          psio::convert_to_key(secondaryIndexReadyTableNum),
+                                          KvMode::readWrite};
             auto row = lookupIndexRecord(secondary, std::tuple(item.db, item.service, item.event));
             row.indexes.push_back(item.info);
             secondary.put(row);
@@ -219,9 +240,6 @@ namespace
    {
       auto queue = EventIndex{}.open<PendingIndexTable>();
 
-      auto&             cache = SchemaCache::instance();
-      EventWrapper      wrapper;
-      std::vector<char> data;
       for (auto item : queue.getIndex<0>())
       {
          bool more = (item.endKey != 0 && item.nextKey.empty())
@@ -240,14 +258,15 @@ namespace
       return false;
    }
 
-   DbIndexStatus initStatus(DbIndexStatusTable& table, EventDb db)
+   DbIndexStatus initStatus(DbIndexStatusTable& table, const EventNumberTable& numTab, EventDb db)
    {
       if (auto result = table.get(db))
          return *result;
 
       auto queue = EventIndex{}.open<PendingIndexTable>();
 
-      auto queueRow = PendingIndexRecord{.seq = 0, .db = db, .endKey = getNextEventNumber(db)};
+      auto queueRow =
+          PendingIndexRecord{.seq = 0, .db = db, .endKey = getNextEventNumber(numTab, db)};
       // Find the first available sequence number
       {
          if (auto last = queue.getIndex<0>().last())
@@ -376,25 +395,32 @@ void queueIndexChanges()
 
 void EventIndex::sync()
 {
-   auto        table = EventIndex{}.open<DbIndexStatusTable>();
-   IndexWriter writer;
+   auto                          selfRoot = openSelfRoot();
+   DbIndexStatusTable            table{selfRoot, psio::convert_to_key(dbIndexStatusTableNum),
+                             KvMode::readWrite};
+   auto                          numTab = EventConfig{}.open<EventNumberTable>(KvMode::read);
+   std::optional<UniqueKvHandle> evRoot;
+   std::optional<IndexWriter>    writer;
    for (auto db : {EventDb::historyEvent, EventDb::merkleEvent})
    {
-      auto events = Events{}.openEvents(db, KvMode::read);
-      auto status = initStatus(table, db);
-
+      auto status   = initStatus(table, numTab, db);
       auto eventNum = status.nextEventNumber;
-      auto eventEnd = getNextEventNumber(db);
+      auto eventEnd = getNextEventNumber(numTab, db);
+      if (eventNum == eventEnd)
+         continue;
+      if (!writer)
+      {
+         evRoot.emplace(openEventsRoot());
+         writer.emplace(selfRoot);
+      }
+      EventTable events{*evRoot, psio::convert_to_key(eventLogTableNum(db)), KvMode::read};
       for (; eventNum != eventEnd; ++eventNum)
       {
-         if (!writer(events, db, eventNum))
+         if (!(*writer)(events, db, eventNum))
             abortMessage(std::format("Missing event {}", eventNum));
       }
-      if (eventNum != status.nextEventNumber)
-      {
-         status.nextEventNumber = eventNum;
-         table.put(status);
-      }
+      status.nextEventNumber = eventNum;
+      table.put(status);
    }
 }
 

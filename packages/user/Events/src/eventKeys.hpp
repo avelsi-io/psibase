@@ -31,6 +31,7 @@ namespace UserService
    struct EventIndexHandle
    {
       explicit EventIndexHandle(psibase::KvMode mode);
+      EventIndexHandle(psibase::KvHandle root, psibase::KvMode mode);
                               operator psibase::KvHandle() const { return value; }
       psibase::UniqueKvHandle value;
    };

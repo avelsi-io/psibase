@@ -145,6 +145,7 @@ namespace UserService
                                 ServiceSchemaTable,
                                 SecondaryIndexTable>;
 
+   constexpr std::uint16_t dbIndexStatusTableNum{0};
    constexpr std::uint16_t eventIndexesNum{1};
    // There are three copies of the list of secondary indexes:
    // - spec: The indexes requested by services

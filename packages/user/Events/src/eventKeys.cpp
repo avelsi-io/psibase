@@ -28,4 +28,9 @@ namespace UserService
                                     mode))
    {
    }
+
+   EventIndexHandle::EventIndexHandle(psibase::KvHandle root, psibase::KvMode mode)
+       : value(psibase::kvOpen(root, psio::convert_to_key(eventIndexesNum), mode))
+   {
+   }
 }  // namespace UserService
