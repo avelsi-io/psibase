@@ -139,6 +139,13 @@ export const setQueryToken = (token: string | undefined) =>
     (queryToken = token);
 
 export let networkName: string | undefined;
+const NETWORK_NAME_FRESH_MS = 60 * 60 * 1000;
+
+interface NetworkNameHint {
+    name: string;
+    fetchedAt: number;
+}
+
 const fetchNetworkName = (): Promise<string> => {
     const url = siblingUrl(null, "branding", "/graphql");
     return postGraphQLGetJson<{ data?: { networkName?: string } }>(
@@ -147,7 +154,10 @@ const fetchNetworkName = (): Promise<string> => {
     ).then((res) => {
         const name = res?.data?.networkName;
         if (typeof name === "string" && name) {
-            writeHint("networkName", name);
+            writeHint("networkName", {
+                name,
+                fetchedAt: Date.now(),
+            } satisfies NetworkNameHint);
             return name;
         }
         return "";
@@ -155,19 +165,26 @@ const fetchNetworkName = (): Promise<string> => {
 };
 
 // Every plugin call waits on the network name. It almost never changes, so the
-//   name seen on the last load is used right away and refreshed in the
-//   background. After a rename, one page load still uses the old name.
+//   name seen on the last load is used right away and only refreshed in the
+//   background once it is older than NETWORK_NAME_FRESH_MS.
 const getNetworkName = (): Promise<string> => {
     if (networkName) return Promise.resolve(networkName);
 
-    const remembered = readHint<string>("networkName");
-    const fresh = fetchNetworkName();
-    if (typeof remembered === "string" && remembered) {
-        networkName = remembered;
-        fresh.catch(() => {});
-        return Promise.resolve(remembered);
+    const raw = readHint<string | NetworkNameHint>("networkName");
+    const remembered =
+        typeof raw === "string"
+            ? { name: raw, fetchedAt: 0 }
+            : raw && typeof raw.name === "string" && raw.name
+              ? raw
+              : undefined;
+    if (remembered) {
+        networkName = remembered.name;
+        if (Date.now() - remembered.fetchedAt > NETWORK_NAME_FRESH_MS) {
+            fetchNetworkName().catch(() => {});
+        }
+        return Promise.resolve(remembered.name);
     }
-    return fresh.then((name) => {
+    return fetchNetworkName().then((name) => {
         networkName = name;
         return name;
     });

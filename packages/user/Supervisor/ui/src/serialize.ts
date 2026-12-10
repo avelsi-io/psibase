@@ -85,4 +85,4 @@ export class ReadWriteLock {
     }
 }
 
-export const supervisorLock = new ReadWriteLock(4);
+export const supervisorLock = new ReadWriteLock(8);

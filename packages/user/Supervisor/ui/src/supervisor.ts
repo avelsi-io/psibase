@@ -36,8 +36,10 @@ import {
     isEmbedded,
     networkName,
     networkNamePromise,
+    readHint,
     serviceFromOrigin,
     setQueryToken,
+    writeHint,
 } from "./utils";
 
 const rootDomain = siblingUrl();
@@ -346,8 +348,29 @@ class ReadOnlyEntryRuntime implements PluginHostRuntime {
 const AUTH_SERVICES_TTL_MS = 60_000;
 const MAX_TRACKED_CALLS = 64;
 const MAX_PATHS_PER_CALL = 16;
+const MAX_MUTATING_CALL_KEYS = 64;
 const HOSTDB_PRELOAD_PATHS_KEY = "supervisor.hint.hostdbPreloadPaths";
+const MUTATING_CALL_KEYS_HINT = "mutatingCallKeys";
 const STORAGE_PATH_RE = /^(?:persistent|session)\/[0-9a-f]{64}$/;
+
+const readRememberedMutatingKeys = (): Set<string> => {
+    const out = new Set<string>();
+    const raw = readHint<unknown>(MUTATING_CALL_KEYS_HINT);
+    if (Array.isArray(raw)) {
+        for (const k of raw) {
+            if (typeof k === "string" && k.length > 0 && k.length <= 160) {
+                out.add(k);
+                if (out.size >= MAX_MUTATING_CALL_KEYS) break;
+            }
+        }
+    }
+    return out;
+};
+
+const writeRememberedMutatingKeys = (keys: Set<string>): void => {
+    const arr = [...keys].slice(-MAX_MUTATING_CALL_KEYS);
+    writeHint(MUTATING_CALL_KEYS_HINT, arr);
+};
 
 const readRememberedPreloadPaths = (): Set<string> => {
     const out = new Set<string>();
@@ -422,7 +445,9 @@ export class Supervisor implements AppInterface {
 
     private authServicesDirty = false;
 
-    private mutatingCallKeys = new Set<string>();
+    private mutatingCallKeys = readRememberedMutatingKeys();
+
+    private bootPromise: Promise<void> | undefined;
 
     readonly hostDb = new HostDb();
 
@@ -1012,6 +1037,66 @@ export class Supervisor implements AppInterface {
         }
     }
 
+    private rememberMutatingCallKey(callKey: string): void {
+        if (this.mutatingCallKeys.has(callKey)) return;
+        this.mutatingCallKeys.add(callKey);
+        if (this.mutatingCallKeys.size > MAX_MUTATING_CALL_KEYS) {
+            const oldest = this.mutatingCallKeys.values().next().value;
+            if (oldest !== undefined) {
+                this.mutatingCallKeys.delete(oldest);
+            }
+        }
+        writeRememberedMutatingKeys(this.mutatingCallKeys);
+    }
+
+    // Loads systemPlugins and initializes the session (current user + query
+    // token) once under the exclusive lock without fetching auth services, so
+    // all concurrent read-only calls arriving at boot can run in parallel
+    // immediately after bootstrap completes.
+    private ensureBootstrapped(callerOrigin: string): Promise<void> {
+        if (this.systemPluginsLoaded) {
+            return Promise.resolve();
+        }
+        if (!this.bootPromise) {
+            this.bootPromise = supervisorLock
+                .runExclusive(async () => {
+                    if (this.systemPluginsLoaded) return;
+                    this.inPreload = true;
+                    try {
+                        this.setParentOrigination(callerOrigin);
+                        const hostDbPrefetch = this.hostDb.prefetch(
+                            this.preloadReadPaths,
+                        );
+                        this.loader.trackPlugins([...systemPlugins]);
+                        await this.loader.processPlugins();
+                        await this.loader.awaitReady();
+                        await Promise.all([
+                            this.plugins.instantiateAll(),
+                            hostDbPrefetch,
+                        ]);
+
+                        const { result: session, paths: sessionPaths } =
+                            await this.hostDb.trackReadsAsync(() =>
+                                this.getSession(),
+                            );
+                        this.recordPreloadReadPaths(sessionPaths);
+                        setQueryToken(session.token);
+                        this.systemPluginsLoaded = true;
+                    } finally {
+                        this.inPreload = false;
+                        await this.hostDb.flushAndClear();
+                        this.plugins.disposeAll();
+                        this.cleanupSessionState();
+                    }
+                })
+                .catch((err) => {
+                    this.bootPromise = undefined;
+                    throw err;
+                });
+        }
+        return this.bootPromise;
+    }
+
     // Dispatches an incoming app function call, running read-only calls
     // concurrently under JSPI (up to supervisorLock's shared limit) and
     // transparently retrying under the exclusive lock if a call attempts any
@@ -1025,14 +1110,30 @@ export class Supervisor implements AppInterface {
         const resolved = await toHomepageAlias(args);
         const callKey = `${resolved.service}:${resolved.plugin}/${resolved.intf ?? ""}/${resolved.method}`;
 
-        const canTryShared =
+        const sharedEligible =
             isWasmJspiAvailable() &&
             !isEmbedded &&
-            this.systemPluginsLoaded &&
             !this.mutatingCallKeys.has(callKey) &&
             resolved.service !== "transact";
 
-        if (!canTryShared) {
+        if (!sharedEligible) {
+            await supervisorLock.runExclusive(() =>
+                this.entry(callerOrigin, id, args),
+            );
+            return;
+        }
+
+        try {
+            await this.ensureBootstrapped(callerOrigin);
+        } catch {
+            // Fall back to exclusive entry so errors are reported via normal path.
+            await supervisorLock.runExclusive(() =>
+                this.entry(callerOrigin, id, args),
+            );
+            return;
+        }
+
+        if (this.mutatingCallKeys.has(callKey)) {
             await supervisorLock.runExclusive(() =>
                 this.entry(callerOrigin, id, args),
             );
@@ -1092,7 +1193,7 @@ export class Supervisor implements AppInterface {
                     e instanceof RetryExclusiveSignal ||
                     e instanceof ReadOnlyMutationError
                 ) {
-                    this.mutatingCallKeys.add(callKey);
+                    this.rememberMutatingCallKey(callKey);
                     needsExclusive = true;
                     return;
                 }
