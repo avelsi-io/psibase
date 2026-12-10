@@ -58,7 +58,7 @@ type ServiceMapHints = Record<string, ServiceMapHintEntry>;
 const SERVICE_MAP_HINTS = "serviceMaps";
 const MAX_SERVICE_MAP_HINTS = 128;
 const SERVICE_MAP_FRESH_MS = 5 * 60 * 1000;
-const NAME = /^[a-z0-9-]+$/;
+const NAME = /^[a-z0-9_+-]+$/;
 
 let cachedHints: ServiceMapHints | undefined;
 

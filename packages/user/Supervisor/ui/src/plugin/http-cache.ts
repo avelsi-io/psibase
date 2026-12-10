@@ -44,7 +44,7 @@ const MAX_ENTRIES = 64;
 
 const CONFIG_TTL_MS = 10 * 60 * 1000;
 const BILLING_TTL_MS = 5 * 60 * 1000;
-const TX_META_TTL_MS = 2 * 60 * 1000;
+const TX_META_TTL_MS = 5 * 60 * 1000;
 const PUBKEY_TTL_MS = 5 * 60 * 1000;
 const TAPOS_TTL_MS = 8 * 1000;
 

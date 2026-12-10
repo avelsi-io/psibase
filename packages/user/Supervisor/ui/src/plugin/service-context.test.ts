@@ -97,47 +97,47 @@ describe("service-context dyn-ld batching", () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date("2026-12-10T10:00:00Z"));
         try {
-            fetchMock.mockResolvedValueOnce({
-                ok: true,
-                json: async () => ({
-                    data: {
-                        s0: { deps: [{ name: "a", service: "old-svc" }] },
-                        s1: null,
-                    },
-                }),
-            });
+        fetchMock.mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+                data: {
+                    s0: { deps: [{ name: "a", service: "old-svc" }, { name: "r-profiles", service: "profiles+1" }] },
+                    s1: null,
+                },
+            }),
+        });
 
-            await Promise.all([
-                serviceMapOnce("svc-one"),
-                serviceMapOnce("svc-two"),
-            ]);
-            expect(fetchMock).toHaveBeenCalledTimes(1);
+        await Promise.all([
+            serviceMapOnce("svc-one"),
+            serviceMapOnce("svc-two"),
+        ]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
 
-            // Simulate a fresh page load within the 5-minute freshness window:
-            // serves immediately with zero background dyn-ld requests.
-            resetServiceMapCacheForTest();
-            vi.advanceTimersByTime(60_000);
-            const [freshOne, freshTwo] = await Promise.all([
-                serviceMapOnce("svc-one"),
-                serviceMapOnce("svc-two"),
-            ]);
-            expect(freshOne).toEqual({ a: "old-svc" });
-            expect(freshTwo).toBeNull();
-            expect(fetchMock).toHaveBeenCalledTimes(1);
+        // Simulate a fresh page load within the 5-minute freshness window:
+        // serves immediately (including '+' service names) with zero background dyn-ld requests.
+        resetServiceMapCacheForTest();
+        vi.advanceTimersByTime(60_000);
+        const [freshOne, freshTwo] = await Promise.all([
+            serviceMapOnce("svc-one"),
+            serviceMapOnce("svc-two"),
+        ]);
+        expect(freshOne).toEqual({ a: "old-svc", "r-profiles": "profiles+1" });
+        expect(freshTwo).toBeNull();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
 
-            // Once stale (>= 5 minutes), serves immediately and refreshes in the background.
-            resetServiceMapCacheForTest();
-            vi.advanceTimersByTime(5 * 60 * 1000);
-            let resolveRefresh!: (val: unknown) => void;
-            fetchMock.mockReturnValueOnce(
-                new Promise((r) => (resolveRefresh = r)),
-            );
+        // Once stale (>= 5 minutes), serves immediately and refreshes in the background.
+        resetServiceMapCacheForTest();
+        vi.advanceTimersByTime(5 * 60 * 1000);
+        let resolveRefresh!: (val: unknown) => void;
+        fetchMock.mockReturnValueOnce(
+            new Promise((r) => (resolveRefresh = r)),
+        );
 
-            const [one, two] = await Promise.all([
-                serviceMapOnce("svc-one"),
-                serviceMapOnce("svc-two"),
-            ]);
-            expect(one).toEqual({ a: "old-svc" });
+        const [one, two] = await Promise.all([
+            serviceMapOnce("svc-one"),
+            serviceMapOnce("svc-two"),
+        ]);
+        expect(one).toEqual({ a: "old-svc", "r-profiles": "profiles+1" });
             expect(two).toBeNull();
 
             // Background refresh runs as one batched query and updates localStorage.
