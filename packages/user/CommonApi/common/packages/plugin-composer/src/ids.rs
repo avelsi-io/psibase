@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -25,10 +26,15 @@ impl fmt::Display for PluginId {
     }
 }
 
+/// Namespace → account that serves it, from the importing service's
+/// dyn-ld deps. `None` when the service has none.
+pub type ServiceMap = Option<HashMap<String, String>>;
+
 #[derive(Clone, Debug)]
 pub struct WasmPlugin {
     pub id: PluginId,
     pub wasm: Vec<u8>,
+    pub services: ServiceMap,
 }
 
 /// Plugins that are never composed: the Supervisor provides `wasi` and
@@ -45,8 +51,8 @@ pub fn is_callstack_leaf(id: &PluginId) -> bool {
     id.service == "host" && id.plugin == "callstack"
 }
 
-/// Composites wire imports by interface name, so only the owners of the
-/// privileged namespaces may export into them.
+/// Only the owners of the privileged namespaces may export them, whatever an
+/// importer's service map points at.
 pub fn may_export(id: &PluginId, namespace: &str) -> bool {
     match namespace {
         "supervisor" => is_callstack_leaf(id),
@@ -70,7 +76,21 @@ pub fn parse_extern_name(name: &str) -> Option<(String, String, String)> {
     Some((ns.to_string(), pkg_name.to_string(), iface.to_string()))
 }
 
-pub fn plugin_id_from_extern(name: &str) -> Option<PluginId> {
-    let (ns, pkg, _) = parse_extern_name(name)?;
-    Some(PluginId::new(ns, pkg))
+/// The plugin that serves `import` for an importer with `services`, the same
+/// way the Supervisor resolves it for a proxied call. `None` for imports the
+/// Supervisor provides itself, and for namespaces the map does not name.
+pub fn resolve_import(services: &ServiceMap, import: &str) -> Option<PluginId> {
+    let (ns, pkg, _) = parse_extern_name(import)?;
+    match ns.as_str() {
+        "wasi" => None,
+        "supervisor" if pkg == "callstack" => Some(PluginId::new("host", "callstack")),
+        "supervisor" => None,
+        _ => {
+            let service = match services {
+                Some(map) => map.get(&ns)?.clone(),
+                None => ns,
+            };
+            Some(PluginId::new(service, pkg))
+        }
+    }
 }

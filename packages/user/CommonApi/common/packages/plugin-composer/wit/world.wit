@@ -10,12 +10,17 @@ interface types {
         service: string,
         %plugin: string,
         wasm: list<u8>,
+        /// (namespace, account) pairs from the service's dyn-ld deps; none
+        /// when it has no deps, so each namespace is its own account.
+        services: option<list<tuple<string, string>>>,
     }
 
     record compose-result {
         wasm: list<u8>,
         /// Members of the composite, in no particular order.
         compose-set: list<plugin-id>,
+        /// (namespace, account) pairs for the imports the composite leaves open.
+        services: list<tuple<string, string>>,
     }
 }
 
@@ -28,7 +33,9 @@ world composer {
     export wrap: func(plugin: list<u8>, service: string) -> result<list<u8>, string>;
 
     /// Composes `entry`'s import closure from `plugins` into one component,
-    /// each member wrapped in its tracer. Host, WASI, Supervisor, and hook
-    /// provider (other than `entry`) imports stay open.
+    /// each member wrapped in its tracer. Each import is wired to the plugin
+    /// its importer's service map names. WASI, Supervisor, and hook provider
+    /// (other than `entry`) imports stay open. Fails if members resolve an
+    /// open namespace to different accounts.
     export compose: func(entry: plugin-id, plugins: list<wasm-plugin>) -> result<compose-result, string>;
 }

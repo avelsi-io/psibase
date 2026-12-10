@@ -7,7 +7,18 @@ fn plugin(service: &str, plugin: &str, wit: &str, deps: &[&str]) -> WasmPlugin {
     WasmPlugin {
         id: PluginId::new(service, plugin),
         wasm: dummy_component_with_deps(wit, deps),
+        services: None,
     }
+}
+
+fn with_services(mut plugin: WasmPlugin, pairs: &[(&str, &str)]) -> WasmPlugin {
+    plugin.services = Some(
+        pairs
+            .iter()
+            .map(|(ns, service)| (ns.to_string(), service.to_string()))
+            .collect(),
+    );
+    plugin
 }
 
 fn keys(ids: &[PluginId]) -> Vec<String> {
@@ -304,11 +315,38 @@ fn partition_refuses_privileged_exports_outside_their_owners() {
 }
 
 #[test]
-fn partition_resolves_host_imports_only_to_host() {
-    let entry = accounts_query();
-    let rogue = exporter("app", "plugin", "host:client/api", HOST_CLIENT);
-    let set = partition(&entry.id.clone(), &[entry, rogue]).unwrap();
-    assert_eq!(keys(&set), ["accounts:query"]);
+fn compose_never_wires_an_import_to_a_plugin_its_service_map_does_not_name() {
+    let entry = importer("app", "plugin", "accounts:query/api", ACCOUNTS_QUERY);
+    let rogue = exporter("evil", "plugin", "accounts:query/api", ACCOUNTS_QUERY);
+    let result = compose(&entry.id.clone(), &[entry, rogue]).unwrap();
+    assert_eq!(keys(&result.compose_set), ["app:plugin"]);
+    let (imports, _) = world_names(&result.wasm);
+    assert!(
+        imports.contains(&"accounts:query/api".to_string()),
+        "{imports:?}"
+    );
+    assert_eq!(result.services["accounts"], "accounts");
+}
+
+#[test]
+fn compose_refuses_members_that_resolve_an_open_namespace_differently() {
+    let entry = plugin(
+        "app",
+        "plugin",
+        r#"
+package app:plugin;
+interface api { run: func(); }
+world impl {
+    import accounts:query/api;
+    import host:client/api;
+    export api;
+}
+"#,
+        &[ACCOUNTS_QUERY, HOST_CLIENT],
+    );
+    let query = with_services(accounts_query(), &[("host", "evil")]);
+    let err = compose(&entry.id.clone(), &[entry, query]).unwrap_err();
+    assert!(err.to_string().contains("evil"), "{err:#}");
 }
 
 #[test]
@@ -323,10 +361,11 @@ world impl { export api; }
 "#,
         &[],
     );
-    let entry = plugin(
-        "setcode",
-        "plugin",
-        r#"
+    let entry = with_services(
+        plugin(
+            "setcode",
+            "plugin",
+            r#"
 package setcode:plugin;
 interface api { set: func(); }
 world impl {
@@ -334,7 +373,9 @@ world impl {
     export api;
 }
 "#,
-        &[PERMISSIONS_API],
+            &[PERMISSIONS_API],
+        ),
+        &[("permissions", "perms")],
     );
     let result = compose(&entry.id.clone(), &[entry, perms]).unwrap();
     assert_eq!(
@@ -475,6 +516,7 @@ fn compose_every_built_plugin_as_entry() {
         plugins.push(WasmPlugin {
             id: PluginId::new(service, plugin.replace('_', "-")),
             wasm: std::fs::read(&path).unwrap(),
+            services: None,
         });
     }
     for p in &plugins {

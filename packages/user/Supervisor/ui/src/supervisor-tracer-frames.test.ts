@@ -8,7 +8,7 @@ import {
     mockAppPluginId,
     mockParentReplies,
 } from "@/test/supervisor-test-harness";
-import { TestPlugin } from "@/test/test-plugin";
+import { CALL_SENTINEL, TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getCallArgs } from "@psibase/common-lib/messaging/function-call-request";
@@ -128,6 +128,84 @@ describe("Supervisor tracer frames", () => {
             }),
             tracedPlugin(s, INNER, () => {
                 throw new Error("inner failed before its tracer popped");
+            }),
+        ]);
+
+        await serialize(() =>
+            supervisor.entry(TEST_ORIGIN, "id", mockAppCallArgs()),
+        );
+
+        expect(before).toContain("mock");
+        expect(after).toEqual(before);
+    });
+
+    it("keeps a call's frame until its promise settles", async () => {
+        const replies = mockParentReplies();
+        let during: string[] = [];
+        let after: string[] = [];
+        const supervisor = createTestSupervisor((s) => [
+            new TestPlugin(mockAppPluginId(), {
+                call: () =>
+                    s
+                        .call(
+                            getCallArgs(
+                                INNER.service,
+                                INNER.plugin,
+                                "api",
+                                "get",
+                                [],
+                            ),
+                        )
+                        .then(() => {
+                            after = s.getServiceStack();
+                            return CALL_SENTINEL;
+                        }),
+            }),
+            new TestPlugin(INNER, {
+                call: async () => {
+                    await Promise.resolve();
+                    during = s.getServiceStack();
+                },
+            }),
+        ]);
+
+        await serialize(() =>
+            supervisor.entry(TEST_ORIGIN, "id", mockAppCallArgs()),
+        );
+
+        expect(during).toContain("inner");
+        expect(after).not.toContain("inner");
+        expect(replies.get("id")).toBe(CALL_SENTINEL);
+    });
+
+    it("unwinds a call's frame when its promise rejects", async () => {
+        mockParentReplies();
+        let before: string[] = [];
+        let after: string[] = [];
+        const supervisor = createTestSupervisor((s) => [
+            new TestPlugin(mockAppPluginId(), {
+                call: () => {
+                    before = s.getServiceStack();
+                    return s
+                        .call(
+                            getCallArgs(
+                                INNER.service,
+                                INNER.plugin,
+                                "api",
+                                "fail",
+                                [],
+                            ),
+                        )
+                        .catch(() => {
+                            after = s.getServiceStack();
+                        });
+                },
+            }),
+            new TestPlugin(INNER, {
+                call: async () => {
+                    await Promise.resolve();
+                    throw new Error("inner failed after suspending");
+                },
             }),
         ]);
 
