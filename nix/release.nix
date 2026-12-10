@@ -96,7 +96,7 @@ let
     nativeBuildInputs = [ yarnBerry nodejs24 pkgs.cacert pkgs.git ];
     outputHashAlgo = "sha256";
     outputHashMode = "recursive";
-    outputHash = "sha256-bA8+QBmW1CkPbuZXKyhopMxbKc/ofeeSaO9mp4OkZ7k=";
+    outputHash = "sha256-kKJYAUq9O+FlYCYpTHrNguWxE3SZbfwwteQ12R3C+VQ=";
     dontConfigure = true;
     dontFixup = true;
     buildPhase = ''
