@@ -32,8 +32,6 @@ const TIMER: &str = "agent/timer";
 const STATUS: &str = "agent/status";
 const CACHE: &str = "agent/cache/";
 const DETACHED: &str = "agent/detached/";
-const RESCHEDULE: &str = "agent/reschedule";
-const KICK: &str = "agent/kick";
 const LOG_LIMIT: usize = 40;
 const RUN_TIMEOUT_US: i64 = 10 * 60 * 1_000_000;
 
@@ -512,13 +510,10 @@ pub fn tick(
         sub(|| { store::remove(SESSION, TIMER) });
         return;
     }
-    // x-timer cannot be re-entered from its own callback, so the next tick is
-    // scheduled from the next x-http callback instead
-    sub(|| { store::put(SESSION, RESCHEDULE, &interval_secs.max(1)) });
+    schedule(interval_secs.max(1));
     let state = load_run();
     if state.active {
         if mono_now() - state.started < RUN_TIMEOUT_US {
-            // Its outstanding reply reschedules
             return;
         }
         finish(Some("run timed out waiting for a reply".into()));
@@ -539,24 +534,6 @@ pub fn tick(
         store::put(SUBJECTIVE, STATUS, &s);
     });
     step(limits, &mut drive);
-    if load_run().pending.is_none() {
-        kick();
-    }
-}
-
-/// Requests this service's own site, so that a callback follows
-fn kick() {
-    let req = Request::node_get(&get_service().to_string(), "/");
-    match send(&req) {
-        Ok(socket) => sub(|| {
-            set_callbacks(socket);
-            store::put(SESSION, KICK, &socket);
-        }),
-        Err(e) => {
-            sub(|| { store::remove(SESSION, TIMER) });
-            finish(Some(format!("cannot schedule the next run: {e}")));
-        }
-    }
 }
 
 /// Handles the x-http callbacks (`reply` is `None` for `onError`)
@@ -566,21 +543,6 @@ pub fn on_reply(
     limits: Limits,
     mut drive: impl FnMut(&mut Run) -> Step<()>,
 ) {
-    let (delay, kicked) = sub(|| {
-        let delay: Option<u32> = store::get(SESSION, RESCHEDULE);
-        store::remove(SESSION, RESCHEDULE);
-        let kicked = store::get::<i32>(SESSION, KICK) == Some(socket);
-        if kicked {
-            store::remove(SESSION, KICK);
-        }
-        (delay, kicked)
-    });
-    if let Some(delay) = delay {
-        schedule(delay);
-    }
-    if kicked {
-        return;
-    }
     let detached_key = format!("{DETACHED}{socket}");
     let label: Option<String> = sub(|| {
         let label = store::get::<String>(SESSION, &detached_key);
@@ -646,10 +608,7 @@ pub fn stop() {
     if let Some(id) = current {
         x_timer::Wrapper::call().cancel(id);
     }
-    sub(|| {
-        store::remove(SESSION, TIMER);
-        store::remove(SESSION, RESCHEDULE);
-    })
+    sub(|| { store::remove(SESSION, TIMER) })
 }
 
 /// Registers or removes the session hook that restarts the loop after a node restart
