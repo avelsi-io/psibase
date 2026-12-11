@@ -27,7 +27,9 @@
             "user/Permissions/ui",
             "user/Workshop/ui",
             "local/XAdmin/ui",
-            "local/XProxy/ui"
+            "local/XProxy/ui",
+            "user/Signing/provider/ui",
+            "user/BtcBridge/relayer/ui"
         ]
     },
     "dependencies": {

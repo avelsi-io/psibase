@@ -558,6 +558,34 @@ cargo_psibase_package(
     ENV ${WASI_C_ENV}
 )
 
+# Node-local services for the bridge: the signing provider and the relayer
+foreach(UI user/Signing/provider/ui:XSignHash_js user/BtcBridge/relayer/ui:XBtcRelayer_js)
+    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 UI_PATH ${UI})
+    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 UI_TARGET ${UI})
+    ExternalProject_Add(${UI_TARGET}
+        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}
+        BUILD_COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH} && yarn build
+        CONFIGURE_COMMAND ""
+        BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}/dist/index.html ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}/dist
+        DEPENDS CommonApiCommonLib_js YarnInstall
+        INSTALL_COMMAND ""
+        BUILD_ALWAYS 1
+    )
+    set(${UI_TARGET}_DEP ${UI_TARGET} ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}/dist/index.html)
+endforeach()
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XSignHash.psi
+    PATH packages/user/Signing/provider
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${XSignHash_js_DEP}
+)
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XBtcRelayer.psi
+    PATH packages/user/BtcBridge/relayer
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${XBtcRelayer_js_DEP}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/DiffAdjust.psi
     PATH packages/user/DiffAdjust
@@ -1458,7 +1486,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc BtcBridge Chainmail ClientData CommonApi CpuLimit Credentials Db DevDefault ProdDefault ProdWithFG PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations FaucetTok Fractals FractalCore FractalGen FractalTester Guilds Explorer Host HostDb HostLoginPrompt Identity Invite InviteService Kdf Kvtests Nft Nop Minimal Packages Permissions Producers Profiles SingleProd TestDefault HttpServer Registry
     Signing Sites SetCode StagedTx Subgroups Supervisor Symbol TokenUsers Tokens TokenStream TokenSwap NameMarket Transact TransactService Homepage VirtualServer WebCrypto Workshop WsAuth Config
-    XAdmin XBasic XCommonApi XDb XDefault XHttp XKeys XPackages XPeers XProxy XRun XSites XTimer XTransact)
+    XAdmin XBasic XBtcRelayer XCommonApi XDb XDefault XHttp XKeys XPackages XPeers XProxy XRun XSignHash XSites XTimer XTransact)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -1549,10 +1577,12 @@ install(
           ${SERVICE_DIR}/XDefault.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XKeys.psi
+          ${SERVICE_DIR}/XBtcRelayer.psi
           ${SERVICE_DIR}/XPackages.psi
           ${SERVICE_DIR}/XPeers.psi
           ${SERVICE_DIR}/XProxy.psi
           ${SERVICE_DIR}/XRun.psi
+          ${SERVICE_DIR}/XSignHash.psi
           ${SERVICE_DIR}/XSites.psi
           ${SERVICE_DIR}/XTimer.psi
           ${SERVICE_DIR}/XTransact.psi
