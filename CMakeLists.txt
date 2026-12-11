@@ -559,20 +559,6 @@ cargo_psibase_package(
 )
 
 # Node-local services for the bridge: the signing provider and the relayer
-foreach(UI user/Signing/provider/ui:XSignHash_js user/BtcBridge/relayer/ui:XBtcRelayer_js)
-    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 UI_PATH ${UI})
-    string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 UI_TARGET ${UI})
-    ExternalProject_Add(${UI_TARGET}
-        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}
-        BUILD_COMMAND cd ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH} && yarn build
-        CONFIGURE_COMMAND ""
-        BUILD_BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}/dist/index.html ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}/dist
-        DEPENDS CommonApiCommonLib_js YarnInstall
-        INSTALL_COMMAND ""
-        BUILD_ALWAYS 1
-    )
-    set(${UI_TARGET}_DEP ${UI_TARGET} ${CMAKE_CURRENT_SOURCE_DIR}/packages/${UI_PATH}/dist/index.html)
-endforeach()
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/XSignHash.psi
     PATH packages/user/Signing/provider
@@ -1572,12 +1558,12 @@ install(
           ${SERVICE_DIR}/Config.psi
           ${SERVICE_DIR}/XAdmin.psi
           ${SERVICE_DIR}/XBasic.psi
+          ${SERVICE_DIR}/XBtcRelayer.psi
           ${SERVICE_DIR}/XCommonApi.psi
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XKeys.psi
-          ${SERVICE_DIR}/XBtcRelayer.psi
           ${SERVICE_DIR}/XPackages.psi
           ${SERVICE_DIR}/XPeers.psi
           ${SERVICE_DIR}/XProxy.psi
