@@ -65,7 +65,7 @@ function ProviderCard({
         if (!chain) return;
         if (
             window.confirm(
-                `Pin ${p.account} to the chain's signhash deployment?\n\n${chain}\n\nCompare this ID with the one the chain's administrators announced. The provider will refuse to act for any other deployment.`,
+                `Pin ${p.account} to the chain's signhash deployment?\n\n${chain}\n\nCompare this ID with the one the chain's administrators announced. The provider will refuse to act for any other deployment, and the pin cannot be changed: a new deployment needs a new provider with a new custody key.`,
             )
         )
             post("/api/providers/pin", { account: p.account, deployment: chain });
@@ -117,7 +117,7 @@ function ProviderCard({
                     <Button
                         variant="outline"
                         size="sm"
-                        disabled={!chain || p.enabled || p.deployment === chain}
+                        disabled={!chain || !!p.deployment}
                         onClick={pin}
                     >
                         Pin chain deployment

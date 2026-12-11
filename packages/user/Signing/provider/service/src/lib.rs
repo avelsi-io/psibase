@@ -46,6 +46,7 @@ mod service {
     }
 
     /// A provider identity hosted on this node. `seed` is the custody secret.
+    /// `deployment` is set once: the custody key serves one signing deployment.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     struct Provider {
         account: AccountNumber,
@@ -88,7 +89,13 @@ mod service {
     fn status_key(account: AccountNumber) -> String {
         format!("pstatus/{account}")
     }
-    fn journal_key(account: AccountNumber, request: u64) -> String {
+    /// Request ids are per deployment
+    fn journal_key(deployment: &str, account: AccountNumber, request: u64) -> String {
+        format!("journal/{deployment}/{account}/{request:020}")
+    }
+    /// Where entries were kept before the key included the deployment. A
+    /// provider's deployment can no longer change, so they are its own.
+    fn legacy_journal_key(account: AccountNumber, request: u64) -> String {
         format!("journal/{account}/{request:020}")
     }
     fn update_status(account: AccountNumber, f: impl Fn(&mut ProviderStatus)) {
@@ -146,7 +153,12 @@ mod service {
             pinned,
             agent::wall_now(),
             BATCH,
-            |id| sub(|| { store::get::<JournalEntry>(SUBJECTIVE, &journal_key(account, id)) }),
+            |id| {
+                sub(|| {
+                    store::get::<JournalEntry>(SUBJECTIVE, &journal_key(pinned, account, id))
+                        .or_else(|| store::get(SUBJECTIVE, &legacy_journal_key(account, id)))
+                })
+            },
         )?;
         let ready_keys: Vec<u32> = w.keys.iter().map(|k| k.0).collect();
         let ready_requests: Vec<u64> = w.signatures.iter().map(|s| s.0).collect();
@@ -164,7 +176,7 @@ mod service {
         // The journal is committed before any signature can be published
         sub(|| {
             for entry in &w.journal {
-                store::put(SUBJECTIVE, &journal_key(account, entry.id), entry);
+                store::put(SUBJECTIVE, &journal_key(pinned, account, entry.id), entry);
             }
         });
         let mut actions = Vec::new();
@@ -327,8 +339,11 @@ mod service {
                     return Err(agent::error_reply(400, "deployment must be 32-byte hex"));
                 }
                 let mut p = find(body.account)?;
-                if p.enabled {
-                    return Err(agent::error_reply(409, "Disable the provider before re-pinning"));
+                if let Some(pinned) = &p.deployment {
+                    return Err(agent::error_reply(
+                        409,
+                        &format!("{} is pinned to deployment {pinned} for good; a new deployment needs a new provider with a new custody key", p.account),
+                    ));
                 }
                 p.deployment = Some(deployment.clone());
                 save(&p);

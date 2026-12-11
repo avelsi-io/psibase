@@ -54,7 +54,7 @@ export function SigningStep({
             description={
                 config
                     ? "The signing service is initialized. Each provider's operator pins this deployment identity in their signer before enabling it."
-                    : "The signing service (signhash) needs a deployment identity and its signing providers. The identity binds the providers' key derivation to this deployment; it is generated here at random."
+                    : "The signing service (signhash) needs a deployment identity and its signing providers. The identity is generated here at random. Each provider's signer is pinned to it once and refuses work from any other deployment, so a provider's custody key serves this deployment only."
             }
         >
             {config ? (
