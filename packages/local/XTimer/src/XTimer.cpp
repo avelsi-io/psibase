@@ -90,10 +90,14 @@ void XTimer::runOne()
       }
    }
    if (row)
+   {
+      // The queue is committed, so the callback may call runAt and cancel
+      auto _ = recurse();
       call(Action{.sender  = XTimer::service,
                   .service = row->service,
                   .method  = row->method,
                   .rawData = psio::convert_to_frac(std::tuple(row->id))});
+   }
 }
 
 PSIBASE_DISPATCH(XTimer)

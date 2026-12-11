@@ -4,6 +4,6 @@ endfunction(add)
 
 conditional_add()
 
-install(DIRECTORY include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")
+add_subdirectory(test)
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS on)
+install(DIRECTORY include/ TYPE INCLUDE FILES_MATCHING PATTERN "*.hpp")

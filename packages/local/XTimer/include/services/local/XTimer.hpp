@@ -36,7 +36,8 @@ namespace LocalService
       /// run before the current session ends.
       ///
       /// Returns the timer id. The timer id will be passed as
-      /// the sole argument to the callback.
+      /// the sole argument to the callback. The callback may
+      /// call runAt and cancel, e.g. to schedule its next run.
       ///
       /// This function may be called inside a subjective transaction
       std::uint64_t runAt(psibase::MonotonicTimePointUSec time, psibase::MethodNumber callback);
