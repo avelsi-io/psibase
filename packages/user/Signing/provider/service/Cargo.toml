@@ -7,7 +7,6 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "x-signhash"
-flags = ["isPrivileged"]
 data = [{ src = "../ui/dist", dst = "/" }]
 
 [dependencies]

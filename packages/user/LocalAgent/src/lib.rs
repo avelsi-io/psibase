@@ -104,79 +104,11 @@ pub const NOTICE: u32 = 2;
 
 // ---------------------------------------------------------------- node access
 
-#[derive(Deserialize)]
-struct ListenSpec {
-    protocol: String,
-    path: Option<String>,
-    address: Option<String>,
-    port: Option<u16>,
-}
-#[derive(Deserialize)]
-struct HostSettings {
-    #[serde(default)]
-    listen: Vec<ListenSpec>,
-}
-#[derive(Deserialize)]
-struct HostFile {
-    host: HostSettings,
-}
-
-/// The node's own HTTP listener. Prefers a unix socket; a wildcard TCP address
-/// connects over loopback. Reading the host configuration requires the
-/// `isPrivileged` flag.
+/// The node's own HTTP listener
 pub fn node_endpoint() -> Result<SocketEndpoint, String> {
-    let row: Option<HostConfigRow> = sub(|| {
-        let db = KvHandle::new(DbId::NativeSession, &[], KvMode::Read);
-        kv_get::<HostConfigRow, _>(&db, &(HOST_CONFIG_TABLE, NATIVE_TABLE_PRIMARY_INDEX))
-            .ok()
-            .flatten()
-    });
-    let row = row.ok_or("node host config is not set")?;
-    let file: HostFile = serde_json::from_str(&row.config).map_err(|e| e.to_string())?;
-    let listen = file.host.listen;
-    if let Some(local) = listen.iter().find(|l| l.protocol == "local") {
-        return Ok(SocketEndpoint::LocalEndpoint(LocalEndpoint {
-            path: local.path.clone().ok_or("local listener has no path")?,
-        }));
-    }
-    let http = listen
-        .iter()
-        .find(|l| l.protocol == "http")
-        .ok_or("node has no unix socket or http listener")?;
-    let port = http.port.ok_or("http listener has no port")?;
-    let address: std::net::IpAddr = http
-        .address
-        .as_deref()
-        .unwrap_or("0.0.0.0")
-        .parse()
-        .map_err(|_| "invalid listen address")?;
-    Ok(match address {
-        std::net::IpAddr::V4(v4) => {
-            let v4 = if v4.is_unspecified() {
-                std::net::Ipv4Addr::LOCALHOST
-            } else {
-                v4
-            };
-            SocketEndpoint::IPV4Endpoint(IPV4Endpoint {
-                address: IPV4Address { bytes: v4.octets() },
-                port,
-            })
-        }
-        std::net::IpAddr::V6(v6) => {
-            let v6 = if v6.is_unspecified() {
-                std::net::Ipv6Addr::LOCALHOST
-            } else {
-                v6
-            };
-            SocketEndpoint::IPV6Endpoint(IPV6Endpoint {
-                address: IPV6Address {
-                    bytes: v6.octets(),
-                    zone: 0,
-                },
-                port,
-            })
-        }
-    })
+    x_http::Wrapper::call()
+        .nodeEndpoint()
+        .ok_or_else(|| "this node has no unix socket or http listener".into())
 }
 
 /// The node's first configured host, e.g. `psibase.localhost`
