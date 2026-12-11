@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { CopyButton } from "@shared/components/copy-button";
 import { DownloadKeyFileButton } from "@shared/components/download-key-file-button";
@@ -20,9 +20,20 @@ import { Label } from "@shared/shadcn/ui/label";
 interface SaveKeyStepProps {
     /** Name of the newly created/claimed account. */
     accountName: string;
-    /** The account's private key, base64 encoded. */
+    /** The account's private key, base64 encoded, or the key text when `keyFile` is given. */
     keyB64: string;
     onContinue: () => void;
+    /**
+     * For a key that is not the account's sign-in key: the file the download
+     * button saves, and texts that replace the account wording.
+     */
+    keyFile?: { filename: string; content: string };
+    title?: ReactNode;
+    description?: ReactNode;
+    keyLabel?: string;
+    acknowledgement?: ReactNode;
+    /** Shown above the key, e.g. a choice of encoding */
+    children?: ReactNode;
     /** Extra classes for the content area (e.g. "px-0" inside a dialog). */
     contentClassName?: string;
     /** Extra classes for the footer area (e.g. "px-0" inside a dialog). */
@@ -37,10 +48,18 @@ export const SaveKeyStep = ({
     accountName,
     keyB64,
     onContinue,
+    keyFile,
+    title,
+    description,
+    keyLabel = "Private Key",
+    acknowledgement,
+    children,
     contentClassName,
     footerClassName,
 }: SaveKeyStepProps) => {
-    const { data: networkName } = useBranding();
+    const { data: networkName } = useBranding({
+        enabled: !title || !description || !acknowledgement,
+    });
     const [showPassword, setShowPassword] = useState(false);
     const [acknowledged, setAcknowledged] = useState(false);
 
@@ -51,19 +70,28 @@ export const SaveKeyStep = ({
             >
                 <div>
                     <CardTitle className="text-3xl font-normal">
-                        Secure your {networkName} account
+                        {title ?? <>Secure your {networkName} account</>}
                     </CardTitle>
                     <CardDescription>
-                        Your <span className="font-semibold">Private Key</span>{" "}
-                        serves as your account password allowing you to sign
-                        into your account from any browser or device.{" "}
-                        <span className="font-semibold">
-                            Store it safely and securely
-                        </span>
-                        , as it cannot be recovered if you lose it.
+                        {description ?? (
+                            <>
+                                Your{" "}
+                                <span className="font-semibold">
+                                    Private Key
+                                </span>{" "}
+                                serves as your account password allowing you
+                                to sign into your account from any browser or
+                                device.{" "}
+                                <span className="font-semibold">
+                                    Store it safely and securely
+                                </span>
+                                , as it cannot be recovered if you lose it.
+                            </>
+                        )}
                     </CardDescription>
                 </div>
                 <div className="flex flex-col gap-4">
+                    {children}
                     <div className="flex flex-col gap-2">
                         <Label>Account Name</Label>
                         <div className="mb-2 flex gap-2">
@@ -82,7 +110,7 @@ export const SaveKeyStep = ({
                                 </div>
                             </div>
                         </div>
-                        <Label>Private Key</Label>
+                        <Label>{keyLabel}</Label>
                         <div className="flex gap-2">
                             <div className="relative flex-1">
                                 <Input
@@ -100,8 +128,14 @@ export const SaveKeyStep = ({
                                         }
                                     />
                                     <DownloadKeyFileButton
-                                        pemContent={b64ToPem(keyB64)}
-                                        filename={`${accountName}.pem`}
+                                        pemContent={
+                                            keyFile?.content ??
+                                            b64ToPem(keyB64)
+                                        }
+                                        filename={
+                                            keyFile?.filename ??
+                                            `${accountName}.pem`
+                                        }
                                     />
                                     <CopyButton
                                         text={keyB64}
@@ -126,9 +160,13 @@ export const SaveKeyStep = ({
                                 Do not lose this!
                             </p>
                             <p className="text-muted-foreground text-sm">
-                                I understand that if I lose my private key, I
-                                may permanently lose access to my {networkName}{" "}
-                                account.
+                                {acknowledgement ?? (
+                                    <>
+                                        I understand that if I lose my private
+                                        key, I may permanently lose access to
+                                        my {networkName} account.
+                                    </>
+                                )}
                             </p>
                         </div>
                     </Label>
