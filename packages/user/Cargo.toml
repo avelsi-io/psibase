@@ -76,7 +76,13 @@ members = [
     "Signing/core",
     "Signing/service",
     "Signing/query-service",
+    "BtcBridge",
     "BtcBridge/core",
+    "BtcBridge/service",
+    "BtcBridge/query-service",
+    "BtcBridge/plugin",
+    "BtcRelay/service",
+    "BtcRelay/plugin",
 ]
 
 exclude = [

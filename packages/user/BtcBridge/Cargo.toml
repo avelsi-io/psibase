@@ -1,0 +1,41 @@
+[package]
+name = "btcbridge-pkg"
+description = "Bitcoin SPV relay and deterministic 2-of-3 custody bridge"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "BtcBridge"
+services = ["btcrelay", "btcbridge"]
+
+[package.metadata.psibase.dependencies]
+Signing = "0.29.0"
+Events = "0.29.0"
+Host = "0.29.0"
+Accounts = "0.29.0"
+Supervisor = "0.29.0"
+WebCrypto = "0.29.0"
+Homepage = "0.29.0"
+AuthSig = "0.29.0"
+Profiles = "0.29.0"
+Permissions = "0.29.0"
+Tokens = "0.29.0"
+Nft = "0.29.0"
+HttpServer = "0.29.0"
+Transact = "0.29.0"
+Sites = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+btcbridge-plugin = { path = "plugin", version = "0.29.0" }
+btcrelay-plugin = { path = "../BtcRelay/plugin", version = "0.29.0" }
+btcrelay = { path = "../BtcRelay/service", version = "0.29.0" }
+btcbridge = { path = "service", version = "0.29.0" }
+r-btcbridge = { path = "query-service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

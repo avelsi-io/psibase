@@ -1,0 +1,19 @@
+[package]
+name = "r-btcbridge"
+description = "RPC service for btcbridge"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psibase.workspace = true
+psibase_service.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+btcbridge = { path = "../service", version = "0.29.0" }
+btcrelay = { path = "../../BtcRelay/service", version = "0.29.0" }
+btcbridge-core = { path = "../core", version = "0.29.0" }
+signing = { path = "../../Signing/service", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true
