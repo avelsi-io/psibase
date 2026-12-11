@@ -771,9 +771,37 @@ pub fn claim_actions(account: AccountNumber, key: &str) -> Result<Vec<Action>, S
 
 // ---------------------------------------------------------------- HTTP serving
 
-/// Rejects requests from anyone but a node administrator
+/// Rejects requests from anyone but a node administrator. x-admin accepts any
+/// request from loopback, so this also refuses what a web page on another
+/// origin can send from the administrator's browser: a state-changing request
+/// must be JSON, which such a page cannot send without a CORS preflight, and
+/// its `Origin`, if any, must be this service's site or x-admin's.
 pub fn check_admin(req: &HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+    if req.method != "GET" && req.method != "HEAD" {
+        if let Some(origin) = req.get_header("origin") {
+            if !trusted_origin(req, origin) {
+                return Some(error_reply(403, "Cross-origin request refused"));
+            }
+        }
+        if req.contentType != "application/json" {
+            return Some(error_reply(415, "Content-Type must be application/json"));
+        }
+    }
     x_admin::Wrapper::call().checkAuth(req.clone(), socket)
+}
+
+fn trusted_origin(req: &HttpRequest, origin: &str) -> bool {
+    let Some(authority) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = req.get_header("host").unwrap_or(&req.host);
+    let Some(root) = host.strip_prefix(&format!("{}.", get_service())) else {
+        return false;
+    };
+    authority == host || authority == format!("x-admin.{root}")
 }
 
 pub fn json_reply<T: Serialize>(status: u16, value: &T) -> HttpReply {
