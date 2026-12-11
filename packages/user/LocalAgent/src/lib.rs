@@ -32,8 +32,13 @@ const TIMER: &str = "agent/timer";
 const STATUS: &str = "agent/status";
 const CACHE: &str = "agent/cache/";
 const DETACHED: &str = "agent/detached/";
+const BACKOFF: &str = "agent/backoff";
 const LOG_LIMIT: usize = 40;
 const RUN_TIMEOUT_US: i64 = 10 * 60 * 1_000_000;
+/// Larger replies from external sources are refused
+pub const MAX_REPLY_BYTES: usize = 4 << 20;
+/// After throttled runs the interval doubles, up to this many times
+const MAX_BACKOFF: u32 = 5;
 
 /// Key/value storage under the service's own prefix, JSON encoded.
 /// Every function must be called inside `subjective_tx!`.
@@ -153,7 +158,8 @@ impl Reply {
     pub fn ok(&self, what: &str) -> Result<&str, String> {
         match self.status {
             200..=299 => Ok(&self.body),
-            0 => Err(format!("{what}: no reply")),
+            0 if self.body.is_empty() => Err(format!("{what}: no reply")),
+            0 => Err(format!("{what}: {}", self.body)),
             s => Err(format!("{what}: HTTP {s}: {}", truncate(&self.body, 300))),
         }
     }
@@ -329,6 +335,9 @@ struct Pending {
     /// Logged with the outcome of a push
     #[serde(default)]
     label: String,
+    /// A request to a source other than this node
+    #[serde(default)]
+    external: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -339,6 +348,9 @@ struct RunState {
     fetches: u32,
     pushes: u32,
     pending: Option<Pending>,
+    /// An external source answered 429 or 5xx during the run
+    #[serde(default)]
+    throttled: bool,
 }
 
 pub struct Run {
@@ -377,6 +389,7 @@ impl Run {
             key,
             push: false,
             label: String::new(),
+            external: !req.node,
         });
         let state = self.state.clone();
         sub(|| {
@@ -424,6 +437,7 @@ impl Run {
             key,
             push: true,
             label: label.to_string(),
+            external: false,
         });
         let state = self.state.clone();
         sub(|| {
@@ -442,11 +456,15 @@ fn load_run() -> RunState {
 fn finish(error: Option<String>) {
     let now = wall_now();
     let mut changed = None;
+    let mut backoff = 0;
     sub(|| {
         let mut run = store::get::<RunState>(SESSION, RUN).unwrap_or_default();
         run.active = false;
         run.pending = None;
         store::put(SESSION, RUN, &run);
+        let level: u32 = store::get(SESSION, BACKOFF).unwrap_or(0);
+        backoff = if run.throttled { (level + 1).min(MAX_BACKOFF) } else { 0 };
+        store::put(SESSION, BACKOFF, &backoff);
         let mut s = store::get::<Status>(SUBJECTIVE, STATUS).unwrap_or_default();
         s.last_end = now;
         changed = None;
@@ -468,6 +486,12 @@ fn finish(error: Option<String>) {
     });
     if let Some(e) = changed {
         log(WARNING, e);
+    }
+    if backoff > 0 {
+        note(format!(
+            "the source is throttling or failing; polling {}x less often",
+            1u32 << backoff
+        ));
     }
 }
 
@@ -510,7 +534,8 @@ pub fn tick(
         sub(|| { store::remove(SESSION, TIMER) });
         return;
     }
-    schedule(interval_secs.max(1));
+    let backoff: u32 = sub(|| { store::get(SESSION, BACKOFF).unwrap_or(0) });
+    schedule(interval_secs.max(1).saturating_mul(1 << backoff));
     let state = load_run();
     if state.active {
         if mono_now() - state.started < RUN_TIMEOUT_US {
@@ -574,12 +599,19 @@ pub fn on_reply(
                     run.epoch += 1;
                 } else {
                     let r = match &reply {
+                        Some(r) if p.external && r.body.0.len() > MAX_REPLY_BYTES => Reply {
+                            status: 0,
+                            body: format!("reply exceeds {MAX_REPLY_BYTES} bytes"),
+                        },
                         Some(r) => Reply {
                             status: r.status,
                             body: String::from_utf8_lossy(&r.body.0).into_owned(),
                         },
                         None => Reply { status: 0, body: String::new() },
                     };
+                    if p.external && (r.status == 429 || r.status >= 500) {
+                        run.throttled = true;
+                    }
                     store::put(SESSION, &p.key, &r);
                 }
                 store::put(SESSION, RUN, &run);

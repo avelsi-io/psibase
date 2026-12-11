@@ -27,11 +27,24 @@ mod service {
     const BRIDGE: &str = "btcbridge";
     const RELAY: &str = "btcrelay";
     const LIMITS: Limits = Limits {
-        fetches: 400,
+        fetches: 250,
         pushes: 24,
     };
-    /// Headers relayed per run; the next run continues
-    const MAX_HEADERS: u64 = 512;
+    /// Headers relayed per run; the next run continues. Esplora needs two to
+    /// five requests per header, Bitcoin Core two per 32.
+    fn max_headers(kind: &Kind) -> u64 {
+        match kind {
+            Kind::Core => 512,
+            Kind::Esplora => 32,
+        }
+    }
+    /// Public Esplora servers rate-limit
+    fn default_interval(kind: &Kind) -> u32 {
+        match kind {
+            Kind::Core => 10,
+            Kind::Esplora => 60,
+        }
+    }
     /// Bitcoin block timestamps may run up to two hours ahead of real time
     const TIME_SLACK: u64 = 2 * 60 * 60;
 
@@ -48,7 +61,7 @@ mod service {
         fn default() -> Self {
             Config {
                 enabled: false,
-                interval_secs: 10,
+                interval_secs: default_interval(&Kind::Core),
                 source: None,
                 account: None,
                 pubkey: None,
@@ -63,6 +76,11 @@ mod service {
     struct Scan {
         after: u32,
         sweep_started: u64,
+        /// Counts full sweeps. A deposit's `proven/` marker holds the last
+        /// sweep that listed it, and goes when a sweep does not: its outputs
+        /// were spent.
+        #[serde(default)]
+        sweep: u64,
         run: i64,
         before: Option<Box<Scan>>,
     }
@@ -194,7 +212,7 @@ mod service {
             }
             common -= 1;
         }
-        let end = height.min(common + MAX_HEADERS) + 1;
+        let end = height.min(common + max_headers(&cx.src.kind)) + 1;
         if network == "signet" {
             // A signet header is accepted only with its block-signature proof
             // (BIP 325): the raw coinbase and its Merkle branch. 16 per action.
@@ -224,13 +242,16 @@ mod service {
 
     // ------------------------------------------------------------ deposits
 
-    fn prove_deposit(cx: &mut Ctx, txid: &str) -> Step<()> {
+    fn prove_deposit(cx: &mut Ctx, txid: &str, sweep: u64) -> Step<()> {
         let proven_key = format!("proven/{txid}");
-        if get::<bool>(&proven_key) {
+        if let Some(seen) = get::<Option<u64>>(&proven_key) {
+            if seen != sweep {
+                put(&proven_key, &sweep);
+            }
             return Ok(());
         }
         if !cx.node(format!("/explorer/transaction?txid={txid}"))?.is_null() {
-            put(&proven_key, &true);
+            put(&proven_key, &sweep);
             return Ok(());
         }
         let p = cx.src.proof(cx.run, txid)?;
@@ -256,7 +277,7 @@ mod service {
             }
         }
         if settled {
-            put(&proven_key, &true);
+            put(&proven_key, &sweep);
         }
         Ok(())
     }
@@ -302,17 +323,26 @@ mod service {
             }
             let tip = cx.src.tip_height(cx.run)?;
             for txid in cx.src.deposits(cx.run, &addresses, required, tip)? {
-                prove_deposit(cx, &txid)?;
+                prove_deposit(cx, &txid, scan.sweep)?;
             }
         }
         let now = agent::wall_now();
         let mut next = Scan {
             after: page["next"].as_u64().unwrap_or(0) as u32,
             sweep_started: if scan.after == 0 { now } else { scan.sweep_started },
+            sweep: scan.sweep,
             run: id,
             before: Some(Box::new(scan.clone())),
         };
         if page["next"].is_null() {
+            sub(|| {
+                for key in store::keys(SUBJECTIVE, "proven/") {
+                    if store::get::<u64>(SUBJECTIVE, &key).is_none_or(|seen| seen < scan.sweep) {
+                        store::remove(SUBJECTIVE, &key);
+                    }
+                }
+            });
+            next.sweep += 1;
             // A full sweep finished: addresses not yet imported were registered after it began
             let mut wallet: Wallet = get("wallet");
             wallet.safe_since = Some(next.sweep_started);
@@ -462,7 +492,23 @@ mod service {
         let required = num(field(&state, "relay")?, "required")?;
         let tip = cx.src.tip_height(cx.run)?;
         let active: Vec<Value> = rows(&state["batches"], |b| b["status"].as_u64() == Some(0)).cloned().collect();
-        progress(|p| p.active_batches = active.iter().filter_map(|b| b["id"].as_u64()).map(|i| i as u32).collect());
+        let active_ids: Vec<u64> = active.iter().filter_map(|b| b["id"].as_u64()).collect();
+        progress(|p| p.active_batches = active_ids.iter().map(|i| *i as u32).collect());
+        // The markers of finished batches are no longer needed
+        let mut live = Vec::new();
+        for r in rows(&state["revisions"], |r| r["batch"].as_u64().is_some_and(|b| active_ids.contains(&b))) {
+            let plan: Value = serde_json::from_str(text(r, "plan")?).map_err(|e| format!("revision plan: {e}"))?;
+            live.push(text(&plan, "txid")?.to_string());
+        }
+        sub(|| {
+            for prefix in ["watched/", "broadcast/"] {
+                for key in store::keys(SUBJECTIVE, prefix) {
+                    if !live.iter().any(|t| key[prefix.len()..] == *t) {
+                        store::remove(SUBJECTIVE, &key);
+                    }
+                }
+            }
+        });
         for b in &active {
             match drive_batch(cx, &state, b, required, tip) {
                 Err(Stop::Fail(e)) => cx.errors.push(e),
@@ -595,6 +641,9 @@ mod service {
                 source::validate_url(&body.url).map_err(|e| bad(&e))?;
                 let mut c = config();
                 let old = c.source.take();
+                if old.as_ref().is_none_or(|s| s.kind != body.kind) {
+                    c.interval_secs = default_interval(&body.kind);
+                }
                 let wallet = body.wallet.unwrap_or_else(|| "btcbridge".into());
                 if body.kind == Kind::Core && (wallet.is_empty() || !wallet.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
                     return Err(bad("wallet name may contain letters, digits, - and _"));

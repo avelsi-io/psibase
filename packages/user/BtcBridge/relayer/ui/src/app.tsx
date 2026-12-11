@@ -243,6 +243,12 @@ export default function App() {
                             Save
                         </Button>
                     </div>
+                    <p className="text-muted-foreground text-sm">
+                        Choosing a source type sets the interval to its default: 60 seconds for
+                        Esplora, whose public servers rate-limit, and 10 seconds for Bitcoin
+                        Core. A source that answers 429 or 5xx doubles the interval, up to 32
+                        times, until a run succeeds without it.
+                    </p>
                     <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
                         <span>Network</span>
                         <span>{p.network || "unknown"}</span>
