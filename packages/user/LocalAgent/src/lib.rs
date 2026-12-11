@@ -676,14 +676,18 @@ pub fn new_key() -> String {
         .unwrap_or_default()
 }
 
-/// Actions that make an `auth-any` account use `key`: auth-any accepts the
-/// unsigned transaction, and afterwards only `key` can act for the account.
+/// Actions that make `account` use `key`. An `auth-any` account accepts the
+/// unsigned transaction; an `auth-sig` account needs its current key in x-keys.
+/// Each action is authorized as the account is when it runs, so an `auth-sig`
+/// account only changes its key: after `setKey`, the old key could not
+/// authorize `setAuthServ`.
 pub fn claim_actions(account: AccountNumber, key: &str) -> Result<Vec<Action>, String> {
     let key: auth_sig::SubjectPublicKeyInfo = key.parse().map_err(|e: anyhow::Error| e.to_string())?;
-    Ok(vec![
-        auth_sig::Wrapper::pack_from(account).setKey(key),
-        services::accounts::Wrapper::pack_from(account).setAuthServ(auth_sig::SERVICE),
-    ])
+    let mut actions = vec![auth_sig::Wrapper::pack_from(account).setKey(key)];
+    if services::accounts::Wrapper::call().getAuthOf(account) != auth_sig::SERVICE {
+        actions.push(services::accounts::Wrapper::pack_from(account).setAuthServ(auth_sig::SERVICE));
+    }
+    Ok(actions)
 }
 
 // ---------------------------------------------------------------- HTTP serving
