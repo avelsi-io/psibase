@@ -281,6 +281,16 @@ then initialize in order: `signhash.init`, `btcbridge.createKeys`, each
 provider's `publishKey`, `btcrelay.init`, `btcbridge.init` and
 `btcbridge.setDepFees`.
 
+Install BtcBridge with `psibase install`: the Config app installs a package in
+one open transaction, which is limited to 1 MiB, and BtcBridge exceeds it.
+Each node operator installs the local `XSignHash` (signing providers) and
+`XBtcRelayer` (relayer) packages from x-admin. The bridge's administration page,
+`/admin`, proposes every initialization step as the bridge's owner, including
+`signhash.init`; each provider pins the deployment identity it shows in
+x-signhash before enabling it. The page limits the relay's checkpoint context
+to 1,000 headers: larger contexts are accepted by `btcrelay.init`, but the node
+runs out of memory replying to the proposing transaction.
+
 The bridge plugin exposes a bounded allowlist and only permits token settlement
 with `btcbridge` using the configured bridge token. It does not expose deployment,
 key-administration, arbitrary sender, or arbitrary token-transfer operations.
@@ -379,7 +389,12 @@ chain into one snapshot; changing UTXO status can change status-filtered pages.
 
 ## Independent public coordinator
 
-A relayer is a separate public proof and broadcast process (not in this tree).
+A relayer is a separate public proof and broadcast process: `XBtcRelayer`, a
+node-local service configured at `x-btcrelay`, or the bridge page itself while
+"Help coordinate" is on. It reads Bitcoin from Bitcoin Core (JSON-RPC, with a
+watch-only wallet) or an Esplora API. A shared public Esplora such as
+mempool.space may rate-limit busy clients and the relayer does not back off, so
+poll it every 60 seconds rather than the default 10.
 It scans a bounded page of public deposit addresses, publishes confirmed
 deposits, coordinates deterministic signing requests, broadcasts signed
 withdrawals, and posts confirmed completion proofs. It never holds Bitcoin
