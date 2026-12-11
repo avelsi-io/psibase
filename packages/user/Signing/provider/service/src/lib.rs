@@ -1,7 +1,9 @@
 //! Node-local signing provider for `signhash`.
 //!
-//! Hosts provider identities on this node. Each has a custody seed that never
-//! leaves this service's subjective database, and an x-keys key that signs
+//! Hosts provider identities on this node. Each has a custody key, a BIP32
+//! master extended private key that this service shows once, when it creates
+//! the provider, so the operator can back it up. It is never returned again.
+//! Each also has an x-keys key that signs
 //! the provider account's `publishKey` and `publishSig` transactions. Work is
 //! taken only from requests this node's consensus reports as irreversible.
 pub mod work;
@@ -45,16 +47,31 @@ mod service {
         }
     }
 
-    /// A provider identity hosted on this node. `seed` is the custody secret.
-    /// `deployment` is set once: the custody key serves one signing deployment.
+    /// A provider identity hosted on this node. `master` is the custody secret,
+    /// `xprv` encoded. `deployment` is set once: the custody key serves one
+    /// signing deployment.
     #[derive(Clone, Debug, Serialize, Deserialize)]
     struct Provider {
         account: AccountNumber,
+        #[serde(default)]
+        master: String,
+        /// The hex seed of providers created before `master`; replaced on load
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         seed: String,
         pubkey: String,
         deployment: Option<String>,
         enabled: bool,
         created: u64,
+        /// Whether the operator confirmed the backup of the custody key. None
+        /// for providers created before backups: their key cannot be exported.
+        #[serde(default)]
+        backed_up: Option<bool>,
+        /// Restored from a backup. It may be enabled only once the roots the
+        /// provider published before are found to derive from the restored key.
+        #[serde(default)]
+        restored: bool,
+        #[serde(default)]
+        verified: bool,
     }
 
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -75,11 +92,21 @@ mod service {
     fn config() -> Config {
         sub(|| { store::get::<Config>(SUBJECTIVE, "config").unwrap_or_default() })
     }
+    /// Reads a provider, moving a legacy seed to its master key
+    fn load(key: &str) -> Option<Provider> {
+        let mut p = store::get::<Provider>(SUBJECTIVE, key)?;
+        if p.master.is_empty() {
+            p.master = signing_core::master_from_seed(&p.seed).ok()?;
+            p.seed.clear();
+            store::put(SUBJECTIVE, key, &p);
+        }
+        Some(p)
+    }
     fn providers() -> Vec<Provider> {
         sub(|| {
             store::keys(SUBJECTIVE, "provider/")
                 .iter()
-                .filter_map(|k| store::get::<Provider>(SUBJECTIVE, k))
+                .filter_map(|k| load(k))
                 .collect::<Vec<_>>()
         })
     }
@@ -138,6 +165,9 @@ mod service {
             s.checked = agent::wall_now();
             s.chain_deployment = chain.clone();
         });
+        if p.restored && !p.verified {
+            verify_restored(run, p, chain.as_deref())?;
+        }
         if !p.enabled {
             return Ok(());
         }
@@ -149,7 +179,7 @@ mod service {
         let w = work::plan(
             &snapshot,
             &account.to_string(),
-            &p.seed,
+            &p.master,
             pinned,
             agent::wall_now(),
             BATCH,
@@ -195,6 +225,39 @@ mod service {
         );
         run.push(actions, &label)?
             .map_err(|e| format!("publication failed: {e}").into())
+    }
+
+    /// Checks every root the provider published against the restored key
+    fn verify_restored(run: &mut Run, p: &Provider, chain: Option<&str>) -> Step<()> {
+        let pinned = p.deployment.as_deref().ok_or("restored without a deployment")?;
+        if chain != Some(pinned) {
+            return Err(format!(
+                "Cannot verify the restored key: the chain's signing deployment is {}, not {pinned}",
+                chain.unwrap_or("unknown")
+            )
+            .into());
+        }
+        let mut after = 0;
+        let mut checked = 0;
+        loop {
+            let page = run
+                .http(Request::node_get(
+                    SIGNHASH,
+                    format!("/keys?provider={}&after={after}", p.account),
+                ))?
+                .json("signhash keys")?;
+            checked += work::check_roots(&p.master, agent::list(&page, "keys")?)?;
+            match page["next"].as_u64() {
+                Some(next) => after = next,
+                None => break,
+            }
+        }
+        modify(p.account, |p| p.verified = true);
+        agent::note(format!(
+            "{}: the restored key derives all {checked} published roots",
+            p.account
+        ));
+        Ok(())
     }
 
     fn drive(run: &mut Run) -> Step<()> {
@@ -262,6 +325,25 @@ mod service {
         account: AccountNumber,
         enabled: bool,
     }
+    #[derive(Deserialize)]
+    struct ConfirmBody {
+        account: AccountNumber,
+        key: String,
+    }
+    #[derive(Deserialize)]
+    struct RestoreBody {
+        account: AccountNumber,
+        key: String,
+        deployment: String,
+    }
+
+    fn valid_deployment(deployment: &str) -> Result<String, HttpReply> {
+        let deployment = deployment.trim().to_lowercase();
+        if deployment.len() != 64 || !deployment.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(agent::error_reply(400, "deployment must be 32-byte hex"));
+        }
+        Ok(deployment)
+    }
 
     fn status_json() -> Value {
         let c = config();
@@ -273,7 +355,8 @@ mod service {
                 });
                 json!({
                     "account": p.account, "pubkey": p.pubkey, "deployment": p.deployment,
-                    "enabled": p.enabled, "created": p.created, "status": s,
+                    "enabled": p.enabled, "created": p.created, "backed_up": p.backed_up,
+                    "restored": p.restored, "verified": p.verified, "status": s,
                 })
             })
             .collect();
@@ -286,11 +369,20 @@ mod service {
     }
 
     fn find(account: AccountNumber) -> Result<Provider, HttpReply> {
-        sub(|| { store::get::<Provider>(SUBJECTIVE, &provider_key(account)) })
+        sub(|| load(&provider_key(account)))
             .ok_or_else(|| agent::error_reply(404, "Unknown provider"))
     }
     fn save(p: &Provider) {
         sub(|| { store::put(SUBJECTIVE, &provider_key(p.account), p) })
+    }
+    fn modify(account: AccountNumber, f: impl Fn(&mut Provider)) {
+        let key = provider_key(account);
+        sub(|| {
+            if let Some(mut p) = load(&key) {
+                f(&mut p);
+                store::put(SUBJECTIVE, &key, &p);
+            }
+        })
     }
 
     fn api(req: &HttpRequest, path: &str) -> Result<HttpReply, HttpReply> {
@@ -320,24 +412,86 @@ mod service {
                 if find(body.account).is_ok() {
                     return Err(agent::error_reply(409, "Provider already exists"));
                 }
+                let entropy: [u8; 32] = random_bytes(32).try_into().unwrap();
+                let master = signing_core::new_master(&entropy)
+                    .map_err(|e| agent::error_reply(500, &e))?;
                 let p = Provider {
                     account: body.account,
-                    seed: hex::encode(random_bytes(32)),
+                    master,
+                    seed: String::new(),
                     pubkey: agent::new_key(),
                     deployment: None,
                     enabled: false,
                     created: agent::wall_now(),
+                    backed_up: Some(false),
+                    restored: false,
+                    verified: false,
                 };
                 save(&p);
-                agent::note(format!("{}: custody seed and account key created", p.account));
+                agent::note(format!("{}: custody key and account key created", p.account));
+                // The only reply that carries the custody key
+                let tprv = signing_core::encode_master(&p.master, true)
+                    .map_err(|e| agent::error_reply(500, &e))?;
+                let mut reply = status_json();
+                reply["backup"] = json!({"account": p.account, "xprv": p.master, "tprv": tprv});
+                Ok(agent::json_reply(200, &reply))
+            }
+            ("POST", "/api/providers/confirm") => {
+                let body: ConfirmBody = agent::parse_body(req)?;
+                let p = find(body.account)?;
+                if p.backed_up != Some(false) {
+                    return Err(agent::error_reply(409, "This provider has no backup to confirm"));
+                }
+                if signing_core::normalize_master(&body.key).ok() != Some(p.master.clone()) {
+                    return Err(agent::error_reply(400, "This is not the provider's custody key"));
+                }
+                modify(p.account, |p| p.backed_up = Some(true));
+                agent::note(format!("{}: custody key backup confirmed", p.account));
+                Ok(agent::json_reply(200, &status_json()))
+            }
+            ("POST", "/api/providers/restore") => {
+                let body: RestoreBody = agent::parse_body(req)?;
+                if find(body.account).is_ok() {
+                    return Err(agent::error_reply(409, "Provider already exists"));
+                }
+                let master = signing_core::normalize_master(&body.key)
+                    .map_err(|e| agent::error_reply(400, &e))?;
+                let deployment = valid_deployment(&body.deployment)?;
+                let p = Provider {
+                    account: body.account,
+                    master,
+                    seed: String::new(),
+                    pubkey: agent::new_key(),
+                    deployment: Some(deployment.clone()),
+                    enabled: false,
+                    created: agent::wall_now(),
+                    backed_up: Some(true),
+                    restored: true,
+                    verified: false,
+                };
+                save(&p);
+                agent::note(format!(
+                    "{}: custody key restored for deployment {deployment}; verifying it against the published roots",
+                    p.account
+                ));
+                Ok(agent::json_reply(200, &status_json()))
+            }
+            ("POST", "/api/providers/delete") => {
+                let body: AccountBody = agent::parse_body(req)?;
+                let p = find(body.account)?;
+                if p.enabled {
+                    return Err(agent::error_reply(409, "Disable the provider first"));
+                }
+                sub(|| {
+                    store::remove(SUBJECTIVE, &provider_key(p.account));
+                    store::remove(SUBJECTIVE, &status_key(p.account));
+                });
+                agent::note(format!("{}: provider and custody key deleted from this node", p.account));
                 Ok(agent::json_reply(200, &status_json()))
             }
             ("POST", "/api/providers/pin") => {
                 let body: PinBody = agent::parse_body(req)?;
-                let deployment = body.deployment.to_lowercase();
-                if deployment.len() != 64 || !deployment.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err(agent::error_reply(400, "deployment must be 32-byte hex"));
-                }
+                let deployment = valid_deployment(&body.deployment)?;
                 let mut p = find(body.account)?;
                 if let Some(pinned) = &p.deployment {
                     return Err(agent::error_reply(
@@ -353,8 +507,19 @@ mod service {
             ("POST", "/api/providers/enable") => {
                 let body: EnableBody = agent::parse_body(req)?;
                 let mut p = find(body.account)?;
-                if body.enabled && p.deployment.is_none() {
-                    return Err(agent::error_reply(409, "Pin a deployment first"));
+                if body.enabled {
+                    if p.deployment.is_none() {
+                        return Err(agent::error_reply(409, "Pin a deployment first"));
+                    }
+                    if p.backed_up == Some(false) {
+                        return Err(agent::error_reply(409, "Confirm the custody key backup first"));
+                    }
+                    if p.restored && !p.verified {
+                        return Err(agent::error_reply(
+                            409,
+                            "The restored key is not verified yet: enable the signing loop and wait for the check against the published roots",
+                        ));
+                    }
                 }
                 p.enabled = body.enabled;
                 save(&p);

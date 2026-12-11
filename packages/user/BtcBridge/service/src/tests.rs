@@ -35,7 +35,7 @@ mod tests {
     const START: i64 = 1_800_000_000;
 
     fn seed(provider: usize) -> String {
-        format!("{:02x}", provider + 1).repeat(32)
+        signing_core::master_from_seed(&format!("{:02x}", provider + 1).repeat(32)).unwrap()
     }
 
     /// The Bitcoin side: a regtest chain mined by the test, relayed header by header.

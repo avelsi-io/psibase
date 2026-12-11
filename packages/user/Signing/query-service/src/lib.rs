@@ -56,6 +56,31 @@ pub mod service {
                 headers,
             });
         }
+        if request.method == "GET" && request.path() == "/keys" {
+            // Every key of a provider, in pages: a restored provider checks the
+            // roots it published before
+            let query = request.query();
+            let provider: AccountNumber = query.get("provider")?.parse().ok()?;
+            let after: u32 = query.get("after").map_or(Some(0), |a| a.parse().ok())?;
+            const PAGE: usize = 100;
+            let mut keys: Vec<_> = KeyTable::read()
+                .get_index_by_provider()
+                .range((provider, after.saturating_add(1))..=(provider, u32::MAX))
+                .take(PAGE + 1)
+                .collect();
+            let next = (keys.len() > PAGE).then(|| keys[PAGE - 1].id);
+            keys.truncate(PAGE);
+            let body = serde_json::json!({"keys": keys, "next": next}).to_string();
+            return Some(HttpReply {
+                status: 200,
+                contentType: "application/json".into(),
+                body: body.into_bytes().into(),
+                headers: vec![HttpHeader {
+                    name: "Cache-Control".into(),
+                    value: "no-store".into(),
+                }],
+            });
+        }
         serve_action_templates::<signing::Wrapper>(&request)
             .or_else(|| serve_pack_action::<signing::Wrapper>(&request))
     }

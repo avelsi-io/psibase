@@ -52,3 +52,60 @@ request volume.
 A provider reads its queue from `/snapshot?provider=<account>` on `signhash`:
 the service configuration, the keys it must publish, and its pending hash
 requests with the block and commit numbers and chain time.
+
+## Custody key backup and restore
+
+A provider's custody key is its BIP32 master extended private key. Key ID `K`
+is the hardened branch `m/K'`, and its published root is the extended public key
+of `m/K'`. The key has two encodings that are the same key: `tprv` (test
+networks) and `xprv` (mainnet); the prefix only tells wallets which network it
+is for.
+
+x-signhash shows a new provider's custody key once, in the creation dialog of
+its administration page: save it (the masked field is offered to password
+managers, and it can be copied or downloaded as a file), then enter it again to
+confirm. The provider cannot be enabled until the backup is confirmed, and no
+API returns the key afterwards. Providers created before backups existed keep
+working, but their key cannot be exported.
+
+**Restore from backup** (on the same node after deleting the provider, or on
+another node): give the account, the `xprv` or `tprv`, and the signing
+deployment ID. The deployment is pinned for good. The restored provider can be
+enabled only after the signing loop has checked that the key derives every root
+the provider already published on chain (`signhash` query
+`/keys?provider=<account>`); a mismatch is refused. The restored provider has a
+new x-keys key: set the provider account's key to it (the page can do this
+itself while the account uses auth-any or while this node's x-keys holds the
+account's current key).
+
+A deployment pin cannot change. A provider for a new deployment needs a new
+custody key.
+
+### Recovery without the bridge
+
+Any two of the three custody keys, with the third provider's published root,
+can spend the bridge's custody outputs with a standard descriptor wallet, without
+Psibase. BTC Bridge's policy lists the three roots (`xpubs`, re-encoded for the
+network: `tpub` on signet and regtest) in signer order, and each signer's key ID
+is shown in the administration page's custody step (`/custody` on the bridge's
+query service). Custody scripts are P2WSH 2-of-3 `OP_CHECKMULTISIG` over keys
+sorted as BIP 67 does:
+
+- deposit address `i`: `wsh(sortedmulti(2, R1/0/i, R2/0/i, R3/0/i))`
+- change of batch `b`: `wsh(sortedmulti(2, R1/1/b, R2/1/b, R3/1/b))`
+
+where `Rn` is signer `n`'s root, i.e. `m/Kn'` of its custody key. In a
+descriptor wallet, replace two of the roots with the custody keys and their
+hardened branch. For example, with signers 1 and 2 restored:
+
+```
+wsh(sortedmulti(2,TPRV1/K1h/0/*,TPRV2/K2h/0/*,TPUB3/0/*))
+wsh(sortedmulti(2,TPRV1/K1h/1/*,TPRV2/K2h/1/*,TPUB3/1/*))
+```
+
+Import both with a range that covers the bridge's address count and batch IDs
+(Bitcoin Core: `importdescriptors` with checksums from `getdescriptorinfo`, and
+a `timestamp` before the bridge's first deposit); the wallet can then sign any
+custody output alone. Use `tprv`/`tpub` encodings on test networks and
+`xprv`/`xpub` on mainnet, as Bitcoin Core requires. This is an escape hatch:
+spending outside the bridge leaves its on-chain accounting behind.
