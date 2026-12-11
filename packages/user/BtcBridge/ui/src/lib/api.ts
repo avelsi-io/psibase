@@ -1,5 +1,7 @@
 import { siblingUrl } from "@psibase/common-lib";
 
+import type { SignerProvider } from "./signer-roots";
+
 import type {
     BatchDetail,
     BatchSummary,
@@ -79,6 +81,15 @@ export const bridge = {
         request<Page<DepositAddress>>(`/explorer/addresses${query({ limit: 25, ...p })}`),
     retired: (p: { cursor?: string | null; owner?: string; limit?: number }) =>
         request<Page<RetiredRequest>>(`/explorer/retired${query({ limit: 10, ...p })}`),
+};
+
+/// The providers this node's x-signhash hosts and the roots they would publish for `keys`.
+/// Fails when x-signhash does not run on this node.
+export const signer = {
+    roots: (keys: number[]) =>
+        request<{ providers: SignerProvider[] }>(
+            siblingUrl(null, "x-signhash", `/public/roots${query({ keys: keys.join(",") })}`),
+        ).then((r) => r.providers),
 };
 
 /// The signing service's configuration, from its query service on its own origin.

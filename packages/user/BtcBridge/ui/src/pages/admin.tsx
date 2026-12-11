@@ -7,7 +7,8 @@ import { PolicyStep } from "@/components/admin/policy-step";
 import { RelayStep } from "@/components/admin/relay-step";
 import { SigningStep } from "@/components/admin/signing-step";
 import { useBridge } from "@/hooks/use-bridge";
-import { bridge, signing } from "@/lib/api";
+import { bridge, signer, signing } from "@/lib/api";
+import { checkRoots } from "@/lib/signer-roots";
 import { isLive } from "@/lib/types";
 
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
@@ -33,6 +34,22 @@ export function Admin() {
     const s = snapshot.data;
     const keys = useMemo(() => custody.data?.keys ?? [], [custody.data]);
     const published = keys.length === 3 && keys.every((k) => k.public_root);
+    const keyIds = keys.map((k) => k.key);
+    // This node's signer, when it runs here, reports the roots its keys derive
+    const signerRoots = useQuery({
+        queryKey: ["x-signhash", "roots", keyIds],
+        queryFn: () => signer.roots(keyIds),
+        enabled: keyIds.length > 0,
+        retry: false,
+        refetchInterval: 10_000,
+    });
+    const rootChecks = useMemo(
+        () =>
+            signerRoots.isPending && keyIds.length
+                ? null
+                : checkRoots(keys, signerRoots.data ?? null, signingConfig.data?.deployment),
+        [keys, keyIds.length, signerRoots.data, signerRoots.isPending, signingConfig.data],
+    );
 
     if (snapshot.isPending || isUserPending) return <Skeleton className="h-64 w-full" />;
     if (!s) return <p className="text-destructive text-sm">{snapshot.error?.message}</p>;
@@ -56,9 +73,9 @@ export function Admin() {
                 )}
             </Alert>
             <SigningStep config={signingConfig.data} enabled={!!user} loading={signingConfig.isPending} />
-            <CustodyStep keys={keys} enabled={!!user} loading={custody.isPending} />
+            <CustodyStep keys={keys} checks={rootChecks} enabled={!!user} loading={custody.isPending} />
             <RelayStep snapshot={s} enabled={!!user} />
-            <PolicyStep snapshot={s} keys={keys} ready={published} enabled={!!user} />
+            <PolicyStep snapshot={s} keys={keys} checks={rootChecks} ready={published} enabled={!!user} />
             {isLive(s) && <OperateStep live={s} enabled={!!user} />}
         </div>
     );

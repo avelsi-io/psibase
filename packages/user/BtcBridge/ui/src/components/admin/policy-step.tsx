@@ -5,9 +5,11 @@ import { useAdminMutation } from "@/hooks/use-admin-mutation";
 import { useBridge } from "@/hooks/use-bridge";
 import { rootForNetwork } from "@/lib/bitcoin";
 import { errorMessage, fmtBtc } from "@/lib/format";
+import { anyMismatch, type RootCheck } from "@/lib/signer-roots";
 import type { CustodyKeyStatus, Policy, Snapshot } from "@/lib/types";
 
 import { zAccount } from "@shared/lib/schemas/account";
+import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 import { Button } from "@shared/shadcn/ui/button";
 
 import { Field, Step, intIn } from "./step";
@@ -37,11 +39,13 @@ const satsHint = (key: Key, value: number) =>
 export function PolicyStep({
     snapshot,
     keys,
+    checks,
     ready,
     enabled,
 }: {
     snapshot: Snapshot;
     keys: CustodyKeyStatus[];
+    checks: Map<number, RootCheck> | null;
     ready: boolean;
     enabled: boolean;
 }) {
@@ -62,7 +66,9 @@ export function PolicyStep({
                         : "The custody policy: its keys, fee and batching limits. It creates the bridge's BTC token."
             }
         >
-            {!done && ready && relay && <PolicyForm network={relay.network} keys={keys} enabled={enabled} />}
+            {!done && ready && relay && (
+                <PolicyForm network={relay.network} keys={keys} checks={checks} enabled={enabled} />
+            )}
             {done && snapshot.policy && <Facts rows={[["Policy", <PolicySummary policy={snapshot.policy} />]]} />}
         </Step>
     );
@@ -75,7 +81,18 @@ const PolicySummary = ({ policy: p }: { policy: Policy }) => (
     </span>
 );
 
-function PolicyForm({ network, keys, enabled }: { network: string; keys: CustodyKeyStatus[]; enabled: boolean }) {
+function PolicyForm({
+    network,
+    keys,
+    checks,
+    enabled,
+}: {
+    network: string;
+    keys: CustodyKeyStatus[];
+    checks: Map<number, RootCheck> | null;
+    enabled: boolean;
+}) {
+    const mismatch = !!checks && anyMismatch(checks);
     const { user } = useBridge();
     const [values, setValues] = useState<Record<Key, string>>(
         () => Object.fromEntries(FIELDS.map((f) => [f.key, f.initial])) as Record<Key, string>,
@@ -147,7 +164,20 @@ function PolicyForm({ network, keys, enabled }: { network: string; keys: Custody
                     hint="Receives the bridge's fees."
                 />
             </div>
-            <Button className="self-start" disabled={!enabled || !valid || init.isPending} onClick={() => init.mutate(undefined)}>
+            {mismatch && (
+                <Alert variant="destructive">
+                    <AlertTitle>Custody roots do not match this node&apos;s signer</AlertTitle>
+                    <AlertDescription>
+                        A root on chain is not the one this node&apos;s x-signhash derives for that provider (see the
+                        custody step). The bridge cannot be initialized over these keys.
+                    </AlertDescription>
+                </Alert>
+            )}
+            <Button
+                className="self-start"
+                disabled={!enabled || !valid || !checks || mismatch || init.isPending}
+                onClick={() => init.mutate(undefined)}
+            >
                 Initialize bridge
             </Button>
         </div>

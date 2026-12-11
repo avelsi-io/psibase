@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { RecordTable, Sub } from "@/components/records";
 import { useAdminMutation } from "@/hooks/use-admin-mutation";
+import type { RootCheck } from "@/lib/signer-roots";
 import type { CustodyKeyStatus } from "@/lib/types";
 
 import { zAccount } from "@shared/lib/schemas/account";
@@ -15,10 +16,13 @@ import { Field, Step } from "./step";
 /// `btcbridge::createKeys`, then each provider's key publication.
 export function CustodyStep({
     keys,
+    checks,
     enabled,
     loading,
 }: {
     keys: CustodyKeyStatus[];
+    /** null while this node's signer is being asked */
+    checks: Map<number, RootCheck> | null;
     enabled: boolean;
     loading: boolean;
 }) {
@@ -76,7 +80,7 @@ export function CustodyStep({
                 </>
             ) : (
                 keys.length > 0 && (
-                    <RecordTable head={["Signer", "Provider", "Key", "Public root"]}>
+                    <RecordTable head={["Signer", "Provider", "Key", "Public root", "This node's signer"]}>
                         {keys.map((k) => (
                             <TableRow key={k.signer}>
                                 <TableCell>{k.signer + 1}</TableCell>
@@ -95,6 +99,9 @@ export function CustodyStep({
                                         <Badge variant="outline">Not published</Badge>
                                     )}
                                 </TableCell>
+                                <TableCell className="max-w-96 whitespace-normal">
+                                    <RootCheckCell check={checks?.get(k.key)} />
+                                </TableCell>
                             </TableRow>
                         ))}
                     </RecordTable>
@@ -102,4 +109,46 @@ export function CustodyStep({
             )}
         </Step>
     );
+}
+
+function RootCheckCell({ check }: { check: RootCheck | undefined }) {
+    if (!check) return <Badge variant="outline">Checking</Badge>;
+    switch (check.status) {
+        case "match":
+            return <Badge data-testid="root-check">Root verified</Badge>;
+        case "pending":
+            return (
+                <>
+                    <Badge variant="secondary" data-testid="root-check">
+                        Hosted here
+                    </Badge>
+                    <Sub>
+                        Will publish <span className="font-mono break-all">{check.root}</span>
+                    </Sub>
+                </>
+            );
+        case "mismatch":
+            return (
+                <>
+                    <Badge variant="destructive" data-testid="root-check">
+                        Mismatch
+                    </Badge>
+                    <Sub>{check.reason}</Sub>
+                    {check.root && (
+                        <Sub>
+                            This node derives <span className="font-mono break-all">{check.root}</span>
+                        </Sub>
+                    )}
+                </>
+            );
+        case "unverified":
+            return (
+                <>
+                    <Badge variant="outline" data-testid="root-check">
+                        Not verified on this node
+                    </Badge>
+                    <Sub>{check.reason}</Sub>
+                </>
+            );
+    }
 }

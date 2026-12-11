@@ -543,6 +543,62 @@ mod service {
         }
     }
 
+    /// Most key ids per `/public/roots` request
+    const MAX_ROOT_KEYS: usize = 16;
+
+    /// Public and read-only: the providers this node hosts, their pinned
+    /// deployment and the root each would publish for the requested key ids,
+    /// so BTC Bridge's administration page can compare them with the roots on
+    /// chain. Readable by that page's origin.
+    fn public_roots(req: &HttpRequest) -> HttpReply {
+        let keys: Result<Vec<u32>, _> = req
+            .query()
+            .get("keys")
+            .map(String::as_str)
+            .unwrap_or("")
+            .split(',')
+            .filter(|k| !k.is_empty())
+            .map(str::parse)
+            .collect();
+        let mut reply = match keys {
+            Ok(keys) if keys.len() <= MAX_ROOT_KEYS => {
+                let list: Vec<Value> = providers()
+                    .into_iter()
+                    .map(|p| {
+                        let roots: Vec<Value> = keys
+                            .iter()
+                            .filter_map(|k| {
+                                let root = signing_core::public_key(&p.master, *k).ok()?;
+                                Some(json!({"key": k, "root": root}))
+                            })
+                            .collect();
+                        json!({
+                            "account": p.account, "deployment": p.deployment, "enabled": p.enabled,
+                            "verified": !p.restored || p.verified, "roots": roots,
+                        })
+                    })
+                    .collect();
+                agent::json_reply(200, &json!({ "providers": list }))
+            }
+            _ => agent::error_reply(
+                400,
+                &format!("keys must be up to {MAX_ROOT_KEYS} comma-separated key ids"),
+            ),
+        };
+        let host = req.get_header("host").unwrap_or(&req.host);
+        if let (Some(origin), Some(root)) = (
+            req.get_header("origin"),
+            host.strip_prefix(&format!("{}.", get_service())),
+        ) {
+            let bridge = format!("btcbridge.{root}");
+            if origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) == Some(&bridge) {
+                reply.headers.push(HttpHeader::new("Access-Control-Allow-Origin", origin));
+                reply.headers.push(HttpHeader::new("Vary", "Origin"));
+            }
+        }
+        reply
+    }
+
     #[action]
     #[allow(unused_variables)]
     fn serveSys(
@@ -552,6 +608,9 @@ mod service {
     ) -> Option<HttpReply> {
         check(get_sender() == x_http::SERVICE, "Wrong sender");
         let path = request.path().into_owned();
+        if path == "/public/roots" && request.method == "GET" {
+            return Some(public_roots(&request));
+        }
         if !path.starts_with("/api/") {
             return None;
         }
