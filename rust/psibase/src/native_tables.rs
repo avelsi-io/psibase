@@ -257,14 +257,14 @@ impl LogTruncateRow {
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
 #[fracpack(fracpack_mod = "fracpack", definition_will_not_change)]
 pub struct IPV4Address {
-    bytes: [u8; 4],
+    pub bytes: [u8; 4],
 }
 
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
 #[fracpack(fracpack_mod = "fracpack", definition_will_not_change)]
 pub struct IPV6Address {
-    bytes: [u8; 16],
-    zone: u32,
+    pub bytes: [u8; 16],
+    pub zone: u32,
 }
 
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
@@ -277,21 +277,21 @@ pub enum IPAddress {
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
 #[fracpack(fracpack_mod = "fracpack", definition_will_not_change)]
 pub struct IPV4Endpoint {
-    address: IPV4Address,
-    port: u16,
+    pub address: IPV4Address,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
 #[fracpack(fracpack_mod = "fracpack", definition_will_not_change)]
 pub struct IPV6Endpoint {
-    address: IPV6Address,
-    port: u16,
+    pub address: IPV6Address,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
 #[fracpack(fracpack_mod = "fracpack", definition_will_not_change)]
 pub struct LocalEndpoint {
-    path: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Pack, Unpack, ToSchema, Serialize, Deserialize)]
