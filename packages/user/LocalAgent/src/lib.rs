@@ -12,7 +12,9 @@
 //! The service must implement `onReply(socket, reply)` and `onError(socket)`
 //! (x-http callbacks), `tick(id)` (x-timer callback) and `onSession()` (x-http
 //! session hook), forwarding them to [on_reply], [tick] and [on_session].
-use psibase::services::{auth_sig, x_admin, x_http, x_keys, x_timer};
+mod host;
+
+use psibase::services::{auth_sig, x_admin, x_http, x_keys};
 use psibase::fracpack::Pack;
 use psibase::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -20,8 +22,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Runs `f` in a subjective transaction, again until it commits
-pub fn sub<R>(mut f: impl FnMut() -> R) -> R {
-    subjective_tx! { f() }
+pub fn sub<R>(f: impl FnMut() -> R) -> R {
+    host::transaction(f)
 }
 
 pub const SUBJECTIVE: DbId = DbId::Subjective;
@@ -45,34 +47,21 @@ const MAX_BACKOFF: u32 = 5;
 pub mod store {
     use super::*;
 
-    fn handle(db: DbId) -> KvHandle {
-        KvHandle::new(db, &get_service().to_key(), KvMode::ReadWrite)
-    }
     pub fn get<T: DeserializeOwned>(db: DbId, key: &str) -> Option<T> {
-        kv_get_bytes(&handle(db), key.as_bytes()).and_then(|v| serde_json::from_slice(&v).ok())
+        host::kv_get(db, key.as_bytes()).and_then(|v| serde_json::from_slice(&v).ok())
     }
     pub fn put<T: Serialize>(db: DbId, key: &str, value: &T) {
-        kv_put_bytes(
-            &handle(db),
-            key.as_bytes(),
-            &serde_json::to_vec(value).unwrap(),
-        )
+        host::kv_put(db, key.as_bytes(), &serde_json::to_vec(value).unwrap())
     }
     pub fn remove(db: DbId, key: &str) {
-        kv_remove_bytes(&handle(db), key.as_bytes())
+        host::kv_remove(db, key.as_bytes())
     }
     /// Keys that start with `prefix`, in order
     pub fn keys(db: DbId, prefix: &str) -> Vec<String> {
-        let h = handle(db);
-        let mut result = Vec::new();
-        let mut cursor = prefix.as_bytes().to_vec();
-        while kv_greater_equal_value_size(&h, &cursor, prefix.len() as u32).is_some() {
-            let key = get_key_bytes();
-            result.push(String::from_utf8_lossy(&key).into_owned());
-            cursor = key;
-            cursor.push(0);
-        }
-        result
+        host::kv_keys(db, prefix.as_bytes())
+            .into_iter()
+            .map(|key| String::from_utf8_lossy(&key).into_owned())
+            .collect()
     }
     pub fn clear(db: DbId, prefix: &str) {
         for key in keys(db, prefix) {
@@ -81,18 +70,13 @@ pub mod store {
     }
 }
 
-fn clock(id: u32) -> u64 {
-    let mut time = 0u64;
-    unsafe { native_raw::clockTimeGet(id, &mut time) };
-    time
-}
 /// Wall-clock seconds since the Unix epoch
 pub fn wall_now() -> u64 {
-    clock(0) / 1_000_000_000
+    host::wall_now()
 }
 /// The monotonic clock used by x-timer, in microseconds
 pub fn mono_now() -> i64 {
-    (clock(1) / 1000) as i64
+    host::mono_now()
 }
 
 pub fn digest(data: &[u8]) -> String {
@@ -100,7 +84,7 @@ pub fn digest(data: &[u8]) -> String {
 }
 
 pub fn log(severity: u32, message: String) {
-    x_http::Wrapper::call().log(severity, format!("{}: {}", get_service(), message));
+    host::log(severity, format!("{}: {}", get_service(), message));
 }
 pub const WARNING: u32 = 3;
 pub const NOTICE: u32 = 2;
@@ -109,14 +93,12 @@ pub const NOTICE: u32 = 2;
 
 /// The node's own HTTP listener
 pub fn node_endpoint() -> Result<SocketEndpoint, String> {
-    x_http::Wrapper::call()
-        .nodeEndpoint()
-        .ok_or_else(|| "this node has no unix socket or http listener".into())
+    host::node_endpoint().ok_or_else(|| "this node has no unix socket or http listener".into())
 }
 
 /// The node's first configured host, e.g. `psibase.localhost`
 pub fn root_host() -> String {
-    x_http::Wrapper::call().rootHost(String::new())
+    host::root_host()
 }
 
 // ---------------------------------------------------------------- requests
@@ -211,7 +193,7 @@ fn send(req: &Request) -> Result<i32, String> {
         headers,
         body: req.body.clone().into_bytes().into(),
     };
-    Ok(x_http::Wrapper::call().sendRequest(request, req.tls.then_some(TLSInfo {}), endpoint))
+    Ok(host::send_request(request, req.tls, endpoint))
 }
 
 fn send_push(trx: &SignedTransaction) -> Result<i32, String> {
@@ -227,15 +209,11 @@ fn send_push(trx: &SignedTransaction) -> Result<i32, String> {
         ],
         body: body.into(),
     };
-    Ok(x_http::Wrapper::call().sendRequest(request, None, Some(node_endpoint()?)))
+    Ok(host::send_request(request, false, Some(node_endpoint()?)))
 }
 
 fn set_callbacks(socket: i32) {
-    x_http::Wrapper::call().setCallback(
-        socket,
-        MethodNumber::from("onReply"),
-        MethodNumber::from("onError"),
-    );
+    host::set_callbacks(socket)
 }
 
 fn push_outcome(reply: Option<&HttpReply>) -> Result<(), String> {
@@ -412,10 +390,12 @@ impl Run {
             return Err(Stop::Budget);
         }
         let mut senders: Vec<String> = actions.iter().map(|a| a.sender.to_string()).collect();
+        senders.sort();
         senders.dedup();
-        // signTx aborts when x-keys holds no key that satisfies a sender's auth.
-        // Record that as the run's result first, so the abort does not leave the
-        // run waiting for a reply that will never come.
+        // signTx aborts when x-keys holds no key that satisfies a sender's auth,
+        // and sendRequest when it cannot open a socket. Record each as the run's
+        // result first, so the abort does not leave the run waiting for a reply
+        // that will never come.
         let previous = status();
         let mut marked = previous.clone();
         marked.last_error = Some(format!(
@@ -429,8 +409,11 @@ impl Run {
             store::put(SESSION, RUN, &run);
             store::put(SUBJECTIVE, STATUS, &marked);
         });
-        let trx = x_keys::Wrapper::call().signTx(actions);
+        let trx = host::sign_tx(actions);
+        marked.last_error = Some("x-http could not send the transaction to this node".into());
+        sub(|| store::put(SUBJECTIVE, STATUS, &marked));
         let socket = send_push(&trx)?;
+        sub(|| store::put(SUBJECTIVE, STATUS, &previous));
         self.state.pushes += 1;
         self.state.pending = Some(Pending {
             socket,
@@ -443,7 +426,6 @@ impl Run {
         sub(|| {
             set_callbacks(socket);
             store::put(SESSION, RUN, &state);
-            store::put(SUBJECTIVE, STATUS, &previous);
         });
         Err(Stop::Pending)
     }
@@ -514,7 +496,7 @@ fn step(limits: Limits, drive: &mut dyn FnMut(&mut Run) -> Step<()>) {
 
 fn schedule(delay_secs: u32) {
     let at = MonotonicTimePointUSec::from(mono_now() + delay_secs as i64 * 1_000_000);
-    let id = x_timer::Wrapper::call().runAt(at, MethodNumber::from("tick"));
+    let id = host::run_at(at);
     sub(|| { store::put(SESSION, TIMER, &id) })
 }
 
@@ -629,7 +611,7 @@ pub fn on_reply(
 pub fn start_soon() {
     let current: Option<u64> = sub(|| { store::get(SESSION, TIMER) });
     if let Some(id) = current {
-        x_timer::Wrapper::call().cancel(id);
+        host::cancel_timer(id);
     }
     schedule(1);
 }
@@ -639,7 +621,7 @@ pub fn start_soon() {
 pub fn stop() {
     let current: Option<u64> = sub(|| { store::get(SESSION, TIMER) });
     if let Some(id) = current {
-        x_timer::Wrapper::call().cancel(id);
+        host::cancel_timer(id);
     }
     let stopped = sub(|| {
         store::remove(SESSION, TIMER);
@@ -674,7 +656,7 @@ pub fn on_session(enabled: bool) {
 
 /// Pushes a transaction outside of any run; the outcome goes to the activity log
 pub fn push_detached(actions: Vec<Action>, label: String) -> Result<(), String> {
-    let trx = x_keys::Wrapper::call().signTx(actions);
+    let trx = host::sign_tx(actions);
     let socket = send_push(&trx)?;
     let key = format!("{DETACHED}{socket}");
     sub(|| {
@@ -777,3 +759,6 @@ pub fn list<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
         .as_array()
         .ok_or_else(|| format!("field {key} is not a list"))
 }
+
+#[cfg(test)]
+mod tests;
