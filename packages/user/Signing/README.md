@@ -1,9 +1,9 @@
 # Generic signing service
 
 `signhash` is a Psibase service for owner-authorized cryptographic operations.
-It has no dependency on the Bitcoin bridge. A provider runs a separate signer
-(not in this tree) built on `signing-core`; it needs no Bitcoin library and does
-not contact Bitcoin nodes or explorers.
+It has no dependency on the Bitcoin bridge. Providers sign with `x-signhash`
+(`provider/`), a node-local service built on `signing-core`; it needs no
+Bitcoin library and does not contact Bitcoin nodes or explorers.
 
 ## Contract interface
 
@@ -28,30 +28,59 @@ inside the digest where their protocol requires them. The generic service must
 not change the digest because that would invalidate external protocol signatures.
 
 Each key ID selects a hardened branch of the provider's independent master
-seed. Public derivation below an application key cannot cross into another
+key. Public derivation below an application key cannot cross into another
 application's hardened branch. No private key is published on chain.
+
+A provider reads its queue from `/snapshot?provider=<account>` on `signhash`:
+the service configuration, the keys it must publish, and its pending hash
+requests with the block and commit numbers and chain time. `/keys?provider=<account>&after=<id>`
+pages through every key of a provider, published or not.
 
 ## Security boundary
 
-The application contract is the spending/attestation authority. The daemon does
-not second-guess its transaction policy. A bug or malicious upgrade in that
+The application contract is the spending/attestation authority. The provider
+does not second-guess its transaction policy. A bug or malicious upgrade in that
 contract can authorize an unwanted digest; a valid finalized request will be
 signed. Requests whose signatures may have escaped cannot safely be revoked.
 
 Each production provider must validate Psibase consensus/finality using its own
 trusted node, pin the signing deployment identity, and protect its own secret.
-A remote endpoint's JSON claim about finality is not a cryptographic finality
-proof. The daemon rejects stale chain timestamps, mismatched deployment/key
-identities, and mutation of previously observed finalized requests. Its journal
-is flushed before signature publication, and an OS lock prevents concurrent use
-of the same journal. Provider queues use separate pending indexes and bounded
-read pages. Provider resource pricing/admission and hardware key backends remain
-production integration work; do not expose an unfunded daemon to arbitrary
-request volume.
+x-signhash runs on the provider's own node and takes work only from that node:
+a key or request counts as final once its block is at or below the node's
+irreversible block (`commit_num`). Before signing it refuses a chain clock more
+than two minutes from the node's clock, a deployment identity other than the one
+pinned, keys or requests of another provider, a published root that its key does
+not derive, and a finalized request that differs from the one it signed before.
+Its journal of signed requests, kept per deployment, is committed before the
+transaction that publishes the signatures is sent. It signs at most 16 keys and
+requests per transaction. Provider resource pricing/admission and hardware key
+backends remain production integration work; do not let an unfunded provider
+account face arbitrary request volume.
 
-A provider reads its queue from `/snapshot?provider=<account>` on `signhash`:
-the service configuration, the keys it must publish, and its pending hash
-requests with the block and commit numbers and chain time.
+## Running a provider
+
+Install the local `XSignHash` package on the provider's node from x-admin. Its
+administration page, `x-signhash.<root host>`, is for the node administrator
+only: it answers loopback requests and requests x-admin authorizes, and refuses
+state-changing requests that are not JSON or come from another site.
+
+1. **Add a provider**: the provider's Psibase account. x-signhash creates the
+   custody key and an x-keys key for the account's transactions, and shows the
+   custody key once for backup (below).
+2. **Set the account key** to the x-keys key. **Set account key from this
+   node** does it while the account uses `auth-any` or while this node's x-keys
+   holds the account's current key; otherwise set it with the account's
+   current authority.
+3. **Pin chain deployment** once `signhash.init` ran: compare the identity the
+   chain reports with the one BTC Bridge's administration page announced. The
+   pin is set once.
+4. **Enable** the provider, and turn on the signing loop. The loop polls this
+   node every few seconds (3 by default) and resumes after a node restart.
+
+The custody key stays in x-signhash's subjective storage on this node; it is
+not an x-keys key. BTC Bridge's administration page reads `/public/roots` from
+this node's x-signhash and refuses to initialize the bridge when a root on chain
+differs from the root a provider hosted here would publish.
 
 ## Custody key backup and restore
 

@@ -39,10 +39,11 @@ satoshis assigned in request order, and every request enforces its fee cap.
 
 `requestSigs` computes the BIP143 SIGHASH_ALL digest for each selected input and
 requests it under each owner-bound generic key. This is bounded and resumable.
-The generic daemons only sign finalized hashes. `gather` obtains their on-chain
-responses, verifies them against the Bitcoin transaction and assembles the
-multisig witnesses. Anyone can broadcast the resulting public bytes. No custody
-daemon needs Bitcoin connectivity or knowledge of Bitcoin spending policy.
+The signing providers (`x-signhash`) only sign finalized hashes. `gather`
+obtains their on-chain responses, verifies them against the Bitcoin transaction
+and assembles the multisig witnesses. Anyone can broadcast the resulting public
+bytes. No signing provider needs Bitcoin connectivity or knowledge of Bitcoin
+spending policy.
 
 ## Relay and confirmation policy
 
@@ -283,18 +284,65 @@ provider's `publishKey`, `btcrelay.init`, `btcbridge.init` and
 
 Install BtcBridge with `psibase install`: the Config app installs a package in
 one open transaction, which is limited to 1 MiB, and BtcBridge exceeds it.
-Each node operator installs the local `XSignHash` (signing providers) and
-`XBtcRelayer` (relayer) packages from x-admin. The bridge's administration page,
-`/admin`, proposes every initialization step as the bridge's owner, including
-`signhash.init`; each provider pins the deployment identity it shows in
-x-signhash before enabling it. The page limits the relay's checkpoint context
-to 1,000 headers: larger contexts are accepted by `btcrelay.init`, but the node
-runs out of memory replying to the proposing transaction.
 
-The bridge plugin exposes a bounded allowlist and only permits token settlement
-with `btcbridge` using the configured bridge token. It does not expose deployment,
-key-administration, arbitrary sender, or arbitrary token-transfer operations.
-It requires a connected account and that every action's sender is that account.
+### Node-local services
+
+Two local packages run the off-chain parts. Each node operator installs them
+from x-admin; their pages answer only the node's administrator (loopback or
+x-admin authorization) and refuse state-changing requests that are not JSON or
+come from another site.
+
+- **`XSignHash`** (`x-signhash.<root host>`), on each signing provider's node:
+  hosts provider accounts, creates each one's custody key and shows it once
+  for backup, and publishes keys and signatures for final requests. Setup and
+  backup are in [`../Signing`](../Signing/README.md#running-a-provider).
+- **`XBtcRelayer`** (`x-btcrelay.<root host>`), on any node: the public relayer
+  described below. Its page takes:
+  1. the relayer's Psibase account, which pays for its transactions and earns
+     publisher rewards, and a key for it: **Create account key**, then set the
+     account's key to it (**Claim auth-any account** does it while the account
+     uses `auth-any`);
+  2. the Bitcoin source: a Bitcoin Core JSON-RPC URL with its user, password
+     and a watch-only wallet name, or an Esplora API URL. Plain `http://` is
+     accepted only for loopback and private-network hosts. The RPC credentials
+     are kept only for the server they were entered for: changing the scheme,
+     host or port clears them;
+  3. the poll interval: 10 seconds for Bitcoin Core and 60 for Esplora by
+     default, set when the source kind changes;
+  4. **Enable**. The loop resumes after a node restart.
+
+### Initialization
+
+The bridge's administration page, `/admin`, proposes every initialization step
+in a staged transaction, with the service account (`signhash`, `btcrelay` or
+`btcbridge`) as the sender. In order:
+
+1. **Signing service**: `signhash.init(deployment, providers)`. The page
+   generates the deployment identity; each provider's operator pins it in
+   x-signhash, confirms the custody key backup and enables the provider.
+2. **Custody keys**: `btcbridge.createKeys(providers)`. The three providers
+   publish their roots once the request is irreversible. The page compares each
+   root on chain with the root this node's x-signhash would publish for that
+   key, for providers hosted on this node.
+3. **Bitcoin relay**: `btcrelay.init` from a checkpoint fetched from a Bitcoin
+   source. The page limits the checkpoint context to 1,000 headers: larger
+   contexts are accepted by `btcrelay.init`, but the node runs out of memory
+   replying to the proposing transaction.
+4. **Bridge policy**: `btcbridge.init(policy, treasury)`. The page does not
+   propose it while a custody root differs from this node's x-signhash, or
+   while that check is running.
+5. **Operation**: `btcbridge.setDepFees` and, later, `setTestMins`,
+   `setReportBlocks` and `btcrelay.setRequired`.
+
+A staged transaction runs when the service account's authority accepts it. When
+it does not run at once, the page links to it in Config's pending transactions.
+
+The bridge plugin's user functions are a bounded allowlist: bridge actions,
+relay headers, and token settlement with `btcbridge` in the bridge token, each
+sent by the connected account. Its administration functions only stage the
+initialization and operation actions above, only when called from the BTC
+Bridge app, and only as proposals. It exposes no arbitrary sender or arbitrary
+token-transfer operation.
 
 The plugins build against the tree's own wallet interfaces (`host:accounts`,
 `host:http`, `host:client`, `transact:plugin`, `tokens:plugin`,
@@ -329,7 +377,9 @@ This is an implementation for regtest validation, not an audited mainnet custody
 deployment. Mainnet launch additionally needs independently operated providers,
 reviewed governance and key lifecycle, provider resource economics, custody
 recovery procedures, performance qualification at the configured limits and an
-independent security audit. 
+independent security audit. Deposit and header proofs are action arguments,
+so they are part of permanent transaction data.
+
 ## Explorer and public proof publishing
 
 Fully signed transaction bytes come from Psibase. Anyone can broadcast the latest
@@ -393,61 +443,14 @@ A relayer is a separate public proof and broadcast process: `XBtcRelayer`, a
 node-local service configured at `x-btcrelay`, or the bridge page itself while
 "Help coordinate" is on. It reads Bitcoin from Bitcoin Core (JSON-RPC, with a
 watch-only wallet) or an Esplora API. A shared public Esplora such as
-mempool.space may rate-limit busy clients and the relayer does not back off, so
-poll it every 60 seconds rather than the default 10.
+mempool.space rate-limits busy clients, so x-btcrelay polls Esplora every 60
+seconds by default (Bitcoin Core every 10), paces each run (at most 32 headers
+and 250 requests) and, after a run in which the source answered 429 or 5xx,
+doubles its interval, up to 32 times the configured one, until a run is not
+throttled. Replies over
+4 MiB are refused.
 It scans a bounded page of public deposit addresses, publishes confirmed
 deposits, coordinates deterministic signing requests, broadcasts signed
 withdrawals, and posts confirmed completion proofs. It never holds Bitcoin
-custody seeds, and the signing providers need no Bitcoin connection. It uses its
+custody keys, and the signing providers need no Bitcoin connection. It uses its
 own Psibase account and receives any first-publisher rewards it earns.
-
-## Required prunable verification boundary (not yet migrated)
-
-Prunability is a format and execution requirement now; implementing historical
-proof garbage collection is deferred. The bridge must put bulky witnesses in
-`SignedTransaction.proofs`, with compact, exactly bound claims in the signed
-transaction body. Keeping witnesses in action arguments or claim payloads would
-make them part of permanent transaction data and does not meet this requirement.
-Parallel admission verification and rejection of invalid evidence before
-objective execution are required for resilience against expensive invalid
-submissions and for efficient replay. This is not merely an optimization to add
-after deployment.
-
-The current bridge still parses and verifies Bitcoin evidence in its objective
-actions. Psibase account authentication already uses the proof pipeline: the
-released Transact implementation schedules `XRun::verify` asynchronously, and
-verified execution tokens can avoid repeating proof work during application.
-`isVerify` services have objective database access disabled. This supports a
-future verifier that checks raw transaction parsing/txids, Merkle inclusion,
-proof of work, and secp256k1 signatures without reading mutable bridge state.
-
-Such a verifier must bind its compact claim to every fact used by the action:
-version/domain, deployment and network, block hash, txid, relevant inputs, output
-index/script/value, or an authorized transaction commitment. Merely attaching an
-unrelated valid Bitcoin proof is insufficient. The objective action must require
-that exact verified claim and still check the canonical chain, accumulated-work
-selection and difficulty context, depth, registered recipient, bridge-origin
-inputs, replay tombstones, UTXO reservation, fee policy, and accounting atomically.
-Invalid signatures, malformed witnesses, and invalid Merkle paths belong in the
-context-free rejection path. Their cryptographic validity is deterministic;
-subjective admission limits (size, work, timeouts, and queuing) may additionally
-protect individual nodes. A node-local successful-verification token is a cache,
-not a trusted assertion another node may accept without verification. Objective
-execution must never accept an absent or failed required proof.
-
-The wallet/transaction builder also needs an interface for attaching non-wallet
-proof payloads; the existing extra-signature path is not a generic Bitcoin proof
-API. No bridge bypass or trusted-verifier flag has been introduced.
-
-Bulky raw transactions and Merkle branches could then live in transaction proof
-payloads instead of action arguments, leaving compact commitments in the signed
-transaction and only durable UTXOs/receipts in objective storage. Custody
-signatures needed to assemble/broadcast a Bitcoin transaction remain public
-application output until their lifecycle permits removal. Pruning historical
-proof payloads requires irreversible inclusion plus an explicit checkpoint or
-archive/replay policy. A node replaying from genesis still needs historical
-witnesses, or a separately justified state/checkpoint synchronization mechanism;
-prunability alone does not establish proof-free trustless synchronization. This
-checkout still marks SignedTransaction proof pruning as a TODO. Implementing that
-pruner is outside the current requirement; wiring the bridge and transaction
-builder to this boundary remains outstanding.
