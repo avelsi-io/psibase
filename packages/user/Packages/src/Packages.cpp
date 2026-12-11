@@ -2,10 +2,8 @@
 
 #include <psibase/check.hpp>
 #include <psibase/dispatch.hpp>
-#include <psibase/nativeTables.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthDelegate.hpp>
-#include <services/user/EventIndex.hpp>
 
 using namespace psibase;
 using namespace SystemService;
@@ -113,7 +111,6 @@ namespace UserService
       schema.checkValid();
       auto tables  = Tables(getReceiver());
       auto schemas = tables.open<InstalledSchemaTable>();
-      bool changed = false;
       if (auto existing = schemas.get(service))
       {
          TypeMatcher rowMatcher(existing->schema.types, schema.types, SchemaDifference::upgrade);
@@ -193,21 +190,8 @@ namespace UserService
                }
             }
          }
-         changed = psio::convert_to_frac(existing->schema) != psio::convert_to_frac(schema);
       }
       schemas.put({service, std::move(schema)});
-      if (changed)
-      {
-         auto code = Native::tables(KvMode::read).open<CodeTable>().get(EventIndex::service);
-         if (code && code->codeHash != Checksum256{})
-         {
-            if (auto idxSchema = schemas.get(EventIndex::service);
-                idxSchema && idxSchema->schema.actions.contains(MethodNumber{"clearSchema"}))
-            {
-               to<EventIndex>().withFlags(CallFlags::runModeCallback).clearSchema(service);
-            }
-         }
-      }
    }
 
    std::optional<ServiceSchema> Packages::getSchema(AccountNumber service)

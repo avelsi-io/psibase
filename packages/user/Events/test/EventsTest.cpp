@@ -1,4 +1,3 @@
-#include <services/user/EventIndex.hpp>
 #include <services/user/Events.hpp>
 #include <services/user/REvents.hpp>
 
@@ -301,130 +300,28 @@ TEST_CASE("events snapshot")
          std::vector<TestEvent>{{42, 2.718, {3}, "c"}});
 }
 
-TEST_CASE("events schema cache invalidation and recovery")
+TEST_CASE("events index after schema upgrade")
 {
    DefaultTestChain chain;
    auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
    auto schema      = ServiceSchema::make<TestService>();
    expect(testService.to<Packages>().setSchema(schema).trace());
 
-   SECTION("key-encoding schema upgrade invalidates persistent cache")
-   {
-      // Warm cache with u8 optb schema
-      expect(testService.to<TestService>().sendOptional8(10).trace());
+   expect(testService.to<TestService>().sendOptional8(10).trace());
 
-      // Upgrade optb's element type from u8 to i8 (same wire bytes, different key sign bit)
-      auto& optbType = schema.history.at("optb").type;
-      auto& obj      = std::get<Object>(optbType.value);
-      obj.members[0].type = Option{.type = Int{.bits = 8, .isSigned = true}};
-      expect(testService.to<Packages>().setSchema(schema).trace());
+   // Upgrade optb's element type from u8 to i8 (same wire bytes, different key sign bit)
+   auto& optbType      = schema.history.at("optb").type;
+   auto& obj           = std::get<Object>(optbType.value);
+   obj.members[0].type = Option{.type = Int{.bits = 8, .isSigned = true}};
+   expect(testService.to<Packages>().setSchema(schema).trace());
 
-      expect(testService.to<Events>()
-                 .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"optb"}, 0)
-                 .trace());
-      expect(testService.to<TestService>().sendOptional8(200).trace());  // -56 as i8
-      expect(testService.to<TestService>().sendOptional8(15).trace());
+   expect(testService.to<Events>()
+              .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"optb"}, 0)
+              .trace());
+   expect(testService.to<TestService>().sendOptional8(200).trace());  // -56 as i8
+   expect(testService.to<TestService>().sendOptional8(15).trace());
 
-      CHECK(query<Opt>(chain,
-                       R"""(SELECT opt FROM "history.test-svc.optb" WHERE opt < 0 ORDER BY opt)""") ==
-            std::vector<Opt>{{-56}});
-   }
-
-   SECTION("corrupted writeOnly cache rows fall back cleanly")
-   {
-      expect(testService.to<TestService>().send(1, 1.0, std::vector<std::int32_t>{}, "a").trace());
-      chain.finishBlock();
-
-      auto writeCacheRow = [&](std::span<const char> val)
-      {
-         auto key = psio::composite_key(EventIndex::service, eventSchemaCacheTableNum,
-                                        std::uint8_t{0}, eventSchemaCacheVersion,
-                                        TestService::service, EventDb::historyEvent,
-                                        MethodNumber{"testevent"});
-         auto h   = kvOpen(DbId::writeOnly, {}, KvMode::readWrite);
-         raw::kvPut(h, key.data(), key.size(), val.data(), val.size());
-         kvClose(h);
-         tester::raw::commitState(chain.nativeHandle());
-      };
-
-      auto makeBad = [&](std::vector<FlatType> types)
-      {
-         return psio::convert_to_frac(CachedEventSchema{
-             .formatVersion = eventSchemaCacheVersion,
-             .service       = TestService::service,
-             .db            = EventDb::historyEvent,
-             .event         = MethodNumber{"testevent"},
-             .types         = std::move(types),
-         });
-      };
-
-      // 1) Invalid fracpack bytes
-      std::vector<char> garbage{'\xde', '\xad', '\xbe', '\xef'};
-      writeCacheRow(garbage);
-      chain.startBlock();
-      expect(testService.to<TestService>().send(2, 2.0, std::vector<std::int32_t>{}, "b").trace());
-      chain.finishBlock();
-
-      // 2) Zero-size scalar
-      writeCacheRow(makeBad({FlatType{.kind       = static_cast<std::uint8_t>(CompiledType::scalar),
-                                      .isVarSize  = false,
-                                      .fixedSize  = 0,
-                                      .scalarKind = 1,
-                                      .scalarA    = 0,
-                                      .scalarB    = 0}}));
-      chain.startBlock();
-      expect(testService.to<TestService>().send(3, 3.0, std::vector<std::int32_t>{}, "c").trace());
-      chain.finishBlock();
-
-      // 3) Out-of-bounds typeIdx
-      writeCacheRow(makeBad({FlatType{.kind      = static_cast<std::uint8_t>(CompiledType::object),
-                                      .isVarSize = true,
-                                      .fixedSize = 4,
-                                      .children  = {FlatMember{0, false, 99}}}}));
-      chain.startBlock();
-      expect(testService.to<TestService>().send(4, 4.0, std::vector<std::int32_t>{}, "d").trace());
-      chain.finishBlock();
-
-      // 4) Self-referential fixed-size struct cycle
-      writeCacheRow(makeBad({FlatType{.kind      = static_cast<std::uint8_t>(CompiledType::struct_),
-                                      .isVarSize = false,
-                                      .fixedSize = 4,
-                                      .children  = {FlatMember{0, false, 0}}}}));
-      chain.startBlock();
-      expect(testService.to<TestService>().send(5, 5.0, std::vector<std::int32_t>{}, "e").trace());
-      chain.finishBlock();
-
-      // 5) Stale-but-valid cache row (1 column instead of 4) triggers refresh in processIndex
-      auto stale1Col = makeBad({
-          FlatType{.kind      = static_cast<std::uint8_t>(CompiledType::object),
-                   .isVarSize = true,
-                   .fixedSize = 4,
-                   .children  = {FlatMember{0, false, 1}}},
-          FlatType{.kind       = static_cast<std::uint8_t>(CompiledType::scalar),
-                   .isVarSize  = false,
-                   .fixedSize  = 4,
-                   .scalarKind = 1,
-                   .scalarA    = 32,
-                   .scalarB    = 1},
-      });
-      writeCacheRow(stale1Col);
-      chain.startBlock();
-      expect(testService.to<Events>()
-                 .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"testevent"}, 1)
-                 .trace());
-      chain.finishBlock();
-      chain.startBlock();
-      chain.finishBlock();
-
-      // 6) Stale-but-valid cache row triggers ensureColBounds refresh in IndexWriter
-      writeCacheRow(stale1Col);
-      chain.startBlock();
-      expect(testService.to<TestService>().send(6, 6.0, std::vector<std::int32_t>{}, "f").trace());
-
-      CHECK(query<TestEvent>(
-                chain,
-                R"""(SELECT i,d,v,s FROM "history.test-svc.testevent" WHERE d >= 3 ORDER BY d)""") ==
-            std::vector<TestEvent>{
-                {3, 3.0, {}, "c"}, {4, 4.0, {}, "d"}, {5, 5.0, {}, "e"}, {6, 6.0, {}, "f"}});
-   }
+   CHECK(query<Opt>(chain,
+                    R"""(SELECT opt FROM "history.test-svc.optb" WHERE opt < 0 ORDER BY opt)""") ==
+         std::vector<Opt>{{-56}});
 }

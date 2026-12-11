@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <psibase/AccountNumber.hpp>
 #include <psibase/MethodNumber.hpp>
 #include <psibase/Table.hpp>
@@ -44,16 +45,43 @@ namespace UserService
    using EventMerkleTable = psibase::Table<EventMerkleRecord, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(EventMerkleTable)
 
+   // The location and key encoding of an indexed top-level event field
+   struct KeyInfo
+   {
+      enum Kind : std::uint8_t
+      {
+         unsignedInt,
+         signedInt,
+         floatingPoint,
+         fixedBytes,
+         bytes,
+      };
+      static constexpr std::uint8_t optional = 0x80;
+
+      std::uint16_t fixedOffset;
+      // A Kind, possibly combined with optional
+      std::uint8_t type;
+      // The size of a fixed-size value. 0 for bytes.
+      std::uint8_t size;
+
+      Kind        kind() const { return static_cast<Kind>(type & ~optional); }
+      bool        isOptional() const { return type & optional; }
+      friend auto operator<=>(const KeyInfo&, const KeyInfo&) = default;
+   };
+   PSIO_REFLECT(KeyInfo, definitionWillNotChange(), fixedOffset, type, size)
+
    struct SecondaryIndexInfo
    {
       std::uint8_t indexNum = 0xff;
+      // Set iff indexNum != 0xff
+      std::optional<KeyInfo> key;
       // TODO: allow indexes over multiple columns
-      std::span<const std::uint8_t> columns() const
+      std::span<const KeyInfo> keys() const
       {
-         if (indexNum == 0xffu)
-            return {};
+         if (key)
+            return {&*key, 1};
          else
-            return {&indexNum, 1};
+            return {};
       }
       int getPos() const
       {
@@ -64,7 +92,7 @@ namespace UserService
       }
       friend auto operator<=>(const SecondaryIndexInfo&, const SecondaryIndexInfo&) = default;
    };
-   PSIO_REFLECT(SecondaryIndexInfo, indexNum)
+   PSIO_REFLECT(SecondaryIndexInfo, indexNum, key)
 
    struct SecondaryIndexRecord
    {
@@ -123,42 +151,6 @@ namespace UserService
    };
    PSIO_REFLECT(IndexDirtyRecord, db, service, event)
 
-   struct FlatMember
-   {
-      std::uint16_t fixedOffset;
-      bool          isOptional;
-      std::uint32_t typeIdx;
-   };
-   PSIO_REFLECT(FlatMember, definitionWillNotChange(), fixedOffset, isOptional, typeIdx)
-
-   struct FlatType
-   {
-      std::uint8_t            kind;
-      bool                    isVarSize;
-      std::uint32_t           fixedSize;
-      std::uint8_t            scalarKind;  // 0 = none, 1 = Int, 2 = Float
-      std::uint32_t           scalarA;     // bits / exp
-      std::uint32_t           scalarB;     // isSigned / mantissa
-      std::vector<FlatMember> children;
-   };
-   PSIO_REFLECT(FlatType, kind, isVarSize, fixedSize, scalarKind, scalarA, scalarB, children)
-
-   constexpr std::uint8_t eventSchemaCacheVersion{1};
-
-   struct CachedEventSchema
-   {
-      std::uint8_t           formatVersion = eventSchemaCacheVersion;
-      psibase::AccountNumber service;
-      EventDb                db;
-      psibase::MethodNumber  event;
-      std::vector<FlatType>  types;
-      using PrimaryKey = psibase::CompositeKey<&CachedEventSchema::formatVersion,
-                                               &CachedEventSchema::service,
-                                               &CachedEventSchema::db,
-                                               &CachedEventSchema::event>;
-   };
-   PSIO_REFLECT(CachedEventSchema, formatVersion, service, db, event, types)
-
    using ServiceSchemaTable = psibase::Table<ServiceSchema, &ServiceSchema::service>;
    using DbIndexStatusTable = psibase::Table<DbIndexStatus, &DbIndexStatus::db>;
    PSIO_REFLECT_TYPENAME(DbIndexStatusTable)
@@ -170,9 +162,6 @@ namespace UserService
    PSIO_REFLECT_TYPENAME(PendingIndexTable)
    using IndexDirtyTable = psibase::Table<IndexDirtyRecord, IndexDirtyRecord::PrimaryKey{}>;
    PSIO_REFLECT_TYPENAME(IndexDirtyTable)
-   using EventSchemaCacheTable =
-       psibase::Table<CachedEventSchema, CachedEventSchema::PrimaryKey{}>;
-   PSIO_REFLECT_TYPENAME(EventSchemaCacheTable)
 
    using EventsTables =
        psibase::WriteOnlyTables<DbIndexStatusTable,
@@ -182,8 +171,7 @@ namespace UserService
                                 IndexDirtyTable,
                                 void,  // objective
                                 ServiceSchemaTable,
-                                SecondaryIndexTable,
-                                EventSchemaCacheTable>;
+                                SecondaryIndexTable>;
 
    constexpr std::uint16_t dbIndexStatusTableNum{0};
    constexpr std::uint16_t eventIndexesNum{1};
@@ -194,7 +182,6 @@ namespace UserService
    constexpr std::uint16_t secondaryIndexTableNum{2};
    //constexpr std::uint16_t secondaryIndexSpecTableNum{5};
    constexpr std::uint16_t secondaryIndexReadyTableNum{7};
-   constexpr std::uint16_t eventSchemaCacheTableNum{8};
 
 }  // namespace UserService
 

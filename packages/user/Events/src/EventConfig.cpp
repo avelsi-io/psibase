@@ -4,6 +4,8 @@
 #include <services/system/Transact.hpp>
 #include <services/user/EventIndex.hpp>
 #include "SchemaCache.hpp"
+#include "eventKeys.hpp"
+#include "types.hpp"
 
 using namespace psibase;
 using namespace psio::schema_types;
@@ -46,6 +48,8 @@ void Events::addIndex(psibase::EventDb       db,
    const CompiledType* type = SchemaCache::instance().getSchemaType({}, db, service, event);
    check(!!type, "Unknown event");
    check(column < type->children.size(), "Unknown column");
+   auto key = makeKeyInfo(psibase_builtins, type, column);
+   check(key.has_value(), "Unsupported key type");
    auto secondary = EventConfig{}.open<SecondaryIndexTable>();
    auto row       = secondary.getIndex<0>().get(std::tuple(db, service, event));
    if (!row)
@@ -56,7 +60,7 @@ void Events::addIndex(psibase::EventDb       db,
       if (index.indexNum == column)
          return;
    }
-   row->indexes.push_back(SecondaryIndexInfo{column});
+   row->indexes.push_back(SecondaryIndexInfo{column, key});
    secondary.put(*row);
    to<EventIndex>().withFlags(CallFlags::runModeCallback).update(db, service, event);
 }

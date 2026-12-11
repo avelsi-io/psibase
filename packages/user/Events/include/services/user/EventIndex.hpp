@@ -16,17 +16,11 @@ namespace UserService
 
       /// Mark the table as having a pending index update
       void update(EventDb db, psibase::AccountNumber service, psibase::MethodNumber event);
-      /// Clears cached event schemas for `service` after a schema update.
-      void clearSchema(psibase::AccountNumber service);
       /// Indexes all new events. This is run automatically at the end of every transaction.
       void sync();
       /// Runs in subjective mode at the end of each block
       void onBlock();
    };
-   PSIO_REFLECT(EventIndex,
-                method(update, db, service, event),
-                method(clearSchema, service),
-                method(sync),
-                method(onBlock))
+   PSIO_REFLECT(EventIndex, method(update, db, service, event), method(sync), method(onBlock))
    PSIBASE_REFLECT_TABLES(EventIndex, EventsTables)
 }  // namespace UserService
