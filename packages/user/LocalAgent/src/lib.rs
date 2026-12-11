@@ -602,13 +602,25 @@ pub fn start_soon() {
     schedule(1);
 }
 
-/// Stops scheduling ticks
+/// Stops scheduling ticks and abandons the run in progress: replies to its
+/// outstanding request no longer continue it
 pub fn stop() {
     let current: Option<u64> = sub(|| { store::get(SESSION, TIMER) });
     if let Some(id) = current {
         x_timer::Wrapper::call().cancel(id);
     }
-    sub(|| { store::remove(SESSION, TIMER) })
+    let stopped = sub(|| {
+        store::remove(SESSION, TIMER);
+        let mut run = store::get::<RunState>(SESSION, RUN).unwrap_or_default();
+        let active = run.active;
+        run.active = false;
+        run.pending = None;
+        store::put(SESSION, RUN, &run);
+        active
+    });
+    if stopped {
+        note("loop disabled; the run in progress was stopped".into());
+    }
 }
 
 /// Registers or removes the session hook that restarts the loop after a node restart
