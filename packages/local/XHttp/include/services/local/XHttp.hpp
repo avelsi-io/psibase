@@ -31,6 +31,15 @@ namespace LocalService
    using ResponseHandlerTable = psibase::Table<ResponseHandlerRow, &ResponseHandlerRow::socket>;
    PSIO_REFLECT_TYPENAME(ResponseHandlerTable)
 
+   struct SessionHookRow
+   {
+      psibase::AccountNumber service;
+      psibase::MethodNumber  method;
+      PSIO_REFLECT(SessionHookRow, service, method)
+   };
+   using SessionHookTable = psibase::Table<SessionHookRow, &SessionHookRow::service>;
+   PSIO_REFLECT_TYPENAME(SessionHookTable)
+
    /// Entry point for sockets
    struct XHttp : psibase::Service
    {
@@ -39,7 +48,7 @@ namespace LocalService
       static constexpr auto commonService = psibase::AccountNumber("x-common");
       static constexpr auto commonPrefix  = "/common/";
 
-      using Subjective = psibase::SubjectiveTables<RegServTable>;
+      using Subjective = psibase::SubjectiveTables<RegServTable, SessionHookTable>;
 
       using Session = psibase::SessionTables<PendingRequestTable, ResponseHandlerTable>;
 
@@ -154,6 +163,18 @@ namespace LocalService
       /// Returns true if the socket is over a secure connection (e.g. https).
       /// The sender must be the current owner of the socket.
       bool isSecure(int32_t socket);
+
+      /// Registers `sender::method()` to be called at the beginning of
+      /// every session, after the node's own startup. Replaces the sender's
+      /// previous registration. Only local services may register.
+      ///
+      /// The callback runs before HTTP requests are accepted. It should only
+      /// schedule work (e.g. with x-timer) and must not abort, because an
+      /// abort prevents the remaining callbacks from running.
+      void setSessionHook(psibase::MethodNumber method);
+
+      /// Removes the sender's session callback, if any
+      void clearSessionHook();
    };
    PSIO_REFLECT(XHttp,
                 method(send, socket, data, flags),
@@ -170,7 +191,9 @@ namespace LocalService
                 method(rootHost, host),
                 method(serveSys, request, socket),
                 method(startSession),
-                method(isSecure, socket))
+                method(isSecure, socket),
+                method(setSessionHook, method),
+                method(clearSessionHook))
 
    PSIBASE_REFLECT_TABLES(XHttp, XHttp::Subjective, XHttp::Session)
 

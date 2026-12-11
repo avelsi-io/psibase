@@ -578,6 +578,50 @@ void XHttp::startSession()
 {
    check(getSender() == AccountNumber{}, "Wrong sender");
    recurse().to<XAdmin>().startSession();
+
+   // Callbacks of services that have since been removed are dropped
+   std::vector<SessionHookRow> hooks;
+   auto                        codeTable = Native::subjective(KvMode::read).open<CodeTable>();
+   PSIBASE_SUBJECTIVE_TX
+   {
+      hooks.clear();
+      auto table = open<SessionHookTable>();
+      for (auto row : table.getIndex<0>())
+      {
+         if (codeTable.get(row.service))
+            hooks.push_back(row);
+         else
+            table.remove(row);
+      }
+   }
+   for (const auto& hook : hooks)
+   {
+      call(Action{.sender  = XHttp::service,
+                  .service = hook.service,
+                  .method  = hook.method,
+                  .rawData = psio::to_frac(std::tuple())});
+   }
+}
+
+void XHttp::setSessionHook(MethodNumber method)
+{
+   auto sender    = getSender();
+   auto codeTable = Native::subjective(KvMode::read).open<CodeTable>();
+   PSIBASE_SUBJECTIVE_TX
+   {
+      if (!codeTable.get(sender))
+         abortMessage("Only local services can register a session hook");
+      open<SessionHookTable>().put({sender, method});
+   }
+}
+
+void XHttp::clearSessionHook()
+{
+   auto sender = getSender();
+   PSIBASE_SUBJECTIVE_TX
+   {
+      open<SessionHookTable>().erase(sender);
+   }
 }
 
 bool XHttp::isSecure(int32_t socket)
