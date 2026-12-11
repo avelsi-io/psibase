@@ -43,5 +43,5 @@ Not yet reviewed.
 - PR2: Add tracers that use the call stack write created in PR1.
 - PR3: Composition of Wasm components.
 - PR4: Fold host into Wasm composite.
-- PR5: To be filled in.
+- PR5: Move call stack into a `host:callstack` Wasm plugin (loaded and driven by the Supervisor); composer auto-wires it first and untraced into any composite using `host:client` so tracers write directly to it, and enforces privileged export rules.
 - PR6: To be filled in.
