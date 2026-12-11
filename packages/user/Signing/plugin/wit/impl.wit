@@ -1,0 +1,8 @@
+package signing:plugin;
+
+world impl {
+    include host:client/imports;
+    include transact:plugin/imports;
+
+    export admin;
+}

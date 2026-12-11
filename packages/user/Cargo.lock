@@ -4044,6 +4044,17 @@ dependencies = [
  "psibase-user-workspace-hack",
  "r-signing",
  "signing",
+ "signing-plugin",
+]
+
+[[package]]
+name = "signing-plugin"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "signing",
+ "wit-bindgen-rt",
 ]
 
 [[package]]

@@ -76,6 +76,7 @@ members = [
     "Signing/core",
     "Signing/service",
     "Signing/query-service",
+    "Signing/plugin",
     "Signing/provider",
     "Signing/provider/service",
     "LocalAgent",

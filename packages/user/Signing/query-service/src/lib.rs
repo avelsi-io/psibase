@@ -43,14 +43,17 @@ pub mod service {
                 }
             }
             let body=serde_json::json!({"config":SigningConfigTable::read().get_index_pk().get(&()),"keys":keys.values().collect::<Vec<_>>(),"requests":requests,"block_num":block.blockNum,"commit_num":block.commitNum,"now":block.time.seconds().seconds}).to_string();
+            // Apps on sibling origins (BTC Bridge's administration) read the configuration.
+            let mut headers = allow_cors_for_subdomains(&request, true);
+            headers.push(HttpHeader {
+                name: "Cache-Control".into(),
+                value: "no-store".into(),
+            });
             return Some(HttpReply {
                 status: 200,
                 contentType: "application/json".into(),
                 body: body.into_bytes().into(),
-                headers: vec![HttpHeader {
-                    name: "Cache-Control".into(),
-                    value: "no-store".into(),
-                }],
+                headers,
             });
         }
         serve_action_templates::<signing::Wrapper>(&request)

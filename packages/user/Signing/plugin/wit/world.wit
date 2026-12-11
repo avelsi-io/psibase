@@ -1,0 +1,12 @@
+package signing:plugin;
+/// The signing service's own administration. Only the btcbridge plugin may call this: it sets the
+/// transaction's propose latch to `signhash`, so the action is proposed on the signing service
+/// account's behalf and runs once its owners approve.
+interface admin {
+    use host:types/types.{error};
+    /// `deployment`: 32-byte hex identity of this deployment; `providers`: 1 to 32 distinct accounts.
+    init: func(deployment: string, providers: list<string>) -> result<_, error>;
+}
+world imports {
+    import admin;
+}
