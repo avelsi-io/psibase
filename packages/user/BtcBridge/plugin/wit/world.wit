@@ -3,4 +3,23 @@ interface api {
     use host:types/types.{error};
     submit: func(actions: string) -> result<_, error>;
 }
-world imports { import api; }
+/// Administration of the bridge and its relay, for the BTC Bridge app only. Each function proposes
+/// its action on behalf of the service account (`btcbridge` or `btcrelay`) as a staged transaction
+/// from the connected account; it runs once the service account's owners approve it.
+interface admin {
+    use host:types/types.{error};
+    /// Request the three custody keys, one per signing provider.
+    create-keys: func(providers: list<string>) -> result<_, error>;
+    /// `policy-json`: the custody policy; its extended public keys must be signhash's published
+    /// roots, encoded for the policy's network.
+    init: func(policy-json: string, treasury: string) -> result<_, error>;
+    set-dep-fees: func(fee-bps: u16, publisher-bps: u16) -> result<_, error>;
+    set-test-mins: func(min-deposit: u64, min-withdrawal: u64) -> result<_, error>;
+    set-report-blocks: func(report-blocks: u32) -> result<_, error>;
+    init-relay: func(network: string, checkpoint-height: u32, context: list<string>, required: u32) -> result<_, error>;
+    set-required: func(required: u32) -> result<_, error>;
+}
+world imports {
+    import api;
+    import admin;
+}

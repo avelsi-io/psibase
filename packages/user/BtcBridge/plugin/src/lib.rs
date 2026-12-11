@@ -1,9 +1,12 @@
-//! Native wallet boundary. No private keys, sender override, admin or arbitrary action API.
+//! Native wallet boundary. No private keys or arbitrary action API. User actions are sent by the
+//! connected account; administration is only proposed on behalf of the service accounts.
 #[allow(warnings)]
 mod bindings;
+use bindings::exports::btcbridge::plugin::admin::Guest as Admin;
 use bindings::exports::btcbridge::plugin::api::Guest;
 use bindings::host::types::types::Error;
-use bindings::transact::plugin::api::add_action_to_transaction;
+use bindings::transact::plugin::api::{add_action_to_transaction, set_propose_latch};
+use btcbridge::action_structs as actions;
 use psibase::fracpack::Pack;
 use serde::Deserialize;
 use serde_json::Value;
@@ -132,6 +135,85 @@ impl Guest for Plugin {
             add_action_to_transaction(&a.method, &packed)?;
         }
         Ok(())
+    }
+}
+/// Only the BTC Bridge app may administer, and only by proposal: the propose latch makes
+/// `account` the sender of what follows, inside a staged transaction from the connected account.
+fn propose_as(account: &str) -> Result<(), Error> {
+    if bindings::host::client::api::get_sender() != "btcbridge" {
+        return Err(error("Bridge administration is only available from BTC Bridge"));
+    }
+    bindings::host::accounts::api::get_current_user()
+        .ok_or_else(|| error("Connect a Psibase account"))?;
+    set_propose_latch(Some(account))
+}
+fn propose(method: &str, packed: &[u8]) -> Result<(), Error> {
+    propose_as("btcbridge")?;
+    add_action_to_transaction(method, packed)
+}
+impl Admin for Plugin {
+    fn create_keys(providers: Vec<String>) -> Result<(), Error> {
+        let providers = providers
+            .iter()
+            .map(|p| p.parse())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| error("Invalid provider account"))?;
+        propose(
+            actions::createKeys::ACTION_NAME,
+            &actions::createKeys { providers }.packed(),
+        )
+    }
+    fn init(policy_json: String, treasury: String) -> Result<(), Error> {
+        let treasury = treasury
+            .parse()
+            .map_err(|_| error("Invalid treasury account"))?;
+        propose(
+            actions::init::ACTION_NAME,
+            &actions::init {
+                policy_json,
+                treasury,
+            }
+            .packed(),
+        )
+    }
+    fn set_dep_fees(fee_bps: u16, publisher_bps: u16) -> Result<(), Error> {
+        propose(
+            actions::setDepFees::ACTION_NAME,
+            &actions::setDepFees {
+                fee_bps,
+                publisher_bps,
+            }
+            .packed(),
+        )
+    }
+    fn set_test_mins(min_deposit: u64, min_withdrawal: u64) -> Result<(), Error> {
+        propose(
+            actions::setTestMins::ACTION_NAME,
+            &actions::setTestMins {
+                min_deposit,
+                min_withdrawal,
+            }
+            .packed(),
+        )
+    }
+    fn set_report_blocks(report_blocks: u32) -> Result<(), Error> {
+        propose(
+            actions::setReportBlocks::ACTION_NAME,
+            &actions::setReportBlocks { report_blocks }.packed(),
+        )
+    }
+    fn init_relay(
+        network: String,
+        checkpoint_height: u32,
+        context: Vec<String>,
+        required: u32,
+    ) -> Result<(), Error> {
+        propose_as("btcrelay")?;
+        bindings::btcrelay::plugin::admin::init(&network, checkpoint_height, &context, required)
+    }
+    fn set_required(required: u32) -> Result<(), Error> {
+        propose_as("btcrelay")?;
+        bindings::btcrelay::plugin::admin::set_required(required)
     }
 }
 bindings::export!(Plugin with_types_in bindings);

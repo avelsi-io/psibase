@@ -13,4 +13,16 @@ interface api {
     /// Signet relays take headers only with their proof; at most 16 per call.
     signet-headers: func(blocks: list<signet-block>) -> result<_, error>;
 }
-world imports { import api; }
+/// The relay's own administration. Only the btcbridge plugin may call these: it sets the
+/// transaction's propose latch to `btcrelay`, so the actions are proposed on the relay
+/// account's behalf and run once its owners approve.
+interface admin {
+    use host:types/types.{error};
+    /// `context`: raw headers ending at the checkpoint (see the relay's `init`).
+    init: func(network: string, checkpoint-height: u32, context: list<string>, required: u32) -> result<_, error>;
+    set-required: func(required: u32) -> result<_, error>;
+}
+world imports {
+    import api;
+    import admin;
+}

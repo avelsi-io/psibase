@@ -10,4 +10,5 @@ world impl {
     include btcrelay:plugin/imports;
 
     export api;
+    export admin;
 }
