@@ -36,6 +36,26 @@ namespace
 
    using Temporary = TemporaryTables<TempPendingRequestTable, TempResponseHandlerTable>;
 
+   // The parts of the host configuration that describe the node's listeners
+   struct ListenSpec
+   {
+      std::string                  protocol;
+      std::optional<std::string>   path;
+      std::optional<std::string>   address;
+      std::optional<std::uint16_t> port;
+      PSIO_REFLECT(ListenSpec, protocol, path, address, port)
+   };
+   struct HostSettings
+   {
+      std::vector<ListenSpec> listen;
+      PSIO_REFLECT(HostSettings, listen)
+   };
+   struct HostFile
+   {
+      HostSettings host;
+      PSIO_REFLECT(HostFile, host)
+   };
+
    std::string_view getRootHost(std::string_view host)
    {
       static std::vector<std::string> hosts = to<XAdmin>().options().hosts;
@@ -622,6 +642,43 @@ void XHttp::clearSessionHook()
    {
       open<SessionHookTable>().erase(sender);
    }
+}
+
+std::optional<SocketEndpoint> XHttp::nodeEndpoint()
+{
+   auto                         sender    = getSender();
+   auto                         codeTable = Native::subjective(KvMode::read).open<CodeTable>();
+   std::optional<HostConfigRow> config;
+   PSIBASE_SUBJECTIVE_TX
+   {
+      if (!codeTable.get(sender))
+         abortMessage("Only local services can use nodeEndpoint");
+      config = Native::session(KvMode::read).open<HostConfigTable>().get({});
+   }
+   if (!config)
+      return std::nullopt;
+
+   auto listen = psio::convert_from_json<HostFile>(config->config).host.listen;
+   if (auto local = std::ranges::find(listen, "local", &ListenSpec::protocol);
+       local != listen.end() && local->path)
+      return LocalEndpoint{*local->path};
+
+   auto http = std::ranges::find(listen, "http", &ListenSpec::protocol);
+   if (http == listen.end() || !http->address || !http->port)
+      return std::nullopt;
+   auto address = parseIPAddress(*http->address);
+   if (!address)
+      return std::nullopt;
+   if (auto* v4 = std::get_if<IPV4Address>(&*address))
+   {
+      if (*v4 == IPV4Address{})
+         *v4 = IPV4Address{{127, 0, 0, 1}};
+      return IPV4Endpoint{*v4, *http->port};
+   }
+   auto& v6 = std::get<IPV6Address>(*address);
+   if (v6 == IPV6Address{})
+      v6.bytes.back() = 1;
+   return IPV6Endpoint{v6, *http->port};
 }
 
 bool XHttp::isSecure(int32_t socket)

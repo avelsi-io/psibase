@@ -175,6 +175,12 @@ namespace LocalService
 
       /// Removes the sender's session callback, if any
       void clearSessionHook();
+
+      /// Returns an endpoint for `sendRequest` that reaches this node's
+      /// own HTTP listener. Prefers a unix socket; a wildcard address is
+      /// replaced by loopback. Returns nullopt if the node has neither a
+      /// unix socket nor an http listener. Only local services may call it.
+      std::optional<psibase::SocketEndpoint> nodeEndpoint();
    };
    PSIO_REFLECT(XHttp,
                 method(send, socket, data, flags),
@@ -193,7 +199,8 @@ namespace LocalService
                 method(startSession),
                 method(isSecure, socket),
                 method(setSessionHook, method),
-                method(clearSessionHook))
+                method(clearSessionHook),
+                method(nodeEndpoint))
 
    PSIBASE_REFLECT_TABLES(XHttp, XHttp::Subjective, XHttp::Session)
 

@@ -162,6 +162,15 @@ mod service {
     fn clearSessionHook() {
         unimplemented!()
     }
+
+    /// Returns an endpoint for `sendRequest` that reaches this node's
+    /// own HTTP listener. Prefers a unix socket; a wildcard address is
+    /// replaced by loopback. Returns None if the node has neither a
+    /// unix socket nor an http listener. Only local services may call it.
+    #[action]
+    fn nodeEndpoint() -> Option<SocketEndpoint> {
+        unimplemented!()
+    }
 }
 
 #[test]

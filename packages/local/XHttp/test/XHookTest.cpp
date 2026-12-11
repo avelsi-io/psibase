@@ -30,6 +30,12 @@ std::optional<HttpReply> XHookTest::serveSys(HttpRequest request)
       auto body = std::to_string(count);
       return HttpReply{.contentType = "text/plain", .body = {body.begin(), body.end()}};
    }
+   else if (path == "/endpoint")
+   {
+      auto endpoint = to<XHttp>().nodeEndpoint();
+      auto body     = endpoint ? to_string(*endpoint) : std::string("none");
+      return HttpReply{.contentType = "text/plain", .body = {body.begin(), body.end()}};
+   }
    return {};
 }
 
