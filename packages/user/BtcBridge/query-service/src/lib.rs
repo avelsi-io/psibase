@@ -70,6 +70,20 @@ pub mod service {
                 let row = height.and_then(|h| btcrelay::Wrapper::call().getAtHeight(h));
                 return reply(200, json!(row));
             }
+            // The custody keys with what signhash knows of them: whether their provider has
+            // published the public root yet.
+            if path == "/custody" {
+                let keys: Vec<_> = CustodyKeyTable::read()
+                    .get_index_pk()
+                    .iter()
+                    .map(|custody| {
+                        let key = signing::Wrapper::call().getKey(custody.key);
+                        json!({"signer":custody.signer,"key":custody.key,"provider":custody.provider,"owner":key.owner,
+                        "public_root":key.public_root,"requested_block":key.requested_block,"published_block":key.published_block})
+                    })
+                    .collect();
+                return reply(200, json!({ "keys": keys }));
+            }
             if path == "/outpoint" {
                 let Some(txid) = parameter(query, "txid") else {
                     return reply(400, json!({"error":"Missing txid"}));
