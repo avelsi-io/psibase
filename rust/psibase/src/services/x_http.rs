@@ -144,6 +144,24 @@ mod service {
     fn isSecure(socket: i32) -> bool {
         unimplemented!()
     }
+
+    /// Registers `sender::method()` to be called at the beginning of
+    /// every session, after the node's own startup. Replaces the sender's
+    /// previous registration. Only local services may register.
+    ///
+    /// The callback runs before HTTP requests are accepted. It should only
+    /// schedule work (e.g. with x-timer) and must not abort, because an
+    /// abort prevents the remaining callbacks from running.
+    #[action]
+    fn setSessionHook(method: MethodNumber) {
+        unimplemented!()
+    }
+
+    /// Removes the sender's session callback, if any
+    #[action]
+    fn clearSessionHook() {
+        unimplemented!()
+    }
 }
 
 #[test]
