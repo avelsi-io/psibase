@@ -79,6 +79,8 @@ members = [
     "Signing/provider",
     "Signing/provider/service",
     "LocalAgent",
+    "BtcBridge/relayer",
+    "BtcBridge/relayer/service",
     "BtcBridge",
     "BtcBridge/core",
     "BtcBridge/service",
