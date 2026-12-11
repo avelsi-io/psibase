@@ -72,6 +72,10 @@ members = [
     "NameMarket/service",
     "NameMarket/query-service",
     "NameMarket/plugin",
+    "Signing",
+    "Signing/core",
+    "Signing/service",
+    "Signing/query-service",
 ]
 
 exclude = [
