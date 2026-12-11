@@ -41,6 +41,8 @@ if(DEFINED IS_WASM)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)
+    add_usr_cargo_psibase_test(BtcBridge)
+    add_usr_cargo_psibase_test(BtcRelay)
     add_usr_cargo_psibase_test(Chainmail)
     add_usr_cargo_psibase_test(DiffAdjust)
     add_usr_cargo_psibase_test(Evaluations)
@@ -56,6 +58,9 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(TokenStream)
     add_usr_cargo_psibase_test(TokenSwap)
     add_usr_cargo_psibase_test(Tokens)
+    # secp256k1-sys compiles C for wasm32-wasip1
+    set_tests_properties(rs-test-BtcBridge rs-test-BtcRelay PROPERTIES ENVIRONMENT
+        "CC_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/clang;AR_wasm32_wasip1=${WASI_SDK_PREFIX}/bin/llvm-ar;CFLAGS_wasm32_wasip1=--sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot")
 
     add_test(
         NAME supervisor-ui-vitest
