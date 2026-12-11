@@ -392,3 +392,5 @@ pub mod service {
             .and_then(|c| HeaderTable::read().get_index_pk().get(&c.id))
     }
 }
+
+mod tests;

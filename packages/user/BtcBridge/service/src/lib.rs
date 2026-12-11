@@ -1008,3 +1008,5 @@ pub mod service {
         btcrelay::Wrapper::call().protect(block);
     }
 }
+
+mod tests;

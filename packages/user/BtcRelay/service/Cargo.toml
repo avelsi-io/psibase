@@ -16,3 +16,6 @@ serde_json.workspace = true
 btcbridge-core = { path = "../../BtcBridge/core", version = "0.29.0" }
 psibase-user-workspace-hack.workspace = true
 
+[dev-dependencies]
+btcbridge-pkg = { path = "../../BtcBridge", version = "0.29.0" }
+signing-pkg = { path = "../../Signing", version = "0.29.0" }
