@@ -167,7 +167,7 @@ namespace
                if (iter == end || *iter++ != ':')
                   return {};
             }
-            if (iter != end && (*iter == ']' || *iter == '%'))
+            if (iter == end ? i < 16 : (*iter == ']' || *iter == '%'))
                break;
          }
          if (i >= 16)

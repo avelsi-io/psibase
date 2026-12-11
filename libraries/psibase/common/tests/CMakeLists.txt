@@ -5,6 +5,7 @@ if(DEFINED IS_NATIVE)
     find_package(Threads REQUIRED)
     add_executable(psibase-common-tests
         name.cpp
+        socket-info.cpp
     )
     target_link_libraries(psibase-common-tests psibase Catch2::Catch2WithMain Threads::Threads )
 endif()
