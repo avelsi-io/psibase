@@ -176,6 +176,12 @@ mod service {
             p.checkpoint_height = checkpoint_height;
             p.required = relay["required"].as_u64().unwrap_or(0);
         });
+        if height < checkpoint_height {
+            return Err(format!(
+                "The Bitcoin source is at block {height}, before the relay's checkpoint {checkpoint_height}; is it still syncing?"
+            )
+            .into());
+        }
         let mut common = height.min(relay_height);
         loop {
             let row = cx.node(format!("/header?height={common}"))?;
