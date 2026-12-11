@@ -110,8 +110,9 @@ function ProviderCard({
                 {p.backed_up === null && (
                     <Alert>
                         <AlertDescription>
-                            Created before custody key backups: its key cannot be exported. Move
-                            its keys to a backed-up provider when convenient.
+                            Created before custody key backups: its key cannot be exported, and
+                            exists only in this node&apos;s database. Keys it published stay bound
+                            to it; use a new, backed-up provider for new deployments.
                         </AlertDescription>
                     </Alert>
                 )}
