@@ -152,6 +152,10 @@ fn propose(method: &str, packed: &[u8]) -> Result<(), Error> {
     add_action_to_transaction(method, packed)
 }
 impl Admin for Plugin {
+    fn init_signing(deployment: String, providers: Vec<String>) -> Result<(), Error> {
+        propose_as("signhash")?;
+        bindings::signing::plugin::admin::init(&deployment, &providers)
+    }
     fn create_keys(providers: Vec<String>) -> Result<(), Error> {
         let providers = providers
             .iter()

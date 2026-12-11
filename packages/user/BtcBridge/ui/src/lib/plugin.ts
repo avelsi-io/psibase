@@ -22,7 +22,7 @@ export const submitActions = (actions: BridgeAction[]) =>
         { enabled: true, returnPath: here() },
     );
 
-/// Administration, proposed on behalf of `btcbridge` or `btcrelay` by the connected account.
+/// Administration, proposed on behalf of `signhash`, `btcbridge` or `btcrelay` by the connected account.
 export const callAdmin = (method: string, params: unknown[]) =>
     supervisor.functionCall(
         { service: "btcbridge", intf: "admin", method, params },

@@ -176,6 +176,11 @@ export type CustodyKeyStatus = CustodyKey & {
     published_block: number;
 };
 
+export type SigningConfig = {
+    deployment: string;
+    providers: string[];
+};
+
 export type Page<T> = { rows: T[]; next: string | null };
 
 export type TransactionSummary = {

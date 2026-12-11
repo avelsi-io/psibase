@@ -1,3 +1,5 @@
+import { siblingUrl } from "@psibase/common-lib";
+
 import type {
     BatchDetail,
     BatchSummary,
@@ -7,6 +9,7 @@ import type {
     HeaderRow,
     Page,
     RetiredRequest,
+    SigningConfig,
     Snapshot,
     Utxo,
     WithdrawalRequest,
@@ -76,4 +79,12 @@ export const bridge = {
         request<Page<DepositAddress>>(`/explorer/addresses${query({ limit: 25, ...p })}`),
     retired: (p: { cursor?: string | null; owner?: string; limit?: number }) =>
         request<Page<RetiredRequest>>(`/explorer/retired${query({ limit: 10, ...p })}`),
+};
+
+/// The signing service's configuration, from its query service on its own origin.
+export const signing = {
+    config: () =>
+        request<{ config: SigningConfig | null }>(
+            siblingUrl(null, "signhash", "/snapshot?provider=signhash"),
+        ).then((r) => r.config),
 };

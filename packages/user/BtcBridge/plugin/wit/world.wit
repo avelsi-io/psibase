@@ -3,11 +3,14 @@ interface api {
     use host:types/types.{error};
     submit: func(actions: string) -> result<_, error>;
 }
-/// Administration of the bridge and its relay, for the BTC Bridge app only. Each function proposes
-/// its action on behalf of the service account (`btcbridge` or `btcrelay`) as a staged transaction
-/// from the connected account; it runs once the service account's owners approve it.
+/// Administration of the bridge, its relay and its signing service, for the BTC Bridge app only.
+/// Each function proposes its action on behalf of the service account (`btcbridge`, `btcrelay` or
+/// `signhash`) as a staged transaction from the connected account; it runs once the service
+/// account's owners approve it.
 interface admin {
     use host:types/types.{error};
+    /// Initialize the signing service (signhash) with its deployment identity and providers.
+    init-signing: func(deployment: string, providers: list<string>) -> result<_, error>;
     /// Request the three custody keys, one per signing provider.
     create-keys: func(providers: list<string>) -> result<_, error>;
     /// `policy-json`: the custody policy; its extended public keys must be signhash's published

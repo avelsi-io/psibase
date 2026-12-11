@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { CustodyStep } from "@/components/admin/custody-step";
 import { OperateStep } from "@/components/admin/operate-step";
@@ -7,7 +7,7 @@ import { PolicyStep } from "@/components/admin/policy-step";
 import { RelayStep } from "@/components/admin/relay-step";
 import { SigningStep } from "@/components/admin/signing-step";
 import { useBridge } from "@/hooks/use-bridge";
-import { bridge } from "@/lib/api";
+import { bridge, signing } from "@/lib/api";
 import { isLive } from "@/lib/types";
 
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
@@ -24,7 +24,11 @@ export function Admin() {
         queryFn: bridge.custody,
         refetchInterval: 5000,
     });
-    const [signingDone, setSigningDone] = useState(false);
+    const signingConfig = useQuery({
+        queryKey: ["btcbridge", "signing"],
+        queryFn: signing.config,
+        refetchInterval: (q) => (q.state.data ? false : 5000),
+    });
 
     const s = snapshot.data;
     const keys = useMemo(() => custody.data?.keys ?? [], [custody.data]);
@@ -39,8 +43,8 @@ export function Admin() {
                 <AlertTitle>Administration</AlertTitle>
                 <AlertDescription>
                     <p>
-                        Setup and policy actions run as the <code>btcbridge</code> and <code>btcrelay</code> service
-                        accounts. Your account proposes them; they execute at once when your account alone satisfies
+                        Setup and policy actions run as the <code>signhash</code>, <code>btcbridge</code> and{" "}
+                        <code>btcrelay</code> service accounts. Your account proposes them; they execute at once when your account alone satisfies
                         the service account&apos;s authorization (on a development chain, the block producer), and
                         otherwise wait in Config&apos;s pending transactions for the other approvals.
                     </p>
@@ -51,10 +55,7 @@ export function Admin() {
                     </Button>
                 )}
             </Alert>
-            <SigningStep
-                done={keys.length > 0 || signingDone}
-                onDone={() => setSigningDone(true)}
-            />
+            <SigningStep config={signingConfig.data} enabled={!!user} loading={signingConfig.isPending} />
             <CustodyStep keys={keys} enabled={!!user} loading={custody.isPending} />
             <RelayStep snapshot={s} enabled={!!user} />
             <PolicyStep snapshot={s} keys={keys} ready={published} enabled={!!user} />

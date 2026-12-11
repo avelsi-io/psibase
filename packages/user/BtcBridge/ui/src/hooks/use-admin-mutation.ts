@@ -7,9 +7,9 @@ import { callAdmin } from "@/lib/plugin";
 import { checkLastTx } from "@shared/lib/staging/check-staging";
 import { toast } from "@shared/shadcn/ui/sonner";
 
-/// An administrative action, proposed by the connected account on behalf of `btcbridge` or
-/// `btcrelay`. It runs at once if that account alone satisfies the service account's auth;
-/// otherwise it waits in Config's pending transactions for the other approvals.
+/// An administrative action, proposed by the connected account on behalf of `signhash`,
+/// `btcbridge` or `btcrelay`. It runs at once if that account alone satisfies the service
+/// account's auth; otherwise it waits in Config's pending transactions for the other approvals.
 export function useAdminMutation<TVariables>(
     method: string,
     params: (variables: TVariables) => Promise<unknown[]> | unknown[],

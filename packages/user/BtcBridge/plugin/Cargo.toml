@@ -32,3 +32,4 @@ world = "impl"
 "permissions:plugin" = { path = "../../Permissions/plugin/wit/world.wit" }
 "tokens:plugin" = { path = "../../Tokens/plugin/wit/world.wit" }
 "btcrelay:plugin" = { path = "../../BtcRelay/plugin/wit/world.wit" }
+"signing:plugin" = { path = "../../Signing/plugin/wit/world.wit" }
