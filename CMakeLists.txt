@@ -554,6 +554,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/BtcBridge.psi
     PATH packages/user/BtcBridge
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${BtcBridge_js_DEP}
     ENV ${WASI_C_ENV}
 )
 

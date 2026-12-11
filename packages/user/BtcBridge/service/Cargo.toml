@@ -6,8 +6,14 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
+# The app reads Bitcoin from an Esplora API the user chooses: any HTTPS origin, or one on localhost.
+postinstall = [
+    { sender = "btcbridge", service = "sites", method = "enablespa", data = { enable = true } },
+    { sender = "btcbridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' https: http://localhost:* http://127.0.0.1:* *.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';" } },
+]
 server = "r-btcbridge"
 plugins = ["btcbridge-plugin"]
+data = [{ src = "../ui/dist", dst = "/" }]
 
 [dependencies]
 psibase.workspace = true

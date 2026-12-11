@@ -31,6 +31,7 @@ set(UI_PROJECTS
     user/Fractals/ui:Fractals_js
     user/FractalCore/ui:FractalCore_js
     user/TokenStream/ui:TokenStream_js
+    user/BtcBridge/ui:BtcBridge_js
     user/CommonApi/common/packages/plugin-tester/ui:PluginTester_js
     user/Explorer/ui:Explorer_js
     user/Homepage/ui:Homepage_js
