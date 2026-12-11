@@ -66,8 +66,55 @@ fn parse_url(url: &str) -> Result<Url, String> {
     })
 }
 
+/// Plain `http://` may carry RPC credentials, so it is allowed only to this
+/// machine or a private network: `localhost`, loopback (127.0.0.0/8, ::1),
+/// RFC 1918 (10/8, 172.16/12, 192.168/16), link-local (169.254/16, fe80::/10)
+/// and IPv6 unique local (fc00::/7) addresses. Any other host, including host
+/// names other than `localhost`, needs `https://`.
 pub fn validate_url(url: &str) -> Result<(), String> {
-    parse_url(url).map(|_| ())
+    let url = parse_url(url)?;
+    if !url.tls && !private_host(&url.host) {
+        return Err(
+            "Use https:// for this host: http:// is allowed only to localhost and private network addresses"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Whether two source URLs reach the same server: same scheme, host and port
+pub fn same_server(a: &str, b: &str) -> bool {
+    match (parse_url(a), parse_url(b)) {
+        (Ok(a), Ok(b)) => a.tls == b.tls && a.host.eq_ignore_ascii_case(&b.host),
+        _ => false,
+    }
+}
+
+/// `host[:port]` without the port
+fn host_name(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("");
+    }
+    match authority.rsplit_once(':') {
+        Some((host, _)) if !host.contains(':') => host,
+        _ => authority,
+    }
+}
+
+fn private_host(authority: &str) -> bool {
+    use std::net::IpAddr;
+    let host = host_name(authority);
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(a)) => a.is_loopback() || a.is_private() || a.is_link_local(),
+        Ok(IpAddr::V6(a)) => {
+            let first = a.segments()[0];
+            a.is_loopback() || first & 0xffc0 == 0xfe80 || first & 0xfe00 == 0xfc00
+        }
+        Err(_) => false,
+    }
 }
 
 impl Source {
@@ -439,5 +486,45 @@ mod tests {
         assert_eq!(u.path, "");
         assert!(parse_url("ftp://x").is_err());
         assert!(parse_url("http://").is_err());
+    }
+
+    #[test]
+    fn plain_http_only_to_private_hosts() {
+        for ok in [
+            "http://127.0.0.1:18443",
+            "http://127.8.9.10",
+            "http://localhost:8332/",
+            "http://10.0.0.5:8332",
+            "http://172.16.1.1:8332",
+            "http://172.31.255.1",
+            "http://192.168.1.20:8332",
+            "http://169.254.3.4",
+            "http://[::1]:8332",
+            "http://[fe80::1]:8332",
+            "http://[fd12:3456::1]:8332",
+            "https://mempool.space/signet/api",
+            "https://203.0.113.9:8332",
+        ] {
+            assert!(validate_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://mempool.space/signet/api",
+            "http://203.0.113.9:8332",
+            "http://172.32.0.1",
+            "http://bitcoind:8332",
+            "http://[2001:db8::1]:8332",
+            "http://localhost.example.com",
+        ] {
+            assert!(validate_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn same_server_compares_scheme_host_and_port() {
+        assert!(same_server("http://127.0.0.1:18443", "http://127.0.0.1:18443/wallet"));
+        assert!(same_server("https://Example.com/api", "https://example.com/other"));
+        assert!(!same_server("http://127.0.0.1:18443", "http://127.0.0.1:18444"));
+        assert!(!same_server("http://127.0.0.1:18443", "https://127.0.0.1:18443"));
+        assert!(!same_server("http://127.0.0.1:18443", "http://10.0.0.1:18443"));
     }
 }

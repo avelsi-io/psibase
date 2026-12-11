@@ -576,7 +576,8 @@ mod service {
         kind: Kind,
         url: String,
         user: Option<String>,
-        /// Omitted keeps the stored password
+        /// Omitted keeps the stored password, unless the type, scheme, host or
+        /// port changes: then the stored user and password are cleared
         password: Option<String>,
         wallet: Option<String>,
     }
@@ -648,11 +649,21 @@ mod service {
                 if body.kind == Kind::Core && (wallet.is_empty() || !wallet.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
                     return Err(bad("wallet name may contain letters, digits, - and _"));
                 }
+                // Stored credentials are only ever sent to the server they were entered for
+                let had_password = old.as_ref().is_some_and(|o| !o.password.is_empty());
+                let kept = old.filter(|o| o.kind == body.kind && source::same_server(&o.url, &body.url));
+                if had_password && kept.is_none() && body.password.is_none() {
+                    agent::note("Bitcoin source changed: the stored RPC credentials were cleared".into());
+                }
+                let (user, password) = match kept {
+                    Some(k) => (body.user.unwrap_or(k.user), body.password.unwrap_or(k.password)),
+                    None => (body.user.unwrap_or_default(), body.password.unwrap_or_default()),
+                };
                 c.source = Some(Source {
                     kind: body.kind,
                     url: body.url.trim_end_matches('/').to_string(),
-                    user: body.user.unwrap_or_default(),
-                    password: body.password.or(old.map(|s| s.password)).unwrap_or_default(),
+                    user,
+                    password,
                     wallet,
                 });
                 save_config(&c);

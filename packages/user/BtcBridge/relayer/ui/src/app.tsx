@@ -56,6 +56,16 @@ type Status = {
     };
 };
 
+// Scheme, host and port: stored credentials are kept only while these and the type stay the same
+function serverOf(url: string): string {
+    try {
+        const u = new URL(url);
+        return `${u.protocol}//${u.host}`.toLowerCase();
+    } catch {
+        return url;
+    }
+}
+
 function SourceCard({
     data,
     post,
@@ -79,6 +89,11 @@ function SourceCard({
         // Only when the stored source changes
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [s?.kind, s?.url, s?.user, s?.wallet]);
+    const sameServer = !!s && s.kind === kind && serverOf(s.url) === serverOf(url);
+    const changeServer = (nextKind: Kind, nextUrl: string) => {
+        if (s && (s.kind !== nextKind || serverOf(s.url) !== serverOf(nextUrl)) && user === s.user)
+            setUser("");
+    };
     const save = () => {
         post("/api/source", {
             kind,
@@ -102,7 +117,13 @@ function SourceCard({
             <CardContent className="space-y-3">
                 <div className="space-y-1">
                     <Label>Type</Label>
-                    <Select value={kind} onValueChange={(v) => setKind(v as Kind)}>
+                    <Select
+                        value={kind}
+                        onValueChange={(v) => {
+                            changeServer(v as Kind, url);
+                            setKind(v as Kind);
+                        }}
+                    >
                         <SelectTrigger>
                             <SelectValue />
                         </SelectTrigger>
@@ -121,8 +142,15 @@ function SourceCard({
                                 : "https://mempool.space/signet/api"
                         }
                         value={url}
-                        onChange={(e) => setUrl(e.target.value)}
+                        onChange={(e) => {
+                            changeServer(kind, e.target.value);
+                            setUrl(e.target.value);
+                        }}
                     />
+                    <p className="text-muted-foreground text-sm">
+                        http:// is accepted only for localhost and private network addresses;
+                        use https:// for any other host.
+                    </p>
                 </div>
                 {kind === "core" && (
                     <>
@@ -135,13 +163,17 @@ function SourceCard({
                             <Input
                                 type="password"
                                 placeholder={
-                                    s?.password_set
+                                    s?.password_set && sameServer
                                         ? "set (leave empty to keep)"
-                                        : "not set"
+                                        : "not set for this server"
                                 }
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                             />
+                            <p className="text-muted-foreground text-sm">
+                                Changing the type, scheme, host or port clears the stored user
+                                and password; enter them again for the new server.
+                            </p>
                         </div>
                         <div className="space-y-1">
                             <Label>Watch-only wallet</Label>
