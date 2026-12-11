@@ -301,7 +301,9 @@ pub mod service {
     /// Returns quantity of tokens in the shared balance
     #[action]
     fn getSharedBal(token_id: TID, creditor: AccountNumber, debitor: AccountNumber) -> Quantity {
-        SharedBalance::get_or_new(creditor, debitor, token_id).balance
+        SharedBalance::get(creditor, debitor, token_id)
+            .map(|b| b.balance)
+            .unwrap_or(0.into())
     }
 
     /// Recalls an amount of tokens from a user's primary or sub-account balance and burns them
