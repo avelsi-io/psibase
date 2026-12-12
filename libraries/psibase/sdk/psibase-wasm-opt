@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # clang is not smart about running wasm-opt
 # - wasm-opt does not handle debug info, so RelWithDebInfo doesn't work

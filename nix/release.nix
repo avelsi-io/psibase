@@ -51,12 +51,12 @@ let
       }
       {
         name = "react.production.min.js";
-        url = "https://unpkg.com/react@18/umd/react.production.min.js";
+        url = "https://unpkg.com/react@18.3.1/umd/react.production.min.js";
         hash = "sha256-2Unxw2h67a3O2shSYYZfKbF80nOZfn9rK/xTsvnUxN0=";
       }
       {
         name = "react-dom.production.min.js";
-        url = "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js";
+        url = "https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js";
         hash = "sha256-NfT5dPSyvNRNpzljNH+JUuNB+DkJ5EmCJ9Tia5j2bw0=";
       }
     ]);

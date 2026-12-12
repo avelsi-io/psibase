@@ -119,7 +119,7 @@ nix build .#psibase
 
 This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
 
-The main build uses `$NIX_BUILD_CORES` jobs, and `--cores N` lowers that. It does not cap everything: the WASM dependencies CMake builds while configuring (zlib, GMP and OpenSSL with `make -j`, Botan with one job per host CPU) ignore it.
+The main build uses `$NIX_BUILD_CORES` jobs, and `--cores N` lowers that. It does not cap everything: CMake's WASM dependencies ignore it (zlib, GMP, and OpenSSL run unbounded `make -j` while configuring `wasm/`, and Botan uses `make -j` with the host CPU count), and concurrent Cargo targets each use up to `$NIX_BUILD_CORES` jobs.
 
 The sandbox has no network, so Nix supplies what CMake would download:
 

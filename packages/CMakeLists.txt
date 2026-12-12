@@ -14,28 +14,22 @@ function(add_usr_cargo_psibase_test name)
     )
 endfunction()
 
-function(downloadThirdParty depName depUrl)
+function(downloadThirdParty depUrl depSha256)
+    get_filename_component(depFile "${depUrl}" NAME)
     if(PSIBASE_DEP_MIRROR)
-        # ExternalProject doesn't copy file:// URLs into the download dir
-        get_filename_component(depFile "${depUrl}" NAME)
-        set(depPath ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty/src/${depFile})
-        file(DOWNLOAD ${PSIBASE_DEP_MIRROR}/${depFile} ${depPath} STATUS depStatus)
-        list(GET depStatus 0 depCode)
-        if(NOT depCode EQUAL 0)
-            file(REMOVE ${depPath})
-            message(FATAL_ERROR "Fetching ${depFile} from ${PSIBASE_DEP_MIRROR} failed: ${depStatus}")
-        endif()
-        return()
+        set(depUrl "${PSIBASE_DEP_MIRROR}/${depFile}")
     endif()
-    ExternalProject_Add(
-        ${depName}
-        PREFIX ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty
-        URL ${depUrl}
-        DOWNLOAD_NO_EXTRACT 1
-        CONFIGURE_COMMAND ""
-        BUILD_COMMAND ""
-        INSTALL_COMMAND ""
-        )
+    set(depPath ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty/src/${depFile})
+    file(DOWNLOAD "${depUrl}" "${depPath}"
+        EXPECTED_HASH SHA256=${depSha256}
+        STATUS depStatus
+        TIMEOUT 600
+        TLS_VERIFY ON)
+    list(GET depStatus 0 depCode)
+    if(NOT depCode EQUAL 0)
+        file(REMOVE "${depPath}")
+        message(FATAL_ERROR "Fetching ${depUrl} failed: ${depStatus}")
+    endif()
 endfunction(downloadThirdParty)
 
 add_subdirectory(local)
