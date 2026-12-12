@@ -19,7 +19,7 @@ function(downloadThirdParty depUrl depSha256)
     if(PSIBASE_DEP_MIRROR)
         set(depUrl "${PSIBASE_DEP_MIRROR}/${depFile}")
     endif()
-    set(depPath ${CMAKE_CURRENT_SOURCE_DIR}/common/resources/thirdParty/src/${depFile})
+    set(depPath ${CMAKE_CURRENT_BINARY_DIR}/common/resources/thirdParty/src/${depFile})
     file(DOWNLOAD "${depUrl}" "${depPath}"
         EXPECTED_HASH SHA256=${depSha256}
         STATUS depStatus

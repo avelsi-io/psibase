@@ -47,7 +47,11 @@ fi
 # Resolve result once, so a rebuild can't change the node or the boot command
 # mid-run. psibase finds its packages relative to its own path.
 RELEASE="$(readlink -f "$PROJECT_ROOT/result")"
-echo "Boot with: $RELEASE/bin/psibase boot -p $PRODUCER" >&2
+if [[ "$PORT" =~ ^[0-9]+$ ]]; then
+    echo "Once psinode is listening, boot with: $RELEASE/bin/psibase boot -a http://psibase.localhost:$PORT/ -p $PRODUCER" >&2
+else
+    echo "Once psinode is listening, boot with: $RELEASE/bin/psibase boot -a <node-url> -p $PRODUCER" >&2
+fi
 
 DB="$PROJECT_ROOT/db"
 rm -rf "$DB"

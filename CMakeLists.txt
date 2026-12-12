@@ -691,7 +691,7 @@ psibase_package(
 )
 
 set(COMMON_API ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi)
-set(THIRD_SRC ${COMMON_API}/common/resources/thirdParty/src)
+set(THIRD_SRC ${CMAKE_CURRENT_BINARY_DIR}/wasm/packages/user/CommonApi/common/resources/thirdParty/src)
 set(THIRD_FILES
     ${THIRD_SRC}/htm.module.js
     ${THIRD_SRC}/react-dom.production.min.js
