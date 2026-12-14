@@ -28,19 +28,27 @@ export interface PluginPostDetails {
     body: BodyType;
 }
 
-/// Imports exposed to privileged plugins
+/// Imports exposed to privileged plugins.
+/// Under JSPI, async-capable imports may return a Promise so jco can wrap
+/// them with WebAssembly.Suspending; without JSPI they return synchronously.
 export interface BridgeImports {
     "supervisor:bridge/intf": {
         sendRequest: (
             req: HttpRequest,
             withCredentials?: boolean,
-        ) => HttpResponse;
+        ) => HttpResponse | Promise<HttpResponse>;
         serviceStack: () => string[];
         getRootDomain: () => string;
-        sign: (msg: Uint8Array, publicKey: string) => Uint8Array;
-        signExplicit: (msg: Uint8Array, privateKey: string) => Uint8Array;
-        importKey: (privateKey: string) => string;
-        importKeyTransient: (privateKey: string) => string;
+        sign: (
+            msg: Uint8Array,
+            publicKey: string,
+        ) => Uint8Array | Promise<Uint8Array>;
+        signExplicit: (
+            msg: Uint8Array,
+            privateKey: string,
+        ) => Uint8Array | Promise<Uint8Array>;
+        importKey: (privateKey: string) => string | Promise<string>;
+        importKeyTransient: (privateKey: string) => string | Promise<string>;
         getClientKey: () => Uint8Array;
     };
     "supervisor:bridge/database": {
@@ -48,7 +56,7 @@ export interface BridgeImports {
             duration: number,
             key: string,
             debugKey: string,
-        ) => Uint8Array | null;
+        ) => Uint8Array | null | Promise<Uint8Array | null>;
         set: (duration: number, key: string, value: Uint8Array) => void;
         remove: (duration: number, key: string) => void;
     };

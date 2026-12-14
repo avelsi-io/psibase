@@ -14,6 +14,70 @@ type GenerateOptions = Parameters<typeof generate>[1];
 
 type PluginImports = Record<string, Record<string, unknown>>;
 
+export function isWasmJspiAvailable(): boolean {
+    return (
+        typeof WebAssembly !== "undefined" &&
+        typeof (WebAssembly as typeof WebAssembly & { Suspending?: unknown })
+            .Suspending === "function"
+    );
+}
+
+/** Bridge imports whose host functions may return a Promise under JSPI. */
+const JSPI_BRIDGE_FUNCS = new Set([
+    "supervisor:bridge/intf#send-request",
+    "supervisor:bridge/intf#sign",
+    "supervisor:bridge/intf#sign-explicit",
+    "supervisor:bridge/intf#import-key",
+    "supervisor:bridge/intf#import-key-transient",
+    "supervisor:bridge/database#get",
+]);
+
+function isConstructorFunc(name: string): boolean {
+    return isResourceMethod(name) && name.includes("[constructor]");
+}
+
+export function collectJspiImportNames(importedFuncs: Functions): string[] {
+    const names: string[] = [];
+    for (const intf of importedFuncs.interfaces) {
+        if (intf.namespace === "wasi") continue;
+        const id = `${intf.namespace}:${intf.package}/${intf.name}`;
+        if (intf.namespace === "supervisor") {
+            for (const func of intf.funcs) {
+                const name = `${id}#${func.name}`;
+                if (JSPI_BRIDGE_FUNCS.has(name)) names.push(name);
+            }
+            continue;
+        }
+        // Any cross-plugin call (except resource constructors, which must stay
+        // synchronous in JS) may transitively reach an async host:http or
+        // host:db operation and return a Promise under JSPI.
+        for (const func of intf.funcs) {
+            if (isConstructorFunc(func.name)) continue;
+            names.push(`${id}#${func.name}`);
+            names.push(`${intf.name}#${func.name}`);
+        }
+    }
+    return names;
+}
+
+export function collectJspiExportNames(exportedFuncs: Functions): string[] {
+    const names: string[] = [];
+    for (const intf of exportedFuncs.interfaces) {
+        if (intf.namespace === "wasi") continue;
+        const id = `${intf.namespace}:${intf.package}/${intf.name}`;
+        for (const func of intf.funcs) {
+            if (isConstructorFunc(func.name)) continue;
+            names.push(`${id}#${func.name}`);
+            names.push(`${intf.name}#${func.name}`);
+        }
+    }
+    for (const func of exportedFuncs.funcs) {
+        if (isConstructorFunc(func.name)) continue;
+        names.push(func.name);
+    }
+    return names;
+}
+
 const cli = cliNs as any;
 const clocks = clocksNs as any;
 const filesystem = filesystemNs as any;
@@ -227,8 +291,17 @@ async function compileWasmComponent(
     wasmBytes: Uint8Array,
     imports: PluginImports,
     debugFileName: string,
+    jspi?: { imports: string[]; exports: string[] },
 ): Promise<CompiledPlugin> {
     const name = "component";
+    const useJspi =
+        jspi !== undefined &&
+        (jspi.imports.length > 0 || jspi.exports.length > 0);
+    if (useJspi && !isWasmJspiAvailable()) {
+        throw new Error(
+            `Cannot load ${debugFileName}: this browser cannot run plugins that need WebAssembly JSPI (WebAssembly.Suspending).`,
+        );
+    }
     const opts: GenerateOptions = {
         name,
         noTypescript: true,
@@ -238,6 +311,17 @@ async function compileWasmComponent(
         validLiftingOptimization: false,
         noNamespacedExports: true,
         tracing: false,
+        ...(useJspi
+            ? {
+                  asyncMode: {
+                      tag: "jspi" as const,
+                      val: {
+                          imports: jspi.imports,
+                          exports: jspi.exports,
+                      },
+                  },
+              }
+            : {}),
     };
 
     const { files: transpiledFiles } = await generate(wasmBytes, opts);
@@ -356,7 +440,20 @@ export async function compilePlugin(
         api.importedFuncs,
         imports,
     );
-    return compileWasmComponent(wasmBytes, imports, `${service}.plugin.js`);
+    const jspiImports = collectJspiImportNames(api.importedFuncs);
+    const jspi =
+        isWasmJspiAvailable() && jspiImports.length > 0
+            ? {
+                  imports: jspiImports,
+                  exports: collectJspiExportNames(api.exportedFuncs),
+              }
+            : undefined;
+    return compileWasmComponent(
+        wasmBytes,
+        imports,
+        `${service}.plugin.js`,
+        jspi,
+    );
 }
 
 // Loads a utility WASM component (not a plugin) with only WASI imports.
