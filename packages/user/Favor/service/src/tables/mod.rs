@@ -262,8 +262,8 @@ pub mod tables {
     /// `limit` is a stable cap on what the debtor may owe. A draw of `amount`
     /// requires `owed + amount <= limit`. When `deplete_on_debit`, `remaining`
     /// shrinks on a new draw or claim take (unwinding a reverse claim does
-    /// not; repayment does not restore it). While revolving, `remaining`
-    /// tracks `limit` and headroom ignores it.
+    /// not; repayment does not restore it). A revolving line ignores `remaining`
+    /// but preserves any budget set when it was depleting.
     ///
     /// A zero limit is still a line: it is consent to be a known counterparty.
     #[derive(
@@ -272,8 +272,11 @@ pub mod tables {
     pub struct Line {
         pub limit: Quantity,
         pub deplete_on_debit: bool,
-        /// Budget consumed only while `deplete_on_debit`. Tracks `limit` on a revolving line.
+        /// Tracks `limit` until depletion is first enabled, then can only decrease.
         pub remaining: Quantity,
+        /// Stays true even if a limit cut makes `remaining == limit` again.
+        /// Optional for lines written before budget history was recorded.
+        pub budget_started: Option<bool>,
     }
 
     /// Everything between two accounts in one asset: the net balance and each

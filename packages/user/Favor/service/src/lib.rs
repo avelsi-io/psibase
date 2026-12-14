@@ -1076,8 +1076,8 @@ pub mod service {
     /// Each draw **auto-nets** that pair/asset (via [`Connection::draw`]).
     ///
     /// `request_id` 0 = none. Non-zero must be a live invoice; last hop must
-    /// be the invoice poster in that asset. Prefer [`pay_inv`] when paying a
-    /// bill (exact remaining, spend budget).
+    /// be the invoice poster in that asset. Partial payments are allowed,
+    /// but the last draw must not exceed the invoice's remaining amount.
     #[action]
     fn path_pay(route: String, amount: Quantity, min_return: Quantity, request_id: u32) {
         assert!(amount.value > 0, "path_pay amount must be positive");
@@ -1244,8 +1244,9 @@ pub mod service {
     /// Pay a live invoice by walking hops **backward** from remaining.
     ///
     /// `max_spend` is a send budget in the first hop's asset. The action
-    /// computes the smallest send that delivers remaining (undo hop fees
-    /// and FX), requires that send ≤ `max_spend`, then executes that send.
+    /// computes the smallest send that covers remaining (undo hop fees
+    /// and FX) and requires that send ≤ `max_spend`. A route whose output
+    /// rounds past the exact remaining amount is rejected.
     ///
     /// `request_id` must be a live invoice; last hop must be the invoice
     /// poster in that asset. No `min_return`. Anyone with a path to the

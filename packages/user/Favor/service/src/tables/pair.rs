@@ -16,6 +16,26 @@ fn to_i64(amount: u64) -> i64 {
     i64::try_from(amount).expect("claim amount exceeds the balance range")
 }
 
+impl Line {
+    fn with_terms(self, limit: Quantity, deplete_on_debit: bool) -> Self {
+        // Legacy lines have only the current mode and amounts to go on.
+        // Preserve that evidence before a limit cut can erase it.
+        let started = self
+            .budget_started
+            .unwrap_or(self.deplete_on_debit || self.remaining != self.limit);
+        Self {
+            limit,
+            deplete_on_debit,
+            remaining: if started {
+                self.remaining.min(limit)
+            } else {
+                limit
+            },
+            budget_started: Some(started || deplete_on_debit),
+        }
+    }
+}
+
 impl Pair {
     fn get(low: AccountNumber, high: AccountNumber, asset_id: u16) -> Option<Self> {
         Self::by_pk(&(low, high, asset_id))
@@ -250,30 +270,10 @@ impl Pair {
         assert_account_exists(debtor);
         Asset::get_assert(asset_id);
         let (mut row, creditor_is_low) = Self::load(creditor, debtor, asset_id);
-        let line = match row.line_of(creditor_is_low) {
-            // While revolving, remaining tracks the limit so the first
-            // depleting switch still has a budget. Once the line is depleting,
-            // or remaining has moved off the limit, only clamp it down.
-            // remaining == 0 is a spent budget, not an unset one.
-            Some(old) => {
-                let track = !old.deplete_on_debit && old.remaining.value == old.limit.value;
-                let remaining = if track || old.remaining.value > limit.value {
-                    limit
-                } else {
-                    old.remaining
-                };
-                Line {
-                    limit,
-                    deplete_on_debit,
-                    remaining,
-                }
-            }
-            None => Line {
-                limit,
-                deplete_on_debit,
-                remaining: limit,
-            },
-        };
+        let line = row
+            .line_of(creditor_is_low)
+            .unwrap_or_default()
+            .with_terms(limit, deplete_on_debit);
         row.set_line_of(creditor_is_low, Some(line));
         row.store();
     }
@@ -288,13 +288,11 @@ impl Pair {
         amount: Quantity,
     ) {
         let (mut row, creditor_is_low) = Self::load(creditor, debtor, asset_id);
-        let Some(mut line) = row.line_of(creditor_is_low) else {
+        let Some(line) = row.line_of(creditor_is_low) else {
             return;
         };
-        line.limit = Quantity::new(line.limit.value.saturating_sub(amount.value));
-        if line.remaining.value > line.limit.value {
-            line.remaining = line.limit;
-        }
+        let limit = Quantity::new(line.limit.value.saturating_sub(amount.value));
+        let line = line.with_terms(limit, line.deplete_on_debit);
         row.set_line_of(creditor_is_low, Some(line));
         row.store();
     }
@@ -311,5 +309,37 @@ impl Pair {
         );
         row.set_line_of(creditor_is_low, None);
         row.store();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use psibase::fracpack::{Pack, Unpack};
+
+    #[derive(psibase::Pack)]
+    struct LegacyLine {
+        limit: Quantity,
+        deplete_on_debit: bool,
+        remaining: Quantity,
+    }
+
+    #[test]
+    fn legacy_lines_keep_their_budget_on_the_first_edit() {
+        let legacy = |deplete_on_debit, remaining| {
+            let bytes = LegacyLine {
+                limit: 100.into(),
+                deplete_on_debit,
+                remaining: Quantity::new(remaining),
+            }
+            .packed();
+            Line::unpacked(&bytes).unwrap()
+        };
+        let enable = |line: Line| line.with_terms(200.into(), true).remaining.value;
+        assert_eq!(enable(legacy(false, 100)), 200);
+        assert_eq!(enable(legacy(true, 100)), 100);
+        assert_eq!(enable(legacy(false, 0)), 0);
+        let reduced = legacy(false, 40).with_terms(40.into(), false);
+        assert_eq!(enable(reduced), 40);
     }
 }

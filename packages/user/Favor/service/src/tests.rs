@@ -792,6 +792,9 @@ mod tests {
             .pointer("/data/quotePath")
             .unwrap_or_else(|| panic!("quotePath failed: {reply}"));
         let num = |k: &str| q[k].as_str().unwrap().parse::<u64>().unwrap();
+        if exact_out {
+            assert_eq!(num("amountOut"), amount_raw);
+        }
         Quoted {
             route: q["route"].as_str().unwrap().to_string(),
             amount_in: num("amountIn"),
@@ -5921,6 +5924,90 @@ mod tests {
         Ok(())
     }
 
+    /// A 2:1 order skips odd outputs. Neither invoice action may book 102
+    /// and report only 101, even if the payer approved the send.
+    #[psibase::test_case(packages("Favor"))]
+    fn test_invoice_rejects_rounded_fx_surplus(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let n = fx_net(&chain);
+        post_fx(&chain, n.john, n.aud, n.usd, 200);
+        let id = Wrapper::push_from(&chain, n.mike)
+            .st_req(
+                PayRequest::INVOICE,
+                n.isabelle,
+                n.usd,
+                101.into(),
+                "".into(),
+                never(),
+            )
+            .get()?;
+        let quote = |send| {
+            quote_between(
+                &chain,
+                n.isabelle,
+                n.isabelle,
+                n.mike,
+                (n.aud, n.usd),
+                send,
+                false,
+            )
+        };
+        let over = quote(61); // (61 - 10) * 2
+        assert_eq!(over.amount_out, 102);
+        let err = Wrapper::push_from(&chain, n.isabelle)
+            .pay_inv(over.route.clone(), 61.into(), id)
+            .get()
+            .expect_err("invoice cannot be paid exactly");
+        assert!(
+            err.to_string()
+                .contains("invoice payment exceeds remaining"),
+            "{err}"
+        );
+        let err = Wrapper::push_from(&chain, n.isabelle)
+            .path_pay(over.route, 61.into(), 102.into(), id)
+            .get()
+            .expect_err("path_pay must not overpay either");
+        assert!(
+            err.to_string()
+                .contains("invoice payment exceeds remaining"),
+            "{err}"
+        );
+        assert_eq!(PayRequest::get_assert(id).remaining.value, 101);
+        assert_eq!(exp(&chain, n.john, n.isabelle, n.aud), 0);
+        assert_eq!(exp(&chain, n.mike, n.john, n.usd), 0);
+        assert_eq!(
+            FxOffer::get_assert(n.john, n.aud, n.usd, true)
+                .remaining
+                .value,
+            u64::MAX
+        );
+
+        Wrapper::push_from(&chain, n.isabelle)
+            .path_pay(quote(60).route, 60.into(), 100.into(), id)
+            .get()?;
+        assert_eq!(PayRequest::get_assert(id).remaining.value, 1);
+        assert_eq!(exp(&chain, n.mike, n.john, n.usd), 100);
+
+        // A different rate can deliver the last unit exactly.
+        post_fx(&chain, n.john, n.aud, n.usd, 100);
+        let exact = quote_between(
+            &chain,
+            n.isabelle,
+            n.isabelle,
+            n.mike,
+            (n.aud, n.usd),
+            1,
+            true,
+        );
+        Wrapper::push_from(&chain, n.isabelle)
+            .pay_inv(exact.route, exact.amount_in.into(), id)
+            .get()?;
+        assert!(PayRequest::get(id).is_none());
+        assert_eq!(exp(&chain, n.mike, n.john, n.usd), 101);
+        Ok(())
+    }
+
     /// `pay_inv` walks back: $5 invoice, $20 budget, no hop fee → send $5.
     #[psibase::test_case(packages("Favor"))]
     fn test_pay_inv_walks_back_zero_fee(chain: psibase::Chain) -> Result<(), psibase::Error> {
@@ -6416,17 +6503,29 @@ mod tests {
             .get()?;
         assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 40);
 
+        for limit in [100, 40] {
+            Wrapper::push_from(&chain, bob)
+                .st_crd_lne(alice, usd, Quantity::new(limit), false)
+                .get()?;
+            Wrapper::push_from(&chain, bob)
+                .st_crd_lne(alice, usd, Quantity::new(100), true)
+                .get()?;
+            assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 40);
+        }
+
+        // Disown can also bring a revolving limit down to the saved budget.
         Wrapper::push_from(&chain, bob)
-            .st_crd_lne(alice, usd, Quantity::new(100), false)
+            .st_crd_lne(alice, usd, 100.into(), false)
             .get()?;
+        Wrapper::push_from(&chain, alice)
+            .disown(bob, usd, 60.into(), "".into())
+            .get()?;
+        assert_eq!(Pair::line(bob, alice, usd).unwrap().limit.value, 40);
         Wrapper::push_from(&chain, bob)
-            .st_crd_lne(alice, usd, Quantity::new(100), true)
+            .st_crd_lne(alice, usd, 100.into(), true)
             .get()?;
-        assert_eq!(
-            Pair::line(bob, alice, usd).unwrap().remaining.value,
-            40,
-            "toggling deplete off then on refilled remaining to the limit"
-        );
+        assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 40);
+        assert_eq!(exp(&chain, bob, alice, usd), 0);
         Ok(())
     }
 
@@ -6456,17 +6555,15 @@ mod tests {
             .get()?;
         assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 0);
 
-        Wrapper::push_from(&chain, bob)
-            .st_crd_lne(alice, usd, Quantity::new(100), false)
-            .get()?;
-        Wrapper::push_from(&chain, bob)
-            .st_crd_lne(alice, usd, Quantity::new(100), true)
-            .get()?;
-        assert_eq!(
-            Pair::line(bob, alice, usd).unwrap().remaining.value,
-            0,
-            "toggling deplete off then on refilled a fully spent remaining"
-        );
+        for limit in [100, 0] {
+            Wrapper::push_from(&chain, bob)
+                .st_crd_lne(alice, usd, Quantity::new(limit), false)
+                .get()?;
+            Wrapper::push_from(&chain, bob)
+                .st_crd_lne(alice, usd, Quantity::new(100), true)
+                .get()?;
+            assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 0);
+        }
 
         Wrapper::push_from(&chain, bob)
             .deposit(alice, usd, Quantity::new(100), 0)

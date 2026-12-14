@@ -2,6 +2,7 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::*;
+    use favor::path_find::OutputTarget;
     use favor::tables::{
         Asset, AssetTable, BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer,
         ClaimOfferTab, Connection, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
@@ -55,8 +56,8 @@ mod service {
         depleteOnDebit: bool,
         /// What the debtor owes the creditor for this directed pair/asset.
         exposure: Decimal,
-        /// Budget left on a depleting line. A revolving line keeps it equal to
-        /// `limit` and headroom ignores it. 0 on a reverse-claim-only row.
+        /// Budget left on a depleting line. Revolving lines ignore it but
+        /// preserve an existing budget. 0 on a reverse-claim-only row.
         remaining: Decimal,
         /// What the debtor can draw now: the reverse claim plus the line's
         /// headroom.
@@ -267,19 +268,22 @@ mod service {
             .collect()
     }
 
+    #[derive(Clone, Copy)]
+    enum RouteAmount {
+        Send(u64),
+        Receive(OutputTarget),
+    }
 
     /// Search a path from `from` to `to` and seal it. `user` is the caller:
     /// the payer or the payee. The quote behind `quotePath` and pool buys.
-    #[allow(clippy::too_many_arguments)]
     fn seal_route(
         user: AccountNumber,
         from: AccountNumber,
         to: AccountNumber,
-        amount_raw: u64,
+        amount: RouteAmount,
         fromAsset: u16,
         toAsset: Option<u16>,
         max_hops: u8,
-        exact_out: bool,
     ) -> Result<RouteQuote> {
         let graph = build_path_graph(from, to, Some(max_hops), &[]);
         let (mut lines, routing, fx) = graph_edges(&graph);
@@ -289,16 +293,13 @@ mod service {
         if for_payer {
             limit_first_hops_to_payer_consent(&mut lines, from, to);
         }
-        let found = if exact_out {
-            favor::path_find::find_favor_path_exact_out(
-                &lines, &routing, &fx, from, to, amount_raw, fromAsset, toAsset, max_hops,
-                graph.now,
-            )
-        } else {
-            favor::path_find::find_favor_path(
-                &lines, &routing, &fx, from, to, amount_raw, fromAsset, toAsset, max_hops,
-                graph.now,
-            )
+        let found = match amount {
+            RouteAmount::Receive(target) => favor::path_find::find_favor_path_exact_out(
+                &lines, &routing, &fx, from, to, target, fromAsset, toAsset, max_hops, graph.now,
+            ),
+            RouteAmount::Send(raw) => favor::path_find::find_favor_path(
+                &lines, &routing, &fx, from, to, raw, fromAsset, toAsset, max_hops, graph.now,
+            ),
         };
         let Some(quote) = found else {
             return Err(async_graphql::Error::new(if for_payer {
@@ -307,53 +308,11 @@ mod service {
                 "no path"
             }));
         };
-        let key = favor::tables::RouteKeyTable::with_service(favor::SERVICE)
-            .get_index_pk()
-            .get(&0)
-            .ok_or_else(|| {
-                async_graphql::Error::new(
-                    "routing key is not set; the operator must run deploy.sh",
-                )
-            })?;
-        let mut random = [0_u8; 24 + 12 * 48];
-        unsafe {
-            psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
-        }
-        let hops: Vec<favor::tables::PathHop> = quote
-            .hops
-            .iter()
-            .map(|hop| favor::tables::PathHop {
-                account: hop.account,
-                asset_id: hop.asset_id,
-            })
-            .collect();
-        let last_asset = hops.last().map(|h| h.asset_id).unwrap_or(fromAsset);
-        let amount_out = quote.amount_out;
-        let min_return = if exact_out { amount_raw } else { amount_out };
-        let expires_at = graph.now + favor::route::QUOTE_TTL;
-        let terms = favor::route::RouteTerms {
-            epoch: key.epoch,
-            payer: from,
-            payee: to,
-            from_asset: fromAsset,
-            to_asset: last_asset,
-            amount_in: quote.amount_in,
-            amount_out,
-            expires_at,
+        let min_return = match amount {
+            RouteAmount::Send(_) => quote.amount_out,
+            RouteAmount::Receive(target) => target.minimum(),
         };
-        // What each hop draws, after fees. Execution prices every hop live
-        // and rejects the payment if any draw differs from this.
-        let amounts: Vec<u64> = quote.hops.iter().map(|hop| hop.amount).collect();
-        let route = favor::route::seal(&key.secret, terms, &hops, &amounts, &random)
-            .map_err(async_graphql::Error::new)?;
-        Ok(RouteQuote {
-            route,
-            amountIn: quote.amount_in.to_string(),
-            amountOut: amount_out.to_string(),
-            minReturn: min_return.to_string(),
-            expiresAt: expires_at,
-            hopCount: hops.len() as u8,
-        })
+        seal_quote(&quote, from, to, fromAsset, min_return, graph.now)
     }
 
     /// Every row with `account` on either side.
@@ -1134,9 +1093,9 @@ mod service {
 
         /// Search a path and seal it. The hops are not in this result.
         ///
-        /// `amount` is a raw integer string. Exact-out means that is what the
-        /// payee receives. Otherwise it is what the payer sends. Caller must
-        /// be the payer or the payee.
+        /// `amount` is a decimal string. Exact-out requires the payee to receive
+        /// that amount exactly, skipping routes that round past it. Otherwise
+        /// it is what the payer sends. Caller must be the payer or the payee.
         async fn quotePath(
             &self,
             from: AccountNumber,
@@ -1176,7 +1135,12 @@ mod service {
                 ));
             }
             let max_hops = maxHops.unwrap_or(6).clamp(1, 12);
-            seal_route(user, from, to, amount_raw, fromAsset, toAsset, max_hops, exact_out)
+            let amount = if exact_out {
+                RouteAmount::Receive(OutputTarget::Exact(amount_raw))
+            } else {
+                RouteAmount::Send(amount_raw)
+            };
+            seal_route(user, from, to, amount, fromAsset, toAsset, max_hops)
         }
 
         /// Quote selling `amount` raw tokens into `owner`'s pool for `assetId`,
@@ -1450,11 +1414,10 @@ mod service {
                             user,
                             user,
                             r.owner,
-                            favor_needed,
+                            RouteAmount::Receive(OutputTarget::AtLeast(favor_needed)),
                             assetId,
                             Some(r.asset_id),
                             max_hops,
-                            true,
                         ) {
                             Ok(route) => route,
                             Err(e) => {
@@ -1521,11 +1484,10 @@ mod service {
                         user,
                         user,
                         r.owner,
-                        amount_raw,
+                        RouteAmount::Send(amount_raw),
                         assetId,
                         Some(r.asset_id),
                         max_hops,
-                        false,
                     ) {
                         Ok(route) => route,
                         Err(e) => {

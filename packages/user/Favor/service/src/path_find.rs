@@ -540,7 +540,29 @@ fn simulate_path_fees(
     )
 }
 
-/// Smallest send that delivers at least `amount_out`.
+/// A payment must deliver the exact amount. A token buy only needs enough
+/// Favor to fund the last swap, so rounding up there is allowed.
+#[derive(Clone, Copy)]
+pub enum OutputTarget {
+    Exact(u64),
+    AtLeast(u64),
+}
+
+impl OutputTarget {
+    pub fn minimum(self) -> u64 {
+        match self {
+            Self::Exact(amount) | Self::AtLeast(amount) => amount,
+        }
+    }
+}
+
+impl From<u64> for OutputTarget {
+    fn from(amount: u64) -> Self {
+        Self::Exact(amount)
+    }
+}
+
+/// Smallest send that meets the requested output.
 ///
 /// Each hop sequence is monotone, so its fees are inverted on their own.
 /// Output across sequences is not: a larger send can miss a tight cheap hop
@@ -551,13 +573,14 @@ pub fn find_favor_path_exact_out(
     fx: &[FxEdge],
     sender: AccountNumber,
     payee: AccountNumber,
-    amount_out: u64,
+    target: impl Into<OutputTarget>,
     from_asset: u16,
     to_asset: Option<u16>,
     max_hops: u8,
     now: i64,
 ) -> Option<PathQuote> {
-    if amount_out == 0 || max_hops == 0 {
+    let target = target.into();
+    if target.minimum() == 0 || max_hops == 0 {
         return None;
     }
     if sender == payee && (max_hops < 2 || to_asset == Some(from_asset)) {
@@ -594,7 +617,7 @@ pub fn find_favor_path_exact_out(
             fx,
             sender,
             payee,
-            amount_out,
+            target,
             to_asset,
             now,
             &mut best,
@@ -616,7 +639,7 @@ fn walk_exact_out(
     fx: &[FxEdge],
     sender: AccountNumber,
     payee: AccountNumber,
-    amount_out: u64,
+    target: OutputTarget,
     to_asset: Option<u16>,
     now: i64,
     best: &mut Option<PathQuote>,
@@ -625,9 +648,7 @@ fn walk_exact_out(
         && to_asset.map(|want| want == asset).unwrap_or(true)
         && !(payee == sender && (path.len() < 2 || asset == path[0].1))
     {
-        note_exact_sequence(
-            path, amount_out, sender, lines, routing, fx, known, now, best,
-        );
+        note_exact_sequence(path, target, sender, lines, routing, fx, known, now, best);
     }
     // The sender is only a final hop. Do not draw them and then continue.
     if hops_left == 0 || account == sender {
@@ -700,7 +721,7 @@ fn walk_exact_out(
             fx,
             sender,
             payee,
-            amount_out,
+            target,
             to_asset,
             now,
             best,
@@ -752,7 +773,7 @@ fn required_in(
 
 fn note_exact_sequence(
     hop_keys: &[(AccountNumber, u16)],
-    amount_out: u64,
+    target: OutputTarget,
     sender: AccountNumber,
     lines: &[LineEdge],
     routing: &[RoutingEdge],
@@ -761,14 +782,20 @@ fn note_exact_sequence(
     now: i64,
     best: &mut Option<PathQuote>,
 ) {
-    let Some(amount_in) = required_in(hop_keys, amount_out, routing, fx, now) else {
+    let Some(amount_in) = required_in(hop_keys, target.minimum(), routing, fx, now) else {
         return;
     };
     let Some(hops) = simulate_path_fees(hop_keys, amount_in, routing, fx, now) else {
         return;
     };
     let out = hops.last().map(|hop| hop.amount).unwrap_or(0);
-    if out < amount_out || !sequence_fits(&hops, sender, lines, routing, known, now) {
+    // An integer FX rate or curve can skip the target. Check each candidate
+    // before comparing costs so a cheaper overshoot cannot hide an exact path.
+    let meets_target = match target {
+        OutputTarget::Exact(amount) => out == amount,
+        OutputTarget::AtLeast(amount) => out >= amount,
+    };
+    if !meets_target || !sequence_fits(&hops, sender, lines, routing, known, now) {
         return;
     }
     let replace = match best {
@@ -1366,6 +1393,62 @@ mod tests {
         .expect("fx invert");
         assert_eq!(q.amount_in, 1_000);
         assert_eq!(q.amount_out, 700);
+    }
+
+    #[test]
+    fn exact_out_skips_a_cheaper_route_that_rounds_past_the_target() {
+        let lines = [
+            line("gary", "alice", 1, 200),
+            line("steve", "gary", 2, 200),
+            line("hans", "alice", 1, 200),
+            line("steve", "hans", 2, 200),
+        ];
+        let routing = [global_rte("gary", 2, 0), global_rte("hans", 2, 0)];
+        let order = |poster, fx_rate| FxEdge {
+            poster: acct(poster),
+            from_asset: 1,
+            to_asset: 2,
+            fee_fixed: 0,
+            fx_rate,
+            remaining: 200,
+            expires_at: 0,
+            reserve_in: 0,
+            reserve_out: 0,
+        };
+        let fx = [order("gary", RATE_SCALE * 2), order("hans", RATE_SCALE)];
+        let quote = |fx: &[FxEdge]| {
+            find_out(
+                &lines,
+                &routing,
+                fx,
+                "alice",
+                "steve",
+                101,
+                1,
+                Some(2),
+                2,
+                0,
+            )
+        };
+        assert!(quote(&fx[..1]).is_none());
+        let q = quote(&fx).expect("Hans can deliver exactly 101");
+        assert_eq!(q.hops[0].account, acct("hans"));
+        assert_eq!((q.amount_in, q.amount_out), (101, 101));
+
+        let minimum = find_favor_path_exact_out(
+            &lines,
+            &routing,
+            &fx,
+            acct("alice"),
+            acct("steve"),
+            OutputTarget::AtLeast(101),
+            1,
+            Some(2),
+            2,
+            0,
+        )
+        .expect("a pool buy accepts the cheaper route");
+        assert_eq!((minimum.amount_in, minimum.amount_out), (51, 102));
     }
 
     /// 700 USD needs 1000 AUD. A quote with 999 left cannot deliver it.

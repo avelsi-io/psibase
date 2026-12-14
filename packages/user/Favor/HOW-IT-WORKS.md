@@ -199,7 +199,7 @@ Posted by the creditor (`st_crd_lne`). The debtor must already exist as a chain 
 | Remaining | Unused depleting-line budget. Ignored on revolving lines |
 | Deplete | If on, each `new_draw` spends `remaining`; repayment does not restore it |
 
-`limit` is not a deposited balance. Drawing uses **headroom**: `limit − owed` (and `remaining` if depleting).
+`limit` is not a deposited balance. Drawing uses **headroom**: `limit − owed` (and `remaining` if depleting). The budget starts at the limit when depletion is first enabled. Later limit cuts can reduce it, but neither raising the limit nor toggling depletion refills it.
 
 A **0-limit line** is still a line: consent to be a known counterparty. Removing the line is `rm_crd_lne`. The balance is untouched.
 
@@ -247,14 +247,14 @@ If hop *i*’s asset differs from hop *i−1*, the previous hop’s **creditor**
 
 ### Paying an invoice
 
-`pay_inv(hops, max_spend, request_id)`:
+`pay_inv(route, max_spend, request_id)`:
 
 - Remaining on the invoice is the exact **out**.
 - Walk hops **backward** (undo hop fees, then FX) to compute the required send.
 - Require send ≤ `max_spend`, then execute that send.
 - Last hop must be the invoice poster in that asset.
 
-`path_pay` can also pass a `request_id`; it ticks remaining after a successful walk. Prefer `pay_inv` when paying a bill.
+If rounding skips the amount due, `quotePath` with `exactOut: true` looks for another route rather than overpaying. `path_pay` can also pass a `request_id` for a partial payment. Both actions reject a payment above the live remaining amount.
 
 An invoice fulfill **does not** shrink an existing debt to the payee. The books that change are the hop draws. Fulfill only decreases `remaining` and writes history.
 
@@ -278,7 +278,7 @@ Optional `request_id` to fulfill a please-book.
 
 ### Two request kinds (`st_req`)
 
-Counterparty, amount, memo (80 bytes), optional expiry. Fulfillment is partial (`remaining` declines). Poster can `rm_req` while still open. Cancel erases the row; a fully paid request stays with `remaining = 0`.
+Counterparty, amount, memo (80 bytes), optional expiry. Fulfillment is partial (`remaining` declines). Poster can `rm_req` while still open. Canceling or fully paying a request erases its row.
 
 | Kind | Poster | Who fulfills | Effect |
 |------|--------|----------------|--------|

@@ -37,7 +37,7 @@ Posted by the **creditor** (`st_crd_lne` / `setCreditLine`). The debtor must alr
 
 A path hop is a **connection**: that directed pair in one asset — the creditor’s line (if any) plus both claims. **Capacity** is reverse claim + headroom. A draw unwinds the reverse claim, then books **new_draw** on the line (1000 against a 400 reverse claim → unwind 400 + new_draw 600). The reverse claim does not need a line.
 
-A **0-limit line** is still a line: consent to be a known counterparty. `rm_crd_lne` removes the line and leaves any balance untouched.
+The first switch to depleting sets the budget to the chosen limit. After that, lowering the limit can reduce the budget, but raising it or switching to revolving and back cannot refill it. A **0-limit line** is still a line: consent to be a known counterparty. `rm_crd_lne` removes the line and its budget history, leaving any balance untouched.
 
 Lines cost nothing to use. Intermediaries and market makers earn only from what they post: **forward fees**, **claim-sale spreads**, **FX / cash fees**, and **relay curves**.
 
@@ -78,7 +78,7 @@ UI: `/requests` (Plus to create). An account-row Request button opens the same m
 - **Later hops** — the current path debtor must have a **live** path-forward offer. Specific next hop if live; otherwise a live global. Expired specific does **not** block the global. Buy-claim offers are not used here.
 - **Asset change** — the previous hop’s **creditor** (middle man) sizes the next hop: with their relay curve for the pair if they posted one, otherwise their creditor-side FX offer. The payer’s claim stays in the from-asset; the middle man takes the to-asset liability. The sender’s offer is ignored.
 - **min_return** — final **amount_out** in the last hop’s asset must be at least this.
-- **Invoice** — `pay_inv(route, max_spend, request_id)`: remaining is exact, `max_spend` is the send budget.
+- **Invoice** — `pay_inv(route, max_spend, request_id)` pays exactly the outstanding amount. `max_spend` is the send budget. An exact-out `quotePath` skips routes where FX or relay rounding would overpay, and returns no path if none can deliver exactly. `path_pay` with an invoice ID allows partial payments but rejects overpayments.
 
 **Find path** (`quotePath` on the query service) needs a signed-in caller who is the payer or the payee. It searches a scoped subgraph (lines + reverse claims + clearing + FX), not the full network, and returns the sealed route with amounts in raw units, an expiry, and a hop count. It does not return the hops. Exact-in: amount is what you send. Exact-out: amount is what the payee should receive; the quote finds the send. The UI shows the send, the receive, and the hop count only.
 

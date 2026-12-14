@@ -311,8 +311,8 @@ interface api {
     /// Multi-hop path payment along a sealed `route` from `quotePath`.
     /// The hop list is not an argument. `amount` and `min-return` are raw
     /// integers from the quote. `request-id` 0 = none; otherwise an invoice you
-    /// are fulfilling (last hop must be the payee). The chain fails the payment
-    /// if any hop's live price differs from the quoted amount.
+    /// are fulfilling. The last hop must pay the payee no more than the balance
+    /// due. The chain fails the payment if any hop differs from its quote.
     path-pay: func(
         route: string,
         amount: string,
@@ -320,8 +320,8 @@ interface api {
         request-id: u32,
     ) -> result<_, error>;
 
-    /// Pay a live invoice with a sealed route. `max-spend` is a human
-    /// decimal in the first hop's asset. Last hop must be the payee.
+    /// Pay exactly the outstanding invoice amount with a sealed route.
+    /// `max-spend` is a raw integer in the first hop's asset.
     pay-inv: func(
         route: string,
         max-spend: string,

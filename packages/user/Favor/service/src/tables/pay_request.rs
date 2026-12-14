@@ -148,8 +148,13 @@ impl PayRequest {
             "invoice last hop asset mismatch"
         );
         assert!(delivered.value > 0, "invoice fulfill delivered is zero");
-        let take = Quantity::new(row.remaining.value.min(delivered.value));
-        row.remaining = (row.remaining.value - take.value).into();
+        // The hops already booked `delivered`. Clipping just the fulfillment
+        // would leave the ledger and the invoice history out of sync.
+        row.remaining = super::helpers::spend_budget(
+            row.remaining,
+            delivered,
+            "invoice payment exceeds remaining",
+        );
         row.persist_or_erase();
         emit_pair_activity(
             payer,
@@ -157,7 +162,7 @@ impl PayRequest {
             payer,
             row.asset_id,
             ActivityKind::Fulfill,
-            take,
+            delivered,
             Quantity::new(0),
             row.asset_id,
             row.id,
