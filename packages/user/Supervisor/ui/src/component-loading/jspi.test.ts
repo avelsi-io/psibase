@@ -302,6 +302,10 @@ describe("Supervisor async JSPI calls", () => {
         const callPaused = new Promise<void>((resolve) => {
             resumeCall = resolve;
         });
+        let signalCallStarted!: () => void;
+        const pluginStarted = new Promise<void>((resolve) => {
+            signalCallStarted = resolve;
+        });
 
         const plugins = (supervisor as unknown as { plugins: Plugins }).plugins;
         const getCtx = (
@@ -329,6 +333,7 @@ describe("Supervisor async JSPI calls", () => {
             dispose,
             getJson: () => "{}",
             call: async () => {
+                signalCallStarted();
                 await callPaused;
                 return "resumed-ok";
             },
@@ -348,10 +353,8 @@ describe("Supervisor async JSPI calls", () => {
             params: [],
         });
 
-        // Allow entry() to reach the suspended plugin call.
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
+        // Wait until entry() actually enters and suspends inside the plugin call.
+        await pluginStarted;
 
         window.dispatchEvent(new Event("pagehide"));
         expect(dispose).not.toHaveBeenCalled();
