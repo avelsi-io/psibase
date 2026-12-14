@@ -94,6 +94,10 @@ export class Supervisor implements AppInterface {
 
     private inPreload = false;
 
+    private activeEntries = 0;
+
+    private shutdownPending = false;
+
     readonly hostDb = new HostDb();
 
     parser: Promise<any>;
@@ -321,8 +325,18 @@ export class Supervisor implements AppInterface {
 
         // Without this, in some browsers (e.g. chromium), stale supervisor iframes persist
         //  after navigation events. This ensures that after navigations, dev tools look
-        //  clean.
-        window.addEventListener("pagehide", () => this.shutdown());
+        //  clean. Skip tearing down instances while an async JSPI entry is in flight (or
+        //  when entering bfcache), so a resumed call never runs against disposed state.
+        window.addEventListener("pagehide", (event: PageTransitionEvent) => {
+            if (event.persisted) {
+                return;
+            }
+            if (this.activeEntries > 0) {
+                this.shutdownPending = true;
+                return;
+            }
+            this.shutdown();
+        });
     }
 
     getRootDomain(): string {
@@ -487,8 +501,19 @@ export class Supervisor implements AppInterface {
         this.embedder = undefined;
     }
 
+    private finishEntry(): void {
+        this.plugins.disposeAll();
+        this.cleanupSessionState();
+        this.activeEntries = Math.max(0, this.activeEntries - 1);
+        if (this.shutdownPending && this.activeEntries === 0) {
+            this.shutdownPending = false;
+            this.shutdown();
+        }
+    }
+
     // This is an entrypoint that returns the JSON interface for a plugin.
     async getJson(callerOrigin: string, id: string, plugin: QualifiedPluginId) {
+        this.activeEntries++;
         let result: unknown;
         try {
             await networkNamePromise;
@@ -502,8 +527,7 @@ export class Supervisor implements AppInterface {
         try {
             await this.flushAndReply(id, result, false);
         } finally {
-            this.plugins.disposeAll();
-            this.cleanupSessionState();
+            this.finishEntry();
         }
     }
 
@@ -515,6 +539,7 @@ export class Supervisor implements AppInterface {
         id: string,
         plugins: QualifiedPluginId[],
     ) {
+        this.activeEntries++;
         let result: unknown = null;
         try {
             await networkNamePromise;
@@ -523,9 +548,11 @@ export class Supervisor implements AppInterface {
         } catch (e) {
             result = e;
         } finally {
-            this.plugins.disposeAll();
-            await this.flushAndReply(id, result, false);
-            this.cleanupSessionState();
+            try {
+                await this.flushAndReply(id, result, false);
+            } finally {
+                this.finishEntry();
+            }
         }
     }
 
@@ -535,6 +562,7 @@ export class Supervisor implements AppInterface {
         id: string,
         args: QualifiedFunctionCallArgs,
     ): Promise<any> {
+        this.activeEntries++;
         let result: any;
         let txSubmitted = false;
         try {
@@ -611,8 +639,7 @@ export class Supervisor implements AppInterface {
         try {
             await this.flushAndReply(id, result, txSubmitted);
         } finally {
-            this.plugins.disposeAll();
-            this.cleanupSessionState();
+            this.finishEntry();
         }
     }
 }

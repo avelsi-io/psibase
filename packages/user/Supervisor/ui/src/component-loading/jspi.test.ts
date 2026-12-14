@@ -292,4 +292,75 @@ describe("Supervisor async JSPI calls", () => {
         ]);
         expect(replies.get("async-1")).toBe("async-ok");
     });
+
+    it("does not dispose plugin instances on pagehide while an async entry is suspended", async () => {
+        const replies = mockParentReplies();
+        const supervisor = new Supervisor();
+        const dispose = vi.fn();
+        let finishTxDisposed = false;
+        let resumeCall!: () => void;
+        const callPaused = new Promise<void>((resolve) => {
+            resumeCall = resolve;
+        });
+
+        const plugins = (supervisor as unknown as { plugins: Plugins }).plugins;
+        const getCtx = (
+            plugins as unknown as {
+                getServiceContext: (s: string) => { plugins: unknown[] };
+            }
+        ).getServiceContext.bind(plugins);
+
+        getCtx("transact").plugins.push({
+            id: { service: "transact", plugin: "admin" },
+            instantiate: async () => {},
+            dispose,
+            getJson: () => "{}",
+            call: async (_intf: string, method: string) => {
+                if (method === "finish-tx") {
+                    finishTxDisposed = dispose.mock.calls.length > 0;
+                }
+                return null;
+            },
+            resourceCall: () => null,
+        });
+        getCtx("caller").plugins.push({
+            id: { service: "caller", plugin: "plugin" },
+            instantiate: async () => {},
+            dispose,
+            getJson: () => "{}",
+            call: async () => {
+                await callPaused;
+                return "resumed-ok";
+            },
+            resourceCall: () => null,
+        });
+
+        vi.spyOn(
+            supervisor as unknown as { doPreload: () => Promise<void> },
+            "doPreload",
+        ).mockResolvedValue(undefined);
+
+        const entryPromise = supervisor.entry(TEST_ORIGIN, "pagehide-1", {
+            service: "caller",
+            plugin: "plugin",
+            intf: "api",
+            method: "go",
+            params: [],
+        });
+
+        // Allow entry() to reach the suspended plugin call.
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        window.dispatchEvent(new Event("pagehide"));
+        expect(dispose).not.toHaveBeenCalled();
+
+        resumeCall();
+        await entryPromise;
+
+        expect(finishTxDisposed).toBe(false);
+        expect(replies.get("pagehide-1")).toBe("resumed-ok");
+        expect(dispose).toHaveBeenCalled();
+    });
 });
