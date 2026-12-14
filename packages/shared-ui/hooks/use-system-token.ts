@@ -41,6 +41,7 @@ export const useSystemToken = (
 ) =>
     useQuery<SystemTokenInfo | null>({
         queryKey: QueryKey.systemToken(),
+        staleTime: 10 * 60 * 1000,
         queryFn: async () =>
             toSystemTokenInfo(await callPluginFunction(call, [])),
     });

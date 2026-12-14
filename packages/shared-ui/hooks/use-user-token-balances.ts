@@ -65,6 +65,7 @@ export const useUserTokenBalances = (
             );
             return toUserTokenBalances(nodes);
         },
+        staleTime: 30_000,
         enabled: !!username && (options?.enabled ?? true),
     });
 };

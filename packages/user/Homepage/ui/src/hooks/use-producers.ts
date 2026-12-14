@@ -37,8 +37,8 @@ export const useProducers = (
 };
 
 export const useIsCurrentUserProducer = () => {
-    const { data } = useProducers();
     const { data: currentUser } = useCurrentUser();
+    const { data } = useProducers({ enabled: !!currentUser });
     if (!data || !currentUser) return false;
     return data.some((producer) => producer.name === currentUser);
 };

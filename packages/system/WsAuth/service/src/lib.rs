@@ -69,9 +69,13 @@ mod service {
             return None;
         }
         if request.method == "OPTIONS" {
+            let mut headers = cors_headers(&request);
+            if !headers.is_empty() {
+                headers.push(HttpHeader::new("Access-Control-Max-Age", "86400"));
+            }
             return Some(HttpReply {
                 status: 204,
-                headers: cors_headers(&request),
+                headers,
                 ..Default::default()
             });
         }

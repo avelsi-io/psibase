@@ -23,6 +23,22 @@ export default defineConfig((config) => ({
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
         svgr(),
+        {
+            // Content-hash Homepage's JS/CSS assets under /assets/ so Sites serves
+            // them with `Cache-Control: public, max-age=31536000, immutable`.
+            name: "homepage-hashed-assets",
+            config: () => ({
+                build: {
+                    rollupOptions: {
+                        output: {
+                            entryFileNames: "assets/[name]-[hash].js",
+                            chunkFileNames: "assets/[name]-[hash].js",
+                            assetFileNames: "assets/[name]-[hash][extname]",
+                        },
+                    },
+                },
+            }),
+        },
     ],
     build: {
         minify: true,

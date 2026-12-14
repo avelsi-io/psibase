@@ -37,6 +37,7 @@ export const useAccountMarkets = (options?: UseAccountMarketsOptions) =>
                 overview.currentPrices,
             );
         },
+        staleTime: options?.refetchInterval ? 0 : 5 * 60 * 1000,
         refetchInterval: options?.refetchInterval ?? false,
         enabled: options?.enabled ?? true,
     });

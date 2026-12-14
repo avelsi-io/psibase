@@ -17,6 +17,27 @@ export default defineConfig((config) => ({
         createSharedViteConfig(),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),
+        {
+            // Content-hash Supervisor's JS/CSS/WASM assets so stale-while-revalidate
+            // can never mix an updated entry script with an older jco core WASM.
+            name: "supervisor-hashed-assets",
+            config: () => ({
+                build: {
+                    rollupOptions: {
+                        output: {
+                            entryFileNames: "assets/[name]-[hash].js",
+                            chunkFileNames: "assets/[name]-[hash].js",
+                            assetFileNames: (assetInfo) => {
+                                if (assetInfo.name === "prompt.html") {
+                                    return "prompt.html";
+                                }
+                                return "assets/[name]-[hash][extname]";
+                            },
+                        },
+                    },
+                },
+            }),
+        },
     ],
     build: {
         target: "esnext",

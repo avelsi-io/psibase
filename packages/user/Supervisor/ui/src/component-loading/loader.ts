@@ -1,4 +1,4 @@
-import { generate } from "@bytecodealliance/jco/component";
+import type { generate as JcoGenerate } from "@bytecodealliance/jco/component";
 import * as cliNs from "@bytecodealliance/preview2-shim/cli";
 import * as clocksNs from "@bytecodealliance/preview2-shim/clocks";
 import * as filesystemNs from "@bytecodealliance/preview2-shim/filesystem";
@@ -6,13 +6,92 @@ import * as ioNs from "@bytecodealliance/preview2-shim/io";
 import * as randomNs from "@bytecodealliance/preview2-shim/random";
 
 import { kebabToCamel, kebabToPascal } from "../case.js";
-import { HostInterface } from "../host-interface.js";
+import { CallstackImports, HostInterface } from "../host-interface.js";
 import { assert } from "../utils.js";
 import { ComponentAPI, Functions, Interface } from "../wit-extraction.js";
+import {
+    getCachedTranspiled,
+    hashWasmBytes,
+    setCachedTranspiled,
+} from "./cache.js";
 
-type GenerateOptions = Parameters<typeof generate>[1];
+type GenerateOptions = Parameters<typeof JcoGenerate>[1];
+
+let jcoGeneratePromise: Promise<typeof JcoGenerate> | undefined;
+function getJcoGenerate(): Promise<typeof JcoGenerate> {
+    if (!jcoGeneratePromise) {
+        jcoGeneratePromise = import("@bytecodealliance/jco/component").then(
+            (mod) => mod.generate,
+        );
+    }
+    return jcoGeneratePromise;
+}
 
 type PluginImports = Record<string, Record<string, unknown>>;
+
+export function isWasmJspiAvailable(): boolean {
+    return (
+        typeof WebAssembly !== "undefined" &&
+        typeof (WebAssembly as typeof WebAssembly & { Suspending?: unknown })
+            .Suspending === "function"
+    );
+}
+
+/** Bridge imports whose host functions may return a Promise under JSPI. */
+const JSPI_BRIDGE_FUNCS = new Set([
+    "supervisor:bridge/intf#send-request",
+    "supervisor:bridge/intf#sign",
+    "supervisor:bridge/intf#sign-explicit",
+    "supervisor:bridge/intf#import-key",
+    "supervisor:bridge/intf#import-key-transient",
+    "supervisor:bridge/database#get",
+]);
+
+export function collectJspiImportNames(importedFuncs: Functions): string[] {
+    const names: string[] = [];
+    for (const intf of importedFuncs.interfaces) {
+        if (intf.namespace === "wasi") continue;
+        const id = `${intf.namespace}:${intf.package}/${intf.name}`;
+        if (intf.namespace === "supervisor") {
+            for (const func of intf.funcs) {
+                const name = `${id}#${func.name}`;
+                if (JSPI_BRIDGE_FUNCS.has(name)) names.push(name);
+            }
+            continue;
+        }
+        // Any cross-plugin call (except resource constructors, which must stay
+        // synchronous in JS) may transitively reach an async host:http or
+        // host:db operation and return a Promise under JSPI.
+        for (const func of intf.funcs) {
+            if (isConstructorFunc(func.name)) continue;
+            names.push(`${id}#${func.name}`);
+            names.push(`${intf.name}#${func.name}`);
+        }
+    }
+    return names;
+}
+
+function isConstructorFunc(name: string): boolean {
+    return isResourceMethod(name) && name.includes("[constructor]");
+}
+
+export function collectJspiExportNames(exportedFuncs: Functions): string[] {
+    const names: string[] = [];
+    for (const intf of exportedFuncs.interfaces) {
+        if (intf.namespace === "wasi") continue;
+        const id = `${intf.namespace}:${intf.package}/${intf.name}`;
+        for (const func of intf.funcs) {
+            if (isConstructorFunc(func.name)) continue;
+            names.push(`${id}#${func.name}`);
+            names.push(`${intf.name}#${func.name}`);
+        }
+    }
+    for (const func of exportedFuncs.funcs) {
+        if (isConstructorFunc(func.name)) continue;
+        names.push(func.name);
+    }
+    return names;
+}
 
 const cli = cliNs as any;
 const clocks = clocksNs as any;
@@ -218,38 +297,72 @@ export interface InstantiateResult {
 }
 
 export interface CompiledPlugin {
-    instantiate: () => Promise<InstantiateResult>;
+    instantiate: (
+        importsOverride?: PluginImports,
+    ) => Promise<InstantiateResult>;
 }
 
-// Transpile a WASM component via jco and pre-compile all core modules.
-// Returns a handle whose instantiate() allocates Memory and produces exports.
+// Transpile a WASM component via jco (or reuse cached output from IndexedDB)
+// and pre-compile all core modules. Returns a handle whose instantiate()
+// allocates Memory and produces exports.
 async function compileWasmComponent(
     wasmBytes: Uint8Array,
     imports: PluginImports,
     debugFileName: string,
+    wasmHash?: string,
+    jspi?: { imports: string[]; exports: string[] },
 ): Promise<CompiledPlugin> {
-    const name = "component";
-    const opts: GenerateOptions = {
-        name,
-        noTypescript: true,
-        instantiation: { tag: "async" },
-        noNodejsCompat: true,
-        tlaCompat: false,
-        validLiftingOptimization: false,
-        noNamespacedExports: true,
-        tracing: false,
-    };
+    const useJspi =
+        jspi !== undefined &&
+        (jspi.imports.length > 0 || jspi.exports.length > 0);
+    if (useJspi && !isWasmJspiAvailable()) {
+        throw new Error(
+            `Cannot load ${debugFileName}: this browser cannot run plugins that need WebAssembly JSPI (WebAssembly.Suspending).`,
+        );
+    }
 
-    const { files: transpiledFiles } = await generate(wasmBytes, opts);
-
-    const coreWasmFiles: Array<[string, Uint8Array]> = [];
+    const mode = useJspi ? "jspi" : "sync";
+    const hash = wasmHash ?? (await hashWasmBytes(wasmBytes));
+    let coreWasmFiles: Array<[string, Uint8Array]> = [];
     let jsSource: string | null = null;
 
-    for (const [fileName, content] of transpiledFiles) {
-        if (fileName.endsWith(".wasm")) {
-            coreWasmFiles.push([fileName, content]);
-        } else if (fileName.endsWith(".js")) {
-            jsSource = new TextDecoder().decode(content);
+    const cached = await getCachedTranspiled(hash, mode);
+    if (cached) {
+        coreWasmFiles = cached.coreWasmFiles;
+        jsSource = cached.jsSource;
+    } else {
+        const name = "component";
+        const opts: GenerateOptions = {
+            name,
+            noTypescript: true,
+            instantiation: { tag: "async" },
+            noNodejsCompat: true,
+            tlaCompat: false,
+            validLiftingOptimization: false,
+            noNamespacedExports: true,
+            tracing: false,
+            ...(useJspi
+                ? {
+                      asyncMode: {
+                          tag: "jspi" as const,
+                          val: {
+                              imports: jspi.imports,
+                              exports: jspi.exports,
+                          },
+                      },
+                  }
+                : {}),
+        };
+
+        const generate = await getJcoGenerate();
+        const { files: transpiledFiles } = await generate(wasmBytes, opts);
+
+        for (const [fileName, content] of transpiledFiles) {
+            if (fileName.endsWith(".wasm")) {
+                coreWasmFiles.push([fileName, content]);
+            } else if (fileName.endsWith(".js")) {
+                jsSource = new TextDecoder().decode(content);
+            }
         }
     }
 
@@ -265,6 +378,10 @@ async function compileWasmComponent(
         throw new Error(
             `Refusing to load ${debugFileName}: jco-generated JS contains unexpected module-level import/export-from statements`,
         );
+    }
+
+    if (!cached) {
+        void setCachedTranspiled(hash, { jsSource, coreWasmFiles }, mode);
     }
 
     // Pre-compile all core modules (cheap — no Memory allocated)
@@ -293,8 +410,11 @@ async function compileWasmComponent(
     URL.revokeObjectURL(url);
 
     return {
-        instantiate: async () => ({
-            exports: await jcoModule.instantiate(getCoreModule, imports),
+        instantiate: async (importsOverride?: PluginImports) => ({
+            exports: await jcoModule.instantiate(
+                getCoreModule,
+                importsOverride ?? imports,
+            ),
         }),
     };
 }
@@ -312,7 +432,8 @@ function assertSupervisorImportsSatisfied(
 
         const key = `${intf.namespace}:${intf.package}/${intf.name}`;
 
-        if (!privileged) {
+        // callstack grant is decided by bindCallstackImports, not host privilege.
+        if (intf.package !== "callstack" && !privileged) {
             throw new Error(
                 `Plugin ${service} imports ${key} but is not privileged`,
             );
@@ -337,17 +458,65 @@ function assertSupervisorImportsSatisfied(
     }
 }
 
-export async function compilePlugin(
+export function bindCallstackImports(
     service: string,
+    plugin: string,
+    importedFuncs: Functions,
+    callstack: CallstackImports,
+): PluginImports {
+    const callstackIntfs = importedFuncs.interfaces.filter(
+        (intf) =>
+            intf.namespace === "supervisor" &&
+            intf.package === "callstack" &&
+            intf.funcs.length > 0,
+    );
+    if (callstackIntfs.length === 0) {
+        return {};
+    }
+
+    const id = `${service}:${plugin}`;
+    const isHostClient = service === "host" && plugin === "client";
+
+    for (const intf of callstackIntfs) {
+        if (intf.name === "write") {
+            throw new Error(
+                `Plugin ${id} imports supervisor:callstack/write but is not a generated tracer`,
+            );
+        }
+        if (intf.name !== "read") {
+            throw new Error(
+                `Plugin ${id} imports supervisor:callstack/${intf.name} but is not allowed to bind supervisor:callstack`,
+            );
+        }
+        if (!isHostClient) {
+            throw new Error(
+                `Plugin ${id} imports supervisor:callstack/read but is not host:client`,
+            );
+        }
+    }
+
+    return {
+        "supervisor:callstack/read": callstack["supervisor:callstack/read"],
+    };
+}
+
+export function buildPluginImports(
+    service: string,
+    plugin: string,
     privileged: boolean,
-    wasmBytes: Uint8Array,
     pluginHost: HostInterface,
     api: ComponentAPI,
     services: ServiceMap | null,
-): Promise<CompiledPlugin> {
+): PluginImports {
     const imports: PluginImports = {
         ...getWasiImports(),
         ...(privileged ? pluginHost.bridge : {}),
+        ...bindCallstackImports(
+            service,
+            plugin,
+            api.importedFuncs,
+            pluginHost.callstack,
+        ),
         ...buildProxiedImports(api.importedFuncs, pluginHost, services),
     };
     assertSupervisorImportsSatisfied(
@@ -356,7 +525,42 @@ export async function compilePlugin(
         api.importedFuncs,
         imports,
     );
-    return compileWasmComponent(wasmBytes, imports, `${service}.plugin.js`);
+    return imports;
+}
+
+export async function compilePlugin(
+    service: string,
+    plugin: string,
+    privileged: boolean,
+    wasmBytes: Uint8Array,
+    pluginHost: HostInterface,
+    api: ComponentAPI,
+    services: ServiceMap | null,
+    wasmHash?: string,
+): Promise<CompiledPlugin> {
+    const imports = buildPluginImports(
+        service,
+        plugin,
+        privileged,
+        pluginHost,
+        api,
+        services,
+    );
+    const jspiImports = collectJspiImportNames(api.importedFuncs);
+    const jspi =
+        isWasmJspiAvailable() && jspiImports.length > 0
+            ? {
+                  imports: jspiImports,
+                  exports: collectJspiExportNames(api.exportedFuncs),
+              }
+            : undefined;
+    return compileWasmComponent(
+        wasmBytes,
+        imports,
+        `${service}.plugin.js`,
+        wasmHash,
+        jspi,
+    );
 }
 
 // Loads a utility WASM component (not a plugin) with only WASI imports.

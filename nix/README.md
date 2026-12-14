@@ -12,6 +12,7 @@ The Nix configuration includes
 - **Rust**: 1.98.0 (pinned) with WASM targets (`wasm32-unknown-unknown`, `wasm32-wasip1`)
 - **WebAssembly**: WASI SDK 29, wasm-pack, wasm-tools, binaryen
 - **JavaScript**: Node.js 24.22.1, Yarn 4.18.0
+- **Playwright (e2e/)**: nixpkgs `playwright-driver` **1.64.1** Chromium + WebKit + ffmpeg via `PLAYWRIGHT_BROWSERS_PATH` — same version/browsers as the [Ubuntu builder images](https://github.com/avelsi-io/image-builders) / `e2e/@playwright/test` (skips `playwright install --with-deps`, which needs apt/sudo and does not work on NixOS)
 - **Tools**: clangd, gdb, direnv, mkcert, SoftHSM2, gh, cursor-agent (cursor-cli)
 - **Docs**: mdbook with plugins
 
@@ -109,6 +110,28 @@ nix develop
 
 - `flake.nix` / `flake.lock` — Nix flake at repo root
 - `nix/rust-toolchain.toml` — Rust version and targets
+- `nix/release.nix` — `nix build` of the SDK
+
+# Building the chain
+
+```bash
+nix build .#psibase
+```
+
+This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
+
+The main build uses `$NIX_BUILD_CORES` jobs, and `--cores N` lowers that. It does not cap everything: the WASM dependencies CMake builds while configuring (zlib, GMP and OpenSSL with `make -j`, Botan with one job per host CPU) ignore it.
+
+The sandbox has no network, so Nix supplies what CMake would download:
+
+- `.#deps-mirror` — the archives CMake fetches (zlib, GMP, OpenSSL, SQLite, Boost, Botan, and CommonApi's JS). It is passed as `-DPSIBASE_DEP_MIRROR=file://…`, and CMake still checks its own hashes. When CMake gains or bumps a download, add it to the list in `nix/release.nix`.
+- `.#cargo-vendor` — crates for every `Cargo.lock` in the tree, fetched by the checksums in the lockfiles. It needs no hash, and a new or changed `Cargo.lock` is picked up on its own.
+- `.#yarn-cache` — packages for `packages/yarn.lock`, including the Linux x64 and arm64 optional packages so one hash covers both architectures.
+- Submodules come from the flake's `self` (`self.submodules = true`), so run `git submodule update --init --recursive` first.
+
+`yarn-cache` is a fixed-output derivation. After changing `packages/yarn.lock`, set its `outputHash` to `lib.fakeHash`, build `.#yarn-cache`, and paste in the reported hash.
+
+`launch-nix.sh` runs the node from the store path `result` points at when it starts and prints a boot command for the same path. Like `launch.sh`, it deletes `db/` before starting.
 
 # Relationship to Docker
 

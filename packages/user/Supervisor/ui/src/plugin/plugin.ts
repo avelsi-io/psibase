@@ -2,21 +2,134 @@ import {
     QualifiedPluginId,
     assertTruthy,
     pluginString,
-    siblingUrl,
 } from "@psibase/common-lib";
 
 import { kebabToCamel, kebabToPascal } from "../case";
 import { CompiledPlugin } from "../component-loading";
 import {
+    getCachedComponentAPI,
+    hashWasmBytes,
+    setCachedComponentAPI,
+} from "../component-loading/cache";
+import {
     ServiceMap,
+    buildPluginImports,
     compilePlugin,
     getPluginService,
 } from "../component-loading/loader";
 import { DownloadFailed } from "../errors";
 import { HostInterface } from "../host-interface";
-import { networkName, parser, wasmFromUrl } from "../utils";
+import { parser, pluginWasmUrl, wasmFromUrlOnce } from "../utils";
 import { ComponentAPI } from "../wit-extraction";
 import { InvalidCall, PluginDownloadFailed, PluginInvalid } from "./errors";
+
+export class PluginInstance {
+    private resources: Map<number, any> = new Map();
+    private nextResourceHandle: number = 1;
+    private pluginModule: any;
+
+    constructor(
+        private readonly id: QualifiedPluginId,
+        private readonly componentAPI: ComponentAPI,
+        exports: Record<string, unknown>,
+    ) {
+        this.pluginModule = exports;
+    }
+
+    private methodExists(intf: string | undefined, method: string): boolean {
+        const { exportedFuncs } = this.componentAPI;
+        if (intf !== undefined) {
+            const foundInterface = exportedFuncs.interfaces.find(
+                (i) => i.name === intf,
+            );
+            return Boolean(foundInterface?.funcs.some((f) => f.name === method));
+        }
+        return exportedFuncs.funcs.some((f) => f.name === method);
+    }
+
+    call(intf: string | undefined, method: string, params: any[]) {
+        if (!this.methodExists(intf, method)) {
+            throw new InvalidCall(this.id, intf, method);
+        }
+        if (this.pluginModule === undefined) {
+            throw new PluginInvalid(this.id);
+        }
+        const jsMethod = kebabToCamel(method);
+        const func =
+            typeof intf === "undefined" || intf === ""
+                ? this.pluginModule[jsMethod]
+                : this.pluginModule[kebabToCamel(intf)][jsMethod];
+        return func(...params);
+    }
+
+    resourceCall(
+        intf: string | undefined,
+        type: string,
+        handle: number | undefined,
+        method: string,
+        params: any[],
+    ) {
+        if (this.pluginModule === undefined) {
+            throw new PluginInvalid(this.id);
+        }
+        const jsType = kebabToPascal(type);
+        const jsMethod = kebabToCamel(method);
+
+        if (method === "constructor") {
+            if (handle !== undefined) {
+                throw new InvalidCall(
+                    this.id,
+                    intf,
+                    `Handle is not allowed for ${type}.constructor`,
+                );
+            }
+            const module = intf
+                ? this.pluginModule[kebabToCamel(intf)]
+                : this.pluginModule;
+            const resourceClass = module?.[jsType];
+            if (!resourceClass) {
+                throw new InvalidCall(this.id, intf, `${type}.constructor`);
+            }
+            const resource = new resourceClass(...params);
+            const resourceHandle = this.nextResourceHandle++;
+            this.resources.set(resourceHandle, resource);
+            return resourceHandle;
+        }
+
+        if (handle === undefined) {
+            throw new InvalidCall(
+                this.id,
+                intf,
+                `${type}.${method} call missing handle`,
+            );
+        }
+
+        const resource = this.resources.get(handle);
+        if (!resource) {
+            throw new InvalidCall(
+                this.id,
+                intf,
+                `${type}.${method} invalid handle`,
+            );
+        }
+
+        if (typeof resource[jsMethod] !== "function") {
+            throw new InvalidCall(
+                this.id,
+                intf,
+                `${type}.${method} is not a function`,
+            );
+        }
+
+        return resource[jsMethod](...params);
+    }
+
+    dispose(): void {
+        this.pluginModule = undefined;
+        this.resources.clear();
+        this.nextResourceHandle = 1;
+    }
+}
 
 export class Plugin {
     private host: HostInterface;
@@ -24,6 +137,8 @@ export class Plugin {
     private componentAPI: ComponentAPI | undefined;
 
     private bytes: Uint8Array | undefined;
+
+    private wasmHash: string | undefined;
 
     id: QualifiedPluginId;
 
@@ -62,14 +177,9 @@ export class Plugin {
 
     private async doFetchPlugin(): Promise<Uint8Array> {
         const { service, plugin } = this.id;
-        // The homepage service is served from the configured network name's
-        // subdomain. Fetching it via the "homepage" alias would redirect,
-        // which breaks authenticated (preflighted) requests.
-        const host =
-            service === "homepage" && networkName ? networkName : service;
-        const url = siblingUrl(null, host, `/${plugin}.wasm`);
+        const url = pluginWasmUrl(service, plugin);
         try {
-            this.bytes = await wasmFromUrl(url);
+            this.bytes = await wasmFromUrlOnce(url);
             return this.bytes;
         } catch (e) {
             if (e instanceof DownloadFailed) {
@@ -81,6 +191,15 @@ export class Plugin {
 
     private async doParse(): Promise<ComponentAPI> {
         const bin = await this.fetched;
+        const hash = await hashWasmBytes(bin);
+        this.wasmHash = hash;
+
+        const cached = await getCachedComponentAPI(hash);
+        if (cached) {
+            this.componentAPI = cached;
+            return cached;
+        }
+
         const p = await parser();
         try {
             this.componentAPI = p.parse("comp", bin) as ComponentAPI;
@@ -89,6 +208,7 @@ export class Plugin {
             throw e;
         }
 
+        void setCachedComponentAPI(hash, this.componentAPI);
         return this.componentAPI;
     }
 
@@ -122,14 +242,17 @@ export class Plugin {
     private async doReady(): Promise<void> {
         const api = await this.parsed;
         const services = await this.services;
+        this.resolvedServices = services;
         const privileged = this.id.service === "host";
         this.compiledPlugin = await compilePlugin(
             this.id.service,
+            this.id.plugin,
             privileged,
             this.bytes!,
             this.host,
             api,
             services,
+            this.wasmHash,
         );
     }
 
@@ -151,11 +274,31 @@ export class Plugin {
         this.ready = this.doReady();
     }
 
+    private resolvedServices: ServiceMap | null = null;
+
     async instantiate(): Promise<void> {
         if (this.pluginModule) return;
         if (!this.compiledPlugin) throw new PluginInvalid(this.id);
         const { exports } = await this.compiledPlugin.instantiate();
         this.pluginModule = exports;
+    }
+
+    async instantiateIsolated(host: HostInterface): Promise<PluginInstance> {
+        await this.ready;
+        if (!this.compiledPlugin || !this.componentAPI) {
+            throw new PluginInvalid(this.id);
+        }
+        const privileged = this.id.service === "host";
+        const imports = buildPluginImports(
+            this.id.service,
+            this.id.plugin,
+            privileged,
+            host,
+            this.componentAPI,
+            this.resolvedServices,
+        );
+        const { exports } = await this.compiledPlugin.instantiate(imports);
+        return new PluginInstance(this.id, this.componentAPI, exports);
     }
 
     dispose(): boolean {
@@ -253,6 +396,13 @@ export class Plugin {
         }
 
         return resource[jsMethod](...params);
+    }
+
+    hasDynamicLink(): boolean {
+        if (!this.componentAPI) return true;
+        return this.componentAPI.importedFuncs.interfaces.some((intf) =>
+            intf.funcs.some((f) => f.dynamicLink),
+        );
     }
 
     getJson(): string {

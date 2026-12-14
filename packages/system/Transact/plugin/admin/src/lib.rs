@@ -63,11 +63,17 @@ impl Admin for TransactAdmin {
         VirtualServer::auto_fill_gas_tank(&actions[0].sender.to_string())?;
         actions.extend(take_open_actions()?);
 
-        let (tx, extra_claims) = make_transaction(actions, 3);
+        let (tx, extra_claims, user_auth) = make_transaction(actions, 30);
 
         let signed_tx = SignedTransaction {
             transaction: Hex::from(tx.packed()),
-            proofs: get_proofs(&Sha256::digest(&tx.packed()).into(), &extra_claims)?,
+            proofs: get_proofs(
+                &Sha256::digest(&tx.packed()).into(),
+                &extra_claims,
+                user_auth
+                    .as_ref()
+                    .map(|(user, auth)| (user.as_str(), auth.as_str())),
+            )?,
             subjectiveData: None,
         };
         if signed_tx.proofs.len() != tx.claims.len() {

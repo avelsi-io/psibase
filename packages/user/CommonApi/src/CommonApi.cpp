@@ -124,13 +124,16 @@ namespace SystemService
 
    std::optional<HttpReply> CommonApi::serveSys(HttpRequest request)
    {
-      auto to_json = [](const auto& obj)
+      auto to_json = [](const auto& obj, bool cacheable = false)
       {
-         auto json = psio::convert_to_json(obj);
+         auto json    = psio::convert_to_json(obj);
+         auto headers = allowCors();
+         if (cacheable)
+            headers.push_back({"Cache-Control", "max-age=0, stale-while-revalidate=86400"});
          return HttpReply{
              .contentType = "application/json",
              .body        = {json.begin(), json.end()},
-             .headers     = allowCors(),
+             .headers     = std::move(headers),
          };
       };
 
@@ -147,10 +150,10 @@ namespace SystemService
             {
                abortMessage("Invalid host");
             }
-            return to_json(serviceName);
+            return to_json(serviceName, true);
          }
          if (request.target == "/common/rootdomain")
-            return to_json(to<XHttp>().rootHost(request.host));
+            return to_json(to<XHttp>().rootHost(request.host), true);
          if (request.target == "/common/tapos/head")
          {
             auto [index, suffix] = to<Transact>().headTapos();
@@ -164,7 +167,7 @@ namespace SystemService
          }
          if (request.target == "/common/chainid")
          {
-            return to_json(getStatus().chainId);
+            return to_json(getStatus().chainId, true);
          }
       }
 
@@ -174,6 +177,8 @@ namespace SystemService
          {
             auto headers = allowCredentialedCorsFrom(request, "supervisor"_a);
             reflectRequestedHeaders(headers, request);
+            if (!headers.empty())
+               headers.push_back({"Access-Control-Max-Age", "86400"});
 
             return HttpReply{.headers = headers};
          }

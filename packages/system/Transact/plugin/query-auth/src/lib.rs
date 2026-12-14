@@ -85,7 +85,7 @@ impl Api for TransactQueryAuth {
             rawData: (root_host,).packed().into(),
         }];
 
-        let expiration = TimePointSec::from(chrono::Utc::now() + chrono::Duration::seconds(3));
+        let expiration = TimePointSec::from(chrono::Utc::now() + chrono::Duration::seconds(30));
         let tapos = Tapos {
             expiration,
             refBlockSuffix: 0,

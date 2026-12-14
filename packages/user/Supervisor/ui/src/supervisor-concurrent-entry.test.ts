@@ -32,6 +32,8 @@ vi.mock("./utils", () => ({
         }
     },
     wasmFromUrl: vi.fn(),
+    readHint: () => undefined,
+    writeHint: vi.fn(),
 }));
 
 describe("Supervisor concurrent entry", () => {
