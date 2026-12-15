@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import type { TokenSalePlan } from "@/hooks/use-token-swap-quote";
 import { FAVOR_SERVICE } from "@/lib/constants";
 import { favorAuthorized } from "@/lib/graphql";
 import { favorErrorMessage } from "@/lib/favor-errors";
@@ -1303,78 +1304,63 @@ export function useRemoveTokenRelay() {
     });
 }
 
-/**
- * Sell tokens from your wallet into a pool for the IOU it owes you. The
- * service takes them from your credit to Favor (memo `relay`), so credit
- * first, and undo the credit if the swap fails.
- */
-export function useTokenRelayIn() {
-    const invalidate = useInvalidateFavor();
-    return useMutation({
-        mutationFn: async (p: {
-            owner: string;
-            assetId: number;
-            tokenId: number;
-            /** Human decimal tokens. */
-            amountTokens: string;
-            /** Human decimal IOU you will take at least. */
-            minFavor: string;
-        }) =>
-            withTokenCredit(
-                {
-                    tokenId: p.tokenId,
-                    amount: p.amountTokens,
-                    memo: "relay",
-                    failure: "The swap did not go through.",
-                },
-                () =>
-                    favorCall("tokenRelayIn", [
-                        p.owner,
-                        p.assetId,
-                        p.tokenId,
-                        p.amountTokens,
-                        p.minFavor,
-                    ]),
-            ),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Swap succeeded");
-        },
-        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
-    });
+function submitTokenSale(plan: TokenSalePlan) {
+    const { assetId, tokenId, amountTokens, minReturnRaw } = plan;
+    if (plan.legs.length) {
+        return favorCall("tokenSellSplit", [
+            assetId,
+            tokenId,
+            amountTokens,
+            plan.legs.map(({ owner, tokens }) => ({ owner, tokens })),
+            minReturnRaw,
+        ]);
+    }
+    if (plan.route) {
+        return favorCall("tokenSellPath", [
+            plan.route,
+            tokenId,
+            amountTokens,
+            minReturnRaw,
+        ]);
+    }
+    return favorCall("tokenRelayIn", [
+        plan.owner,
+        assetId,
+        tokenId,
+        amountTokens,
+        plan.minFavor,
+    ]);
 }
 
-export function useTokenSellPath() {
+/** Credit the full sale once and undo that credit if the signed action fails. */
+export function useTokenSale() {
     const invalidate = useInvalidateFavor();
     return useMutation({
-        mutationFn: async (p: {
-            route: string;
-            tokenId: number;
-            /** Human decimal tokens. */
-            amountTokens: string;
-            /** Raw units floor for the final hop. */
-            minReturn: string;
-        }) =>
+        mutationFn: (plan: TokenSalePlan) =>
             withTokenCredit(
                 {
-                    tokenId: p.tokenId,
-                    amount: p.amountTokens,
+                    tokenId: plan.tokenId,
+                    amount: plan.amountTokens,
                     memo: "relay",
                     failure: "The swap did not go through.",
                 },
-                () =>
-                    favorCall("tokenSellPath", [
-                        p.route,
-                        p.tokenId,
-                        p.amountTokens,
-                        p.minReturn,
-                    ]),
+                () => submitTokenSale(plan),
             ),
         onSuccess: () => {
             invalidate();
             toast.success("Swap succeeded");
         },
-        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+        onError: (e: Error, plan) => {
+            const message = favorErrorMessage(e.message);
+            if (
+                plan.legs.length &&
+                /split pool no longer available|split favor below min_favor|insufficient path capacity|relay swap produced nothing|spread reduced amount to zero/i.test(message)
+            ) {
+                toast.error("The price or available credit changed. Review the new quote before swapping again.");
+                return;
+            }
+            toast.error(message);
+        },
     });
 }
 

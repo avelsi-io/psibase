@@ -2,7 +2,8 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::*;
-    use favor::path_find::OutputTarget;
+    use favor::path_find::{LineEdge, OutputTarget};
+    use favor::split;
     use favor::tables::{
         Asset, AssetTable, BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer,
         ClaimOfferTab, Connection, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
@@ -179,8 +180,7 @@ mod service {
         }
     }
 
-    /// Pools a token buy routes to before picking the best. Routing is the
-    /// expensive part of a quote.
+    /// Limit expensive path searches independently of direct pool pricing.
     const MAX_SWAP_POOLS: usize = 4;
 
     /// What `relay` pays or takes for `amount` (raw), with the owner's global
@@ -436,25 +436,146 @@ mod service {
         tokenId: u32,
     }
 
-    /// A token swap priced against the best pool, ready to sign. Raw units.
+    #[derive(SimpleObject)]
+    struct TokenSwapLegView {
+        owner: AccountNumber,
+        tokens: String,
+        /// Net Favor after this pool's forward, before cancelling debt.
+        owed: String,
+    }
+
+    /// A token swap ready to sign. All amounts are raw units.
     #[derive(SimpleObject)]
     struct TokenSwapPlanView {
         sell: bool,
-        /// Buying: the sealed route to the pool, for `pathCash`.
+        /// Sealed route for `path_cash` or `tok_sell_path`. Null for direct sales.
         route: Option<String>,
-        /// Buying: hops in the route. Selling: 0.
         hopCount: u8,
         /// Buying: the IOU drawn on you. Selling: the tokens you send.
         amountIn: String,
-        /// Buying: the IOU you owe, with the owner's forward on a direct
-        /// swap. Selling: the IOU the pool's owner will owe you.
+        /// Buying: the IOU you owe, including any direct forward.
+        /// Selling: the total net Favor you receive.
         owed: String,
         /// Buying: tokens you receive. Selling: tokens you send.
         tokens: String,
-        /// Selling: the pool's owner, which the action needs. Not for
-        /// display. Buying: null. The route's plain terms still name the
-        /// owner as payee.
+        /// Only for a single direct sale, to sign `tok_relay_in`.
         owner: Option<AccountNumber>,
+        /// Only for `tok_split_in`. Owners are for signing, not display.
+        legs: Vec<TokenSwapLegView>,
+    }
+
+    fn token_sale_plan(
+        user: AccountNumber,
+        asset_id: u16,
+        amount: u64,
+        pools: &[(TokenRelay, u64)],
+        max_hops: u8,
+        max_pools: usize,
+    ) -> Result<TokenSwapPlanView> {
+        enum Sale {
+            Direct(AccountNumber),
+            Routed(RouteQuote),
+            Split(split::Plan),
+        }
+
+        let mut best: Option<(u64, Sale)> = None;
+        let mut netted = 0;
+        let mut candidates = Vec::new();
+        let mut routed = Vec::new();
+        for (r, held) in pools {
+            let (fee_fixed, fee_percent) = TokenRelay::live_forward(r.owner, r.asset_id)
+                .map_or((0, 0), |f| (f.fee_fixed.value, f.fee_percent));
+            let pool = split::Pool {
+                owner: r.owner,
+                tokens: *held,
+                favor: r.reserve_favor.value,
+                fee_fixed,
+                fee_percent,
+            };
+            let claim = pool.owed(amount);
+            let connection = Connection::get_live(user, r.owner, r.asset_id);
+            if r.asset_id == asset_id && are_neighbours(user, r.owner) {
+                let room = i64::MAX as u64 - connection.forward().value;
+                // A signed single sale is a deposit. Only automatic splits
+                // require capacity, and a partial fill need not fit the whole sale.
+                let reverse = connection.reverse().value;
+                let capacity = connection.capacity().min(room);
+                if max_pools > 1 && capacity > 0 {
+                    candidates.extend(pool.candidate(capacity, reverse));
+                }
+                if let Some(out) = claim.filter(|&out| out <= room) {
+                    let unwind = out.min(reverse);
+                    if best
+                        .as_ref()
+                        .map_or(true, |b| (out, unwind) > (b.0, netted))
+                    {
+                        best = Some((out, Sale::Direct(r.owner)));
+                        netted = unwind;
+                    }
+                }
+            } else if r.asset_id != asset_id || max_hops >= 3 {
+                // A same-asset return needs a middleman. Don't spend a path
+                // search on a first draw the sale cannot actually fund.
+                routed.extend(claim.and_then(|out| sale_first_hop(&connection, out)));
+            }
+        }
+
+        // Try same-asset routes first. Even those can convert through another
+        // asset, so the initial claim is not an upper bound on their return.
+        routed.sort_by_key(|hop| (hop.asset_id != asset_id, std::cmp::Reverse(hop.capacity)));
+        let mut first_error = None;
+        for first in routed.into_iter().take(MAX_SWAP_POOLS) {
+            match seal_token_sell_route(first, asset_id, max_hops) {
+                Ok(route) => {
+                    let out = route.amountOut.parse::<u64>().unwrap_or(0);
+                    if out > 0 && best.as_ref().map_or(true, |b| out > b.0) {
+                        best = Some((out, Sale::Routed(route)));
+                    }
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        // A split must improve on the final return, not just the pool's face value.
+        if let Some(plan) = split::best(candidates, amount, max_pools) {
+            if best.as_ref().map_or(true, |b| plan.owed > b.0) {
+                best = Some((plan.owed, Sale::Split(plan)));
+            }
+        }
+        let (owed, sale) = best.ok_or_else(|| {
+            first_error
+                .unwrap_or_else(|| async_graphql::Error::new("no pool can fill that many tokens"))
+        })?;
+        let mut plan = TokenSwapPlanView {
+            sell: true,
+            route: None,
+            hopCount: 0,
+            amountIn: amount.to_string(),
+            owed: owed.to_string(),
+            tokens: amount.to_string(),
+            owner: None,
+            legs: Vec::new(),
+        };
+        match sale {
+            Sale::Direct(owner) => plan.owner = Some(owner),
+            Sale::Routed(route) => {
+                plan.route = Some(route.route);
+                plan.hopCount = route.hopCount;
+            }
+            Sale::Split(split) => {
+                plan.legs = split
+                    .legs
+                    .into_iter()
+                    .map(|leg| TokenSwapLegView {
+                        owner: leg.owner,
+                        tokens: leg.tokens.to_string(),
+                        owed: leg.owed.to_string(),
+                    })
+                    .collect();
+            }
+        }
+        Ok(plan)
     }
 
     /// What a token pool does with an amount, all in raw units.
@@ -1101,7 +1222,11 @@ mod service {
             }
 
             let max_hops = maxHops.unwrap_or(6).clamp(2, 12);
-            let route = seal_token_sell_route(user, owner, assetId, claim, toAsset, max_hops)?;
+            let sale = Connection::get_live(user, owner, assetId);
+            let first = sale_first_hop(&sale, claim).ok_or_else(|| {
+                async_graphql::Error::new("no path from that pool's asset to yours")
+            })?;
+            let route = seal_token_sell_route(first, toAsset, max_hops)?;
             Ok(TokenSellQuote {
                 tokens: tokens.to_string(),
                 claim: claim.to_string(),
@@ -1144,11 +1269,9 @@ mod service {
             })
         }
 
-        /// The best pool for a swap between `assetId` and `tokenId`, priced
-        /// and ready to sign. You do not choose the pool, and the UI does not
-        /// show whose it is. That is not a secret from the client: a buy's
-        /// sealed route carries its payee, the pool's owner, in the clear, and
-        /// a direct swap leaves you owing that owner.
+        /// A swap between `assetId` and `tokenId`, priced and ready to sign.
+        /// The UI does not display owners. They are not secret from the client:
+        /// a buy's route names its payee, and direct sales name each owner.
         ///
         /// `sell` false buys tokens with the IOU: when `exactOut` is false
         /// (default), `amount` is the IOU in human decimals; when `exactOut` is
@@ -1159,6 +1282,8 @@ mod service {
         /// `sell` true sells tokens from your wallet: `amount` is tokens.
         /// Neighbour pools in the same asset use direct `tok_relay_in`; other
         /// reachable pools route the proceeds back via `tok_sell_path`.
+        /// `maxPools` defaults to 1. Opt in to 2–4 direct pools to receive
+        /// `tok_split_in` legs when the split pays more after fees.
         async fn tokenSwapPlan(
             &self,
             assetId: u16,
@@ -1167,6 +1292,7 @@ mod service {
             sell: bool,
             maxHops: Option<u8>,
             exactOut: Option<bool>,
+            maxPools: Option<u8>,
         ) -> Result<TokenSwapPlanView> {
             let user = self.user()?;
             let exact_out = !sell && exactOut.unwrap_or(false);
@@ -1198,89 +1324,14 @@ mod service {
             }
 
             if sell {
-                let mut same_asset: Vec<(&TokenRelay, u64)> = Vec::new();
-                let mut other_asset: Vec<(&TokenRelay, u64)> = Vec::new();
-                for (r, held) in &pools {
-                    let Some(favor_out) =
-                        favor::math::try_swap_out(*held, r.reserve_favor.value, amount_raw, 0)
-                    else {
-                        continue;
-                    };
-                    // A pool whose forward takes the whole output cannot fill this.
-                    let Some(owed) = TokenRelay::try_owed_after_forward(
-                        r.owner,
-                        r.asset_id,
-                        Quantity::new(favor_out),
-                    ) else {
-                        continue;
-                    };
-                    if owed.value == 0 {
-                        continue;
-                    }
-                    if r.asset_id == assetId {
-                        same_asset.push((r, owed.value));
-                    } else {
-                        other_asset.push((r, owed.value));
-                    }
-                }
-                if same_asset.is_empty() && other_asset.is_empty() {
-                    return Err(async_graphql::Error::new(
-                        "no pool can fill that many tokens",
-                    ));
-                }
-                same_asset.sort_by_key(|(_, claim)| std::cmp::Reverse(*claim));
-                other_asset.sort_by_key(|(_, claim)| std::cmp::Reverse(*claim));
-
-                let mut best: Option<(u64, Option<String>, u8, Option<AccountNumber>)> = None;
-                // Direct neighbour pools in the target asset: no routing needed.
-                for (r, claim) in same_asset
-                    .iter()
-                    .filter(|(r, _)| are_neighbours(user, r.owner))
-                {
-                    if best.as_ref().map_or(true, |b| *claim > b.0) {
-                        best = Some((*claim, None, 0, Some(r.owner)));
-                    }
-                }
-                // Non-neighbour same-asset pools + cross-asset pools: route
-                // proceeds back to `user` in `assetId` via `tok_sell_path`.
-                let max_hops = maxHops.unwrap_or(6).clamp(2, 12);
-                let mut first_error: Option<async_graphql::Error> = None;
-                let routed_candidates = same_asset
-                    .iter()
-                    .filter(|(r, _)| !are_neighbours(user, r.owner))
-                    .chain(other_asset.iter())
-                    .take(MAX_SWAP_POOLS);
-                for (r, claim) in routed_candidates {
-                    if r.asset_id == assetId && best.as_ref().is_some_and(|b| *claim <= b.0) {
-                        continue;
-                    }
-                    match seal_token_sell_route(user, r.owner, r.asset_id, *claim, assetId, max_hops) {
-                        Ok(route) => {
-                            let out: u64 = match route.amountOut.parse() {
-                                Ok(v) if v > 0 => v,
-                                _ => continue,
-                            };
-                            if best.as_ref().map_or(true, |b| out > b.0) {
-                                best = Some((out, Some(route.route), route.hopCount, None));
-                            }
-                        }
-                        Err(e) => {
-                            first_error.get_or_insert(e);
-                        }
-                    }
-                }
-                let (owed, route, hop_count, owner) = best.ok_or_else(|| {
-                    first_error.unwrap_or_else(|| async_graphql::Error::new("no path"))
-                })?;
-                return Ok(TokenSwapPlanView {
-                    sell: true,
-                    route,
-                    hopCount: hop_count,
-                    amountIn: amount_raw.to_string(),
-                    owed: owed.to_string(),
-                    tokens: amount_raw.to_string(),
-                    owner,
-                });
+                return token_sale_plan(
+                    user,
+                    assetId,
+                    amount_raw,
+                    &pools,
+                    maxHops.unwrap_or(6).clamp(2, 12),
+                    usize::from(maxPools.unwrap_or(1)).clamp(1, split::MAX_LEGS),
+                );
             }
 
             let max_hops = maxHops.unwrap_or(6).clamp(1, 12);
@@ -1360,6 +1411,7 @@ mod service {
                     owed: owed.to_string(),
                     tokens: amount_raw.to_string(),
                     owner: None,
+                    legs: Vec::new(),
                 });
             }
 
@@ -1439,6 +1491,7 @@ mod service {
                 owed: owed.to_string(),
                 tokens: tokens.to_string(),
                 owner: None,
+                legs: Vec::new(),
             })
         }
 
@@ -1565,39 +1618,48 @@ mod service {
         route: RouteQuote,
     }
 
-    /// Find and seal a route that spends the `claim` booked on `owner` by a
-    /// token sale, delivering `to_asset` back to `user` (`tok_sell_path`).
-    fn seal_token_sell_route(
-        user: AccountNumber,
-        owner: AccountNumber,
-        pool_asset: u16,
-        claim: u64,
-        to_asset: u16,
-        max_hops: u8,
-    ) -> Result<RouteQuote> {
+    /// Simulate the deposit and restrict the first draw to exactly its proceeds.
+    /// Any debt cancelled by the deposit must be drawn again on the owner's
+    /// line, restoring the previous exposure and spending that much budget.
+    fn sale_first_hop(sale: &Connection, claim: u64) -> Option<LineEdge> {
+        if claim > i64::MAX as u64 - sale.forward().value {
+            return None;
+        }
+        let debt = sale.reverse().value;
+        let redraw = debt.min(claim);
+        if redraw > 0 {
+            let line = Pair::line(sale.debtor, sale.creditor, sale.asset_id)?;
+            if debt > line.limit.value || (line.deplete_on_debit && redraw > line.remaining.value) {
+                return None;
+            }
+        }
+        Some(LineEdge {
+            creditor: sale.debtor,
+            debtor: sale.creditor,
+            asset_id: sale.asset_id,
+            capacity: claim,
+            reverse_claim: claim - redraw,
+            exposure: debt - redraw,
+            is_line: false,
+        })
+    }
+
+    /// Spend the token sale's proceeds on a route back to the seller.
+    fn seal_token_sell_route(first: LineEdge, to_asset: u16, max_hops: u8) -> Result<RouteQuote> {
+        let (user, owner) = (first.debtor, first.creditor);
+        let (pool_asset, claim) = (first.asset_id, first.capacity);
         let graph = build_path_graph(user, user, Some(max_hops), &[owner]);
         let (mut lines, routing, fx) = graph_edges(&graph);
-        // Only the sale's claim may start the route: drop the seller's other
-        // first hops in the pool's asset, then add the claim to the owner's edge.
-        lines.retain(|l| !(l.debtor == user && l.asset_id == pool_asset && l.creditor != owner));
-        match lines
-            .iter_mut()
-            .find(|l| l.creditor == owner && l.debtor == user && l.asset_id == pool_asset)
-        {
-            Some(edge) => {
-                edge.capacity = edge.capacity.saturating_add(claim);
-                edge.reverse_claim = edge.reverse_claim.saturating_add(claim);
+        for edge in &mut lines {
+            // Disable other starts without losing the line as evidence of
+            // consent for a later hop back to the seller.
+            if edge.debtor == user && edge.asset_id == pool_asset {
+                edge.capacity = 0;
+            } else {
+                edge.capacity = edge.capacity.min(i64::MAX as u64 - edge.exposure);
             }
-            None => lines.push(favor::path_find::LineEdge {
-                creditor: owner,
-                debtor: user,
-                asset_id: pool_asset,
-                capacity: claim,
-                reverse_claim: claim,
-                exposure: 0,
-                is_line: false,
-            }),
         }
+        lines.push(first);
         let quote = favor::path_find::find_favor_path_sell(
             &lines,
             &routing,

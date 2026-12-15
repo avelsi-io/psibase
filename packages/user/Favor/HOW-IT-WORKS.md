@@ -334,6 +334,14 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 Only the owner can close the pool (`rm_tok_relay`). Favor credits the owner with the tokens the pool holds **after trades**, not the amount originally posted. Closing does not change what anyone owes. To set new reserves, close the pool and post it again. If auto-debit is off, select the token in the posting form and claim the pending credit into your wallet first.
 
+### One token sale, several pools
+
+Suppose three friends each have 900 TOK in a pool. Their virtual AUD reserves are 909, 900 and 900. With no fees, selling 300 TOK into just the first pool returns 227.25 AUD. Selling 100 into each returns 270.90 AUD. Shifting a little more to the first pool (about 103.32, 98.34 and 98.34 TOK) returns about **270.91 AUD**. The owners still fund and close their pools independently.
+
+For a sale of `x` tokens into reserves `T` and `F`, the curve pays `floor(F × x / (T + x))`. The owner’s live global forward takes its percentage and fixed fee from that face amount. The swap planner compares sets of 2–4 neighbouring pools in the requested pair, aiming to equalise the return on the **next** token after percentage fees. It caps each leg at what the seller can accept, redistributes the rest, and checks nearby whole-unit allocations with the actual curve and fee rounding. A fixed fee is paid once per pool used. This is a bounded search: when more than eight pools qualify, it shortlists candidates at full and smaller trade sizes. It keeps a single or routed sale if the split does not beat its net return.
+
+With `tok_split_in` you credit Favor once, then sign the total token input, each owner’s exact share of it, and **one minimum** for the combined Favor return. Each leg cancels what you owe that owner before using credit you’ve extended to them in that asset. Only new exposure spends a depleting line’s remaining budget. In contrast, `tok_relay_in` is a signed deposit and needs no line. The chain checks live prices, fees and capacity. If any leg fails or the total after fees falls short, none of the pools, claims or budgets change.
+
 ---
 
 ## Cash window (Favor ↔ Tokens)

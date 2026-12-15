@@ -8,8 +8,14 @@ use super::{
     apply_hop_fee, emit_pair_activity, invert_hop_fee, relay_sub, ActivityKind, Connection, Row,
 };
 use crate::math::try_swap_out;
-use crate::tables::tables::ForwardOffer;
-use crate::tables::tables::{Asset, TokenRelay};
+use crate::tables::tables::{Asset, ForwardOffer, TokenRelay, TokenSellLeg};
+
+enum Sale {
+    /// The seller accepts one named owner's IOU, or spends it on a sealed route.
+    Deposit { min_favor: Quantity },
+    /// Automatic allocation across owners must fit the seller's live lines.
+    Split,
+}
 
 impl TokenRelay {
     /// Tokens in the pool's sub-account `{owner}/{asset_id}/{token_id}`. Zero
@@ -97,17 +103,14 @@ impl TokenRelay {
     /// Favor the owner owes a taker who sells into the pool, after the same
     /// forward is taken off `face`. The curve still prices `face`.
     pub fn owed_after_forward(owner: AccountNumber, asset_id: u16, face: Quantity) -> Quantity {
-        let Some(fwd) = ForwardOffer::get(owner, ForwardOffer::GLOBAL, asset_id) else {
+        let Some(fwd) = Self::live_forward(owner, asset_id) else {
             return face;
         };
-        if !fwd.is_live() {
-            return face;
-        }
         apply_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
     }
 
     /// The owner's live global forward on `asset_id`, if any.
-    fn live_forward(owner: AccountNumber, asset_id: u16) -> Option<ForwardOffer> {
+    pub fn live_forward(owner: AccountNumber, asset_id: u16) -> Option<ForwardOffer> {
         ForwardOffer::get(owner, ForwardOffer::GLOBAL, asset_id).filter(|fwd| fwd.is_live())
     }
 
@@ -280,14 +283,73 @@ impl TokenRelay {
     ) -> Quantity {
         assert!(taker != owner, "cannot swap with self");
         assert!(amount_tokens.value > 0, "relay amount must be positive");
-        let mut relay = Self::get_assert(owner, asset_id, token_id);
-        let favor = relay.quote_favor_out(amount_tokens);
+        Self::get_assert(owner, asset_id, token_id).sell(
+            taker,
+            amount_tokens,
+            Sale::Deposit { min_favor },
+        )
+    }
+
+    pub fn split_in(
+        taker: AccountNumber,
+        asset_id: u16,
+        token_id: u32,
+        amount_tokens: Quantity,
+        legs: &[TokenSellLeg],
+        min_favor: Quantity,
+    ) {
+        assert!(
+            (2..=crate::split::MAX_LEGS).contains(&legs.len()),
+            "invalid number of split pools"
+        );
+        let mut total = 0u64;
+        for (i, leg) in legs.iter().enumerate() {
+            assert!(leg.tokens.value > 0, "split amount must be positive");
+            assert!(leg.owner != taker, "cannot swap with self");
+            assert!(
+                !legs[..i].iter().any(|prev| prev.owner == leg.owner),
+                "duplicate split pool"
+            );
+            total = total
+                .checked_add(leg.tokens.value)
+                .expect("split token total overflow");
+        }
+        assert_eq!(total, amount_tokens.value, "split token total mismatch");
+
+        let mut received = 0u64;
+        for leg in legs {
+            let relay =
+                Self::get(leg.owner, asset_id, token_id).expect("split pool no longer available");
+            let owed = relay.sell(taker, leg.tokens, Sale::Split);
+            received = received
+                .checked_add(owed.value)
+                .expect("split favor total overflow");
+        }
+        assert!(received >= min_favor.value, "split favor below min_favor");
+    }
+
+    fn sell(mut self, taker: AccountNumber, amount_tokens: Quantity, sale: Sale) -> Quantity {
+        let owner = self.owner;
+        let asset_id = self.asset_id;
+        let favor = self.quote_favor_out(amount_tokens);
         let owed = Self::owed_after_forward(owner, asset_id, favor);
-        assert!(owed.value >= min_favor.value, "relay favor below min_favor");
-        debit_into_sub(taker, token_id, relay.pair_sub(), amount_tokens, RELAY_MEMO);
+        let connection = Connection::get_live(taker, owner, asset_id);
+        let netted = match sale {
+            Sale::Deposit { min_favor } => {
+                assert!(owed.value >= min_favor.value, "relay favor below min_favor");
+                connection.deposit(owed)
+            }
+            Sale::Split => connection.apply_draw(owed),
+        };
+        debit_into_sub(
+            taker,
+            self.token_id,
+            self.pair_sub(),
+            amount_tokens,
+            RELAY_MEMO,
+        );
         // The reserve moves by the curve. The forward keeps the rest.
-        relay.release_favor(favor);
-        let netted = Connection::get_live(taker, owner, asset_id).deposit(owed);
+        self.release_favor(favor);
         emit_pair_activity(
             taker,
             taker,

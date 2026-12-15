@@ -97,7 +97,7 @@ This is the same test a forwarder with `allow_unknown` off applies to its next h
 
 The route is sealed with a 12-slot envelope, padded so the blob does not show how many hops were used. The UI and plugin never handle hops. The key is **objective state** and is passed as an action argument, so it is readable by any service and by anyone reading history. The seal is not secrecy from validators.
 
-The query service answers private data only to a signed-in caller, and only with rows the caller is a party to: `creditLines`, `obligations`, `bookAuths`, `exposure`, `requests`/`request`, `payAuths`, `forwardOffers` (your own routing fees), `invites` and `activity` (your own history). Asking about another account returns just what is between you and them. There is no network-wide line, forwarding or path-graph query, so Favor has no network map: other people's lines are not shown. Public marketplace data stays public: assets, claim offers, relays, token relays, vaults, FX offers and cash quotes (you ask about one account at a time: there is no list of everyone's), and a single invite by id (its link is how it is claimed).
+The query service answers private data only to a signed-in caller, and only with rows the caller is a party to: `creditLines`, `obligations`, `bookAuths`, `exposure`, `requests`/`request`, `payAuths`, `forwardOffers` (your own routing fees), `invites` and `activity` (your own history). Asking about another account returns just what is between you and them. There is no network-wide line, forwarding or path-graph query, so Favor has no network map: other people's lines are not shown. Token pools are listed only to their owners and immediate neighbours; other users can discover asset/token pairs without a list of owners. Public marketplace data stays public: assets, claim offers, Favor relays, vaults, FX offers and cash quotes (you ask about one account at a time: there is no list of everyone's), and a single invite by id (its link is how it is claimed).
 
 This is a limit of the query service, not of the chain. The `Pair`, `ForwardOffer` and other rows are ordinary service tables that any service can read, and executed hops still emit `path_draw` activity events naming each pair. Caller-scoped queries stop Favor's own API from handing out the graph. They do not make the ledger private.
 
@@ -139,6 +139,10 @@ Path pay does **not** rebook. It only uses the middle man’s quote to size the 
 A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee.
 
 A **token pool** (`st_tok_relay`) pairs a virtual Favor reserve with real tokens funded by the owner. Each owner can post one pool per asset/token pair. Other accounts can trade with it or post their own pools for the same pair. To resize a pool, close it (`rm_tok_relay`) and post it again. Closing credits the entire remaining token reserve to the owner without changing outstanding claims.
+
+**Selling tokens for Favor.** The swap page asks `tokenSwapPlan` for up to four pools. It uses a split only if the combined return after fees beats both the best single direct sale and the routed alternatives found. Only neighbouring pools for the same asset/token pair can be combined. Each leg cancels debt to its owner first; any new claim must fit the seller’s available credit line to that owner. A single direct sale remains a signed deposit, with no line required.
+
+`maxPools` defaults to `1` for clients that only execute single-pool plans. For a split, `owner` and `route` are null and `legs` gives each `owner`, `tokens` and `owed` in raw units. The UI shows the number of pools and the combined minimum, not names. The client credits Favor once for the total and signs `tokenSellSplit` with the allocations and one minimum return. Buys and routed sales still use one pool.
 
 ## Amounts and units
 
@@ -184,6 +188,8 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `st_relay` / `rm_relay` | Post / remove a Favor↔Favor relay curve |
 | `st_tok_relay` / `rm_tok_relay` | Fund a Favor↔token pool / close it and recover its token reserve |
 | `tok_relay_out` / `tok_relay_in` | Draw Favor on the owner for tokens / sell tokens (from the sender's credit to Favor, not the vault) for Favor owed by the owner |
+| `tok_split_in` | Sell one token credit across 2–4 direct pools, atomically, with one minimum net Favor return |
+| `tok_sell_path` | Sell tokens into one pool and route the proceeds back to the seller |
 | `path_cash` | Path-pay that ends by selling the last hop’s Favor for tokens from their relay |
 | `st_csh_qte` / `rm_csh_qte` | Post / remove a Favor↔Tokens cash quote (`is_out` true = out). `st_csh_qte` takes `fund_tokens` for an out quote |
 | `csh_wd` | Withdraw from the cash vault, Tokens sub-account `{owner}/{token_id}` on Favor. Tokens go in only through `st_csh_qte` (`fund_tokens`) and `cash_in`; there is no standalone deposit |

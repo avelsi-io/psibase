@@ -469,6 +469,14 @@ pub mod tables {
         }
     }
 
+    /// A signed allocation of tokens to one pool in [`crate::service::tok_split_in`].
+    /// All the legs use the same asset and token.
+    #[derive(Clone, Copy, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct TokenSellLeg {
+        pub owner: AccountNumber,
+        pub tokens: Quantity,
+    }
+
     /// Constant-product curve between one Favor asset and one token.
     ///
     /// `reserve_favor` is virtual. The owner funds the token reserve in

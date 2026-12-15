@@ -5,7 +5,7 @@ mod tests {
     use crate::tables::{
         Asset, BookAuth, CashQuote, ClaimOffer, FavorInvite, FavorInviteTable, FavorRelay, FxOffer,
         InitTable, Pair, PairTable, PathHop, PayAuth, PayAuthTab, PayRequest, TokenRelay,
-        PPM_SCALE, RATE_SCALE,
+        TokenSellLeg, PPM_SCALE, RATE_SCALE,
     };
     use crate::Wrapper;
     use psibase::fracpack::Pack;
@@ -13596,12 +13596,15 @@ mod tests {
             &chain,
             buyer,
             &format!(
-                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "0.1000", sell: false) {{ sell route hopCount amountIn owed tokens owner }} }}"#,
+                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "0.1000", sell: false, maxPools: 4) {{
+                    sell route hopCount amountIn owed tokens owner legs {{ owner }}
+                }} }}"#,
                 net.aud, net.gas
             ),
         )?;
         assert_eq!(gql_error(&buy_reply), "(no error)", "{buy_reply}");
         let buy = buy_reply.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(buy["legs"], serde_json::json!([]));
         let buy_route = buy["route"].as_str().unwrap().to_string();
         let tokens_bought: u64 = buy["tokens"].as_str().unwrap().parse().unwrap();
         assert!(tokens_bought > 0);
@@ -13626,12 +13629,15 @@ mod tests {
             &chain,
             buyer,
             &format!(
-                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "{sell_human}", sell: true) {{ sell route hopCount amountIn owed tokens owner }} }}"#,
+                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "{sell_human}", sell: true, maxPools: 4) {{
+                    sell route hopCount amountIn owed tokens owner legs {{ owner }}
+                }} }}"#,
                 net.aud, net.gas
             ),
         )?;
         assert_eq!(gql_error(&sell_reply), "(no error)", "{sell_reply}");
         let sell = sell_reply.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(sell["legs"], serde_json::json!([]));
         assert_eq!(
             sell["owner"],
             serde_json::Value::Null,
@@ -13667,12 +13673,15 @@ mod tests {
             &chain,
             buyer,
             &format!(
-                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "0.0500", sell: false, exactOut: true) {{ sell route hopCount amountIn owed tokens owner }} }}"#,
+                r#"{{ tokenSwapPlan(assetId: {}, tokenId: {}, amount: "0.0500", sell: false, exactOut: true, maxPools: 4) {{
+                    sell route hopCount amountIn owed tokens owner legs {{ owner }}
+                }} }}"#,
                 net.aud, net.gas
             ),
         )?;
         assert_eq!(gql_error(&exact_reply), "(no error)", "{exact_reply}");
         let exact = exact_reply.pointer("/data/tokenSwapPlan").unwrap();
+        assert_eq!(exact["legs"], serde_json::json!([]));
         assert_eq!(exact["owner"], serde_json::Value::Null);
         assert_eq!(exact["tokens"], serde_json::json!("500"));
         let exact_route = exact["route"].as_str().unwrap().to_string();
@@ -13689,6 +13698,460 @@ mod tests {
             )
             .get()?;
         assert!(shared_from_favor(&chain, net.gas, buyer) >= 500);
+        Ok(())
+    }
+
+    /// Dan keeps 300 tokens and offers each pool a depleting 150 AUD line.
+    fn split_pools(chain: &psibase::Chain) -> (AccountNumber, [AccountNumber; 3], u16, u32) {
+        Wrapper::push(chain).init().get().unwrap();
+        let dan = account!("dan");
+        let owners = [account!("john"), account!("bob"), account!("eve")];
+        chain.new_account(dan).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let gas = mint_gas(chain, dan, dan, 30_000_000);
+        for (owner, reserve) in owners.into_iter().zip([9_090_000, 9_000_000, 9_000_000]) {
+            chain.new_account(owner).unwrap();
+            give_tokens(chain, dan, owner, gas, 9_000_000);
+            post_token_pool(chain, owner, aud, gas, reserve, 9_000_000);
+            Wrapper::push_from(chain, dan)
+                .st_crd_lne(owner, aud, Quantity::new(1_500_000), true)
+                .get()
+                .unwrap();
+        }
+        (dan, owners, aud, gas)
+    }
+
+    fn split_plan(
+        chain: &psibase::Chain,
+        seller: AccountNumber,
+        aud: u16,
+        gas: u32,
+        max_pools: Option<u8>,
+    ) -> serde_json::Value {
+        let limit = max_pools
+            .map(|n| format!(", maxPools: {n}"))
+            .unwrap_or_default();
+        let reply = favor_gql_as(
+            chain,
+            seller,
+            &format!(
+                r#"{{ tokenSwapPlan(assetId: {aud}, tokenId: {gas}, amount: "300", sell: true{limit}) {{
+                    sell owner route hopCount amountIn tokens owed legs {{ owner tokens owed }}
+                }} }}"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(gql_error(&reply), "(no error)", "{reply}");
+        reply["data"]["tokenSwapPlan"].clone()
+    }
+
+    fn quoted_leg(plan: &serde_json::Value, owner: AccountNumber) -> (TokenSellLeg, u64) {
+        let row = plan["legs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["owner"] == owner.to_string())
+            .unwrap_or_else(|| panic!("missing {owner}: {plan}"));
+        let tokens = Quantity::new(row["tokens"].as_str().unwrap().parse().unwrap());
+        let owed = row["owed"].as_str().unwrap().parse().unwrap();
+        (TokenSellLeg { owner, tokens }, owed)
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_quote_and_atomic_sale(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let (dan, owners, aud, gas) = split_pools(&chain);
+        let quote = |max| split_plan(&chain, dan, aud, gas, max);
+        let single = quote(None);
+        assert_eq!(single["owner"], "john");
+        assert_eq!(single["owed"], "2272500");
+        assert_eq!(single["legs"], serde_json::json!([]));
+        assert_eq!(quote(Some(1)), single);
+        let two = quote(Some(2));
+        assert_eq!(two["legs"].as_array().unwrap().len(), 2);
+        let two_owed: u64 = two["owed"].as_str().unwrap().parse().unwrap();
+
+        let plan = quote(Some(4));
+        assert_eq!(plan["sell"], true);
+        assert!(plan["owner"].is_null() && plan["route"].is_null(), "{plan}");
+        assert_eq!(plan["hopCount"], 0);
+        assert_eq!(plan["amountIn"], "3000000");
+        assert_eq!(plan["tokens"], "3000000");
+        assert_eq!(plan["legs"].as_array().unwrap().len(), 3);
+        let fills = owners.map(|owner| quoted_leg(&plan, owner));
+        let legs = fills.map(|(leg, _)| leg);
+        let amount = Quantity::new(legs.iter().map(|leg| leg.tokens.value).sum());
+        let owed: u64 = fills.iter().map(|(_, out)| out).sum();
+        assert_eq!(amount.value, 3_000_000);
+        assert_eq!(plan["owed"], owed.to_string());
+        assert!(2_272_500 < two_owed && two_owed < owed, "{two}");
+        // Equal thirds pay 270.9000. Integer rounding can move the best allocation.
+        assert!(2_709_000 < owed && owed < 2_709_200, "{plan}");
+        for leg in legs {
+            let target = if leg.owner == owners[0] {
+                1_033_200
+            } else {
+                983_400
+            };
+            assert!(leg.tokens.value.abs_diff(target) < 5_000, "{plan}");
+        }
+
+        let sell = |min| {
+            Wrapper::push_from(&chain, dan)
+                .tok_split_in(aud, gas, amount, legs.to_vec(), Quantity::new(min))
+                .get()
+        };
+        let credit = || {
+            psibase::services::tokens::Wrapper::push(&chain)
+                .getSharedBal(gas, dan, Wrapper::SERVICE)
+                .get()
+                .unwrap()
+                .value
+        };
+        let check_pool = |owner, tokens: u64, claim: u64| {
+            let start = if owner == owners[0] {
+                9_090_000
+            } else {
+                9_000_000
+            };
+            assert_eq!(claim, start * tokens / (9_000_000 + tokens));
+            assert_eq!(pair_bal(&chain, owner, aud, gas), 9_000_000 + tokens);
+            let pool = TokenRelay::get_assert(owner, aud, gas);
+            assert_eq!(pool.reserve_favor.value, start - claim);
+            assert_eq!(both(&chain, dan, owner, aud), (claim, 0));
+            let line = Pair::line(dan, owner, aud).unwrap();
+            assert_eq!(line.remaining.value, 1_500_000 - claim);
+        };
+
+        credit_relay(&chain, dan, gas, amount.value);
+        let err = sell(owed + 1).expect_err("one above the aggregate return");
+        assert!(
+            err.to_string().contains("split favor below min_favor"),
+            "{err}"
+        );
+        assert_eq!(credit(), amount.value);
+        for owner in owners {
+            check_pool(owner, 0, 0);
+        }
+        // Retry at the exact quote, without crediting Favor again.
+        sell(owed)?;
+        assert_eq!(credit(), 0);
+        assert_eq!(token_balance(&chain, gas, dan), 0);
+        for (leg, claim) in fills {
+            check_pool(leg.owner, leg.tokens.value, claim);
+        }
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_reprices_live_fees_against_one_aggregate_minimum(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (dan, [john, bob, eve], aud, gas) = split_pools(&chain);
+        let seller = Wrapper::push_from(&chain, dan);
+        // John can pay down Dan's debt even without a line. Eve has neither.
+        seller.rm_crd_lne(john, aud).get()?;
+        seller
+            .deposit(john, aud, Quantity::new(1_500_000), 0)
+            .get()?;
+        seller.st_crd_lne(eve, aud, Quantity::new(0), false).get()?;
+        let forward = |owner, fixed, ppm| {
+            Wrapper::push_from(&chain, owner)
+                .st_glb_fwd(aud, Quantity::new(fixed), ppm, never(), true)
+                .get()
+        };
+        forward(john, 10_000, 10_000)?;
+        let plan = split_plan(&chain, dan, aud, gas, Some(4));
+        let (a, quoted_a) = quoted_leg(&plan, john);
+        let (b, quoted_b) = quoted_leg(&plan, bob);
+        let face = 9_090_000 * a.tokens.value / (9_000_000 + a.tokens.value);
+        assert_eq!(quoted_a, face * 99 / 100 - 10_000);
+
+        // Bob now pays a dollar less, John a dollar more. The signed total
+        // still holds. Only the face, not the fee, moves each virtual reserve.
+        forward(john, 0, 10_000)?;
+        forward(bob, 10_000, 0)?;
+        credit_relay(&chain, dan, gas, 3_000_000);
+        seller
+            .tok_split_in(
+                aud,
+                gas,
+                Quantity::new(3_000_000),
+                vec![a, b],
+                Quantity::new(quoted_a + quoted_b),
+            )
+            .get()?;
+        assert!(Pair::line(dan, john, aud).is_none());
+        assert_eq!(
+            both(&chain, dan, john, aud),
+            (0, 1_500_000 - quoted_a - 10_000)
+        );
+        assert_eq!(both(&chain, dan, bob, aud), (quoted_b - 10_000, 0));
+        assert_eq!(
+            TokenRelay::get_assert(john, aud, gas).reserve_favor.value,
+            9_090_000 - face
+        );
+        assert_eq!(
+            TokenRelay::get_assert(bob, aud, gas).reserve_favor.value,
+            9_000_000 - quoted_b
+        );
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_rechecks_capacity_and_depletes_only_new_draw(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (dan, [john, bob, eve], aud, gas) = split_pools(&chain);
+        let seller = Wrapper::push_from(&chain, dan);
+        // Dan owes John 50 (capacity 200). Bob owes Dan 90 (only 60 left).
+        // Eve's line in the opposite direction offers no capacity for this sale.
+        seller.deposit(john, aud, Quantity::new(500_000), 0).get()?;
+        Wrapper::push_from(&chain, bob)
+            .deposit(dan, aud, Quantity::new(900_000), 0)
+            .get()?;
+        seller.rm_crd_lne(eve, aud).get()?;
+        Wrapper::push_from(&chain, eve)
+            .st_crd_lne(dan, aud, Quantity::new(3_000_000), false)
+            .get()?;
+        let plan = split_plan(&chain, dan, aud, gas, Some(4));
+        assert_eq!(plan["legs"].as_array().unwrap().len(), 2, "{plan}");
+        let (first, john_owed) = quoted_leg(&plan, john);
+        let (last, bob_owed) = quoted_leg(&plan, bob);
+        assert!((1_500_001..=2_000_000).contains(&john_owed), "{plan}");
+        assert!((590_000..=600_000).contains(&bob_owed), "{plan}");
+        let min = Quantity::new(john_owed + bob_owed);
+        let sell = || {
+            seller
+                .tok_split_in(aud, gas, Quantity::new(3_000_000), vec![first, last], min)
+                .get()
+        };
+        let remaining = || Pair::line(dan, john, aud).unwrap().remaining.value;
+
+        // Leave Bob one unit short after quoting. Even John's earlier draw must roll back.
+        let extra = Quantity::new(600_001 - bob_owed);
+        Wrapper::push_from(&chain, bob)
+            .deposit(dan, aud, extra, 0)
+            .get()?;
+        credit_relay(&chain, dan, gas, 3_000_000);
+        let err = sell().expect_err("stale second leg");
+        assert!(
+            err.to_string().contains("insufficient path capacity"),
+            "{err}"
+        );
+        assert_eq!(both(&chain, dan, john, aud), (0, 500_000));
+        assert_eq!(pair_bal(&chain, john, aud, gas), 9_000_000);
+        assert_eq!(remaining(), 1_500_000);
+
+        seller.forgive(bob, aud, extra).get()?;
+        sell()?;
+        let drawn = john_owed - 500_000;
+        assert_eq!(both(&chain, dan, john, aud), (drawn, 0));
+        assert_eq!(remaining(), 1_500_000 - drawn);
+        assert_eq!(both(&chain, dan, bob, aud), (900_000 + bob_owed, 0));
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_must_beat_a_single_or_routed_sale(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (dan, [john, bob, eve], aud, gas) = split_pools(&chain);
+        ensure_route_key(&chain);
+        let seller = Wrapper::push_from(&chain, dan);
+        seller.rm_crd_lne(john, aud).get()?;
+        // Bob forwards only to people he knows. His zero line to Dan counts
+        // even though the sale must start on John, not Bob.
+        Wrapper::push_from(&chain, bob)
+            .st_crd_lne(dan, aud, Quantity::new(0), false)
+            .get()?;
+        for (creditor, debtor) in [(dan, bob), (bob, john)] {
+            Wrapper::push_from(&chain, creditor)
+                .st_crd_lne(debtor, aud, Quantity::new(3_000_000), false)
+                .get()?;
+            Wrapper::push_from(&chain, debtor)
+                .st_glb_fwd(aud, Quantity::new(0), 0, never(), debtor == john)
+                .get()?;
+        }
+        let quote = || split_plan(&chain, dan, aud, gas, Some(4));
+        let best = quote();
+        assert_eq!(best["legs"].as_array().unwrap().len(), 2, "{best}");
+
+        // Bob and Eve at 150 each pay 257.1428. Eve's fixed 29.8928 brings
+        // that down to exactly John's 227.2500 through Bob. A tie stays routed.
+        Wrapper::push_from(&chain, eve)
+            .st_glb_fwd(aud, Quantity::new(298_928), 0, never(), true)
+            .get()?;
+        let routed = quote();
+        assert_eq!(routed["owed"], "2272500");
+        assert_eq!(routed["hopCount"], 3);
+        assert!(routed["owner"].is_null() && routed["route"].is_string());
+        assert_eq!(routed["legs"], serde_json::json!([]));
+
+        // A zero line makes John a neighbour, not a split candidate. A named
+        // sale is still a deposit and does not require headroom.
+        seller
+            .st_crd_lne(john, aud, Quantity::new(0), false)
+            .get()?;
+        let direct = quote();
+        assert_eq!(direct["owner"], "john");
+        assert_eq!(direct["owed"], "2272500");
+        assert_eq!(direct["legs"], serde_json::json!([]));
+        credit_relay(&chain, dan, gas, 3_000_000);
+        seller
+            .tok_relay_in(
+                john,
+                aud,
+                gas,
+                Quantity::new(3_000_000),
+                Quantity::new(2_272_500),
+            )
+            .get()?;
+        assert_eq!(exp(&chain, dan, john, aud), 2_272_500);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_compares_the_final_fx_return_and_ledger_room(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (dan, [_, bob, eve], aud, gas) = split_pools(&chain);
+        ensure_route_key(&chain);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let seller = Wrapper::push_from(&chain, dan);
+        seller.rm_crd_lne(eve, aud).get()?;
+        seller
+            .st_crd_lne(bob, aud, Quantity::new(u64::MAX), false)
+            .get()?;
+        let middle = Wrapper::push_from(&chain, bob);
+        middle
+            .st_crd_lne(eve, usd, Quantity::new(3_000_000), false)
+            .get()?;
+        middle
+            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .get()?;
+        Wrapper::push_from(&chain, eve)
+            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .get()?;
+        post_fx(&chain, eve, aud, usd, 120);
+        post_fx(&chain, bob, usd, aud, 100);
+
+        // Eve pays only 225 AUD, less than John's 227.25, but the two FX
+        // orders turn that into 269.9978 after their flat fees, beating the split.
+        let quote = || split_plan(&chain, dan, aud, gas, Some(4));
+        let via_fx = quote();
+        assert_eq!(via_fx["owed"], "2699978", "{via_fx}");
+        assert_eq!(via_fx["hopCount"], 3);
+
+        // Bob's line is still huge, but his signed balance has room only
+        // for a partial fill, not the route's last draw.
+        middle
+            .deposit(dan, aud, Quantity::new(i64::MAX as u64 - 1_500_000), 0)
+            .get()?;
+        let split = quote();
+        assert_eq!(split["legs"].as_array().unwrap().len(), 2, "{split}");
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_excludes_a_route_that_cannot_draw_its_sale_claim(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (dan, [_, _, eve], aud, gas) = split_pools(&chain);
+        ensure_route_key(&chain);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let seller = Wrapper::push_from(&chain, dan);
+        let owner = Wrapper::push_from(&chain, eve);
+        owner.rm_tok_relay(aud, gas).get()?;
+        take_from_favor(&chain, eve, gas, 9_000_000);
+        post_token_pool(&chain, eve, usd, gas, 12_000_000, 9_000_000);
+        post_fx(&chain, eve, usd, aud, 100);
+        owner
+            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .get()?;
+        seller
+            .st_crd_lne(eve, aud, Quantity::new(3_000_000), false)
+            .get()?;
+        let quote = || split_plan(&chain, dan, aud, gas, Some(4));
+        assert_eq!(quote()["owed"], "2999990");
+
+        // Netting Dan's old USD debt leaves the first hop one unit short.
+        seller.deposit(eve, usd, Quantity::new(1), 0).get()?;
+        let split = quote();
+        assert_eq!(split["legs"].as_array().unwrap().len(), 2, "{split}");
+        owner.st_crd_lne(dan, usd, Quantity::new(1), true).get()?;
+        let route = quote();
+        assert_eq!(route["owed"], "2999990");
+        credit_relay(&chain, dan, gas, 3_000_000);
+        seller
+            .tok_sell_path(
+                route["route"].as_str().unwrap().to_owned(),
+                gas,
+                Quantity::new(3_000_000),
+                Quantity::new(2_999_990),
+            )
+            .get()?;
+        assert_eq!(exp(&chain, dan, eve, aud), 2_999_990);
+        assert_eq!(exp(&chain, eve, dan, usd), 1);
+        assert_eq!(Pair::line(eve, dan, usd).unwrap().remaining.value, 0);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_token_split_rejects_invalid_legs_and_overflow(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let PoolNet {
+            john,
+            dan,
+            aud,
+            gas,
+        } = token_pool(&chain);
+        let leg = |owner, tokens| TokenSellLeg {
+            owner,
+            tokens: Quantity::new(tokens),
+        };
+        let reject = |amount, legs, reason: &str| {
+            let err = Wrapper::push_from(&chain, dan)
+                .tok_split_in(aud, gas, Quantity::new(amount), legs, Quantity::new(0))
+                .get()
+                .expect_err(reason);
+            assert!(err.to_string().contains(reason), "expected {reason}: {err}");
+        };
+        let owners = [
+            account!("bob"),
+            account!("eve"),
+            account!("alice"),
+            account!("gary"),
+        ];
+        let a = leg(john, 1);
+        let [b, c, d, e] = owners.map(|owner| leg(owner, 1));
+        for legs in [vec![], vec![a], vec![a, b, c, d, e]] {
+            reject(legs.len() as u64, legs, "invalid number of split pools");
+        }
+        reject(2, vec![a, a], "duplicate split pool");
+        reject(2, vec![a, leg(dan, 1)], "cannot swap with self");
+        reject(1, vec![a, leg(b.owner, 0)], "split amount must be positive");
+        reject(3, vec![a, b], "split token total mismatch");
+        reject(
+            1,
+            vec![leg(john, u64::MAX), leg(b.owner, 2)],
+            "split token total overflow",
+        );
+
+        // One token doubles each token reserve, releasing 2^62 Favor. The
+        // claims fit individually; only the fourth addition overflows u64.
+        for owner in owners {
+            chain.new_account(owner).unwrap();
+            give_tokens(&chain, dan, owner, gas, 1);
+            post_token_pool(&chain, owner, aud, gas, 1u64 << 63, 1);
+            Wrapper::push_from(&chain, dan)
+                .st_crd_lne(owner, aud, Quantity::new(1u64 << 62), false)
+                .get()?;
+        }
+        credit_relay(&chain, dan, gas, 4);
+        reject(4, vec![b, c, d, e], "split favor total overflow");
+        assert_eq!(pair_bal(&chain, b.owner, aud, gas), 1);
+        assert_eq!(both(&chain, dan, b.owner, aud), (0, 0));
         Ok(())
     }
 

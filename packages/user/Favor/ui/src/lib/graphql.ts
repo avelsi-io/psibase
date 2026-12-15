@@ -3,6 +3,7 @@ import { z } from "zod";
 import { graphql } from "@shared/lib/graphql";
 import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 import { AuthorizedGraphqlPlugin } from "@shared/lib/plugins/authorized-graphql-plugin";
+import { zAccountNumber } from "@shared/lib/schemas/account";
 
 import { FAVOR_SERVICE } from "./constants";
 
@@ -363,26 +364,29 @@ export async function fetchCashVault(poster: string): Promise<CashVault[]> {
     return zCashVault.array().parse(data.cashVault);
 }
 
+const MAX_SELL_POOLS = 4;
+const zPositiveRaw = z.string().regex(/^0*[1-9]\d*$/);
+const zTokenSwapLeg = z.object({
+    owner: zAccountNumber,
+    tokens: zPositiveRaw,
+    owed: zPositiveRaw,
+});
+export type TokenSwapLeg = z.infer<typeof zTokenSwapLeg>;
+
 const zTokenSwapPlan = z.object({
     sell: z.boolean(),
-    route: z.string().nullable(),
-    hopCount: z.number(),
-    amountIn: z.string(),
-    owed: z.string(),
-    tokens: z.string(),
-    owner: z.string().nullable(),
+    route: z.string().min(1).nullable(),
+    hopCount: z.number().int().nonnegative(),
+    amountIn: zPositiveRaw,
+    owed: zPositiveRaw,
+    tokens: zPositiveRaw,
+    owner: zAccountNumber.nullable(),
+    legs: zTokenSwapLeg.array().max(MAX_SELL_POOLS),
 });
 
-/**
- * A token swap priced against the best pool, raw units. Buying: `route` for
- * `pathCash`, `owner` null. Selling: no route, `owner` for the action only.
- */
+/** Raw totals. Only direct split sales have legs. Owners are for signing only. */
 export type TokenSwapPlanResult = z.infer<typeof zTokenSwapPlan>;
 
-/**
- * The network picks the pool. `amount` is a human decimal: the IOU when
- * buying, tokens when selling. Signed in only.
- */
 const zTokenSwapPair = z.object({
     assetId: z.number(),
     tokenId: z.number(),
@@ -397,6 +401,7 @@ export async function fetchTokenSwapPairs(): Promise<TokenSwapPair[]> {
     return zTokenSwapPair.array().parse(data.tokenSwapPairs);
 }
 
+/** `amount` is a human decimal: the IOU when buying, tokens when selling. */
 export async function fetchTokenSwapPlan(
     assetId: number,
     tokenId: number,
@@ -404,10 +409,18 @@ export async function fetchTokenSwapPlan(
     sell: boolean,
     maxHops: number,
 ): Promise<TokenSwapPlanResult> {
+    const pools = sell ? `, maxPools: ${MAX_SELL_POOLS}` : "";
     const data = await gqlAuth<{ tokenSwapPlan: TokenSwapPlanResult }>(
-        `{ tokenSwapPlan(assetId: ${assetId}, tokenId: ${tokenId}, amount: ${JSON.stringify(amount)}, sell: ${sell}, maxHops: ${maxHops}) { sell route hopCount amountIn owed tokens owner } }`,
+        `{ tokenSwapPlan(assetId: ${assetId}, tokenId: ${tokenId}, amount: ${JSON.stringify(amount)}, sell: ${sell}, maxHops: ${maxHops}${pools}) {
+            sell route hopCount amountIn owed tokens owner
+            legs { owner tokens owed }
+        } }`,
     );
-    return zTokenSwapPlan.parse(data.tokenSwapPlan);
+    const result = zTokenSwapPlan.safeParse(data.tokenSwapPlan);
+    if (!result.success || result.data.sell !== sell) {
+        throw new Error("Invalid swap quote. Try again.");
+    }
+    return result.data;
 }
 
 /** Tokens in your own wallet, as a human decimal. Only you may ask. */

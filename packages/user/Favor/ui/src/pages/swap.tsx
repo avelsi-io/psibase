@@ -27,8 +27,7 @@ import {
     usePathCash,
     usePathPay,
     useQuotePath,
-    useTokenRelayIn,
-    useTokenSellPath,
+    useTokenSale,
     type PathQuote,
 } from "@/hooks/use-favor-mutations";
 import {
@@ -109,8 +108,7 @@ export function SwapPage() {
     const { mutate: quotePath, isPending: quoting } = useQuotePath();
     const pathPay = usePathPay();
     const pathCash = usePathCash();
-    const relayIn = useTokenRelayIn();
-    const sellPath = useTokenSellPath();
+    const tokenSale = useTokenSale();
     const debitTokens = useDebitTokens();
     const [searchParams, setSearchParams] = useSearchParams();
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
@@ -240,10 +238,7 @@ export function SwapPage() {
         receiveToken,
     };
     const paying =
-        pathPay.isPending ||
-        pathCash.isPending ||
-        relayIn.isPending ||
-        sellPath.isPending;
+        pathPay.isPending || pathCash.isPending || tokenSale.isPending;
 
     // IOU for a token ("buy") or a token for an IOU ("sell").
     const side: TokenSwapSide | null =
@@ -332,6 +327,7 @@ export function SwapPage() {
         maxHops: SWAP_MAX_HOPS,
     });
     const plan = tokenSwap.plan;
+    const splitCount = plan?.side === "sell" ? plan.legs.length : 0;
 
     const paySymbol =
         payToken != null
@@ -438,6 +434,7 @@ export function SwapPage() {
     };
 
     const swap = () => {
+        if (!canSwap) return;
         const sent = { ...draft.current };
         if (side && plan && user) {
             if (plan.side === "buy" && receiveToken != null) {
@@ -452,33 +449,11 @@ export function SwapPage() {
                     },
                     { onSuccess: () => clearIfUnchanged(sent) },
                 );
-            } else if (
-                plan.side === "sell" &&
-                payToken != null &&
-                receiveAsset != null
-            ) {
-                if (plan.route) {
-                    sellPath.mutate(
-                        {
-                            route: plan.route,
-                            tokenId: payToken,
-                            amountTokens: plan.amountTokens,
-                            minReturn: plan.minReturnRaw,
-                        },
-                        { onSuccess: () => clearIfUnchanged(sent) },
-                    );
-                } else if (plan.owner) {
-                    relayIn.mutate(
-                        {
-                            owner: plan.owner,
-                            assetId: receiveAsset,
-                            tokenId: payToken,
-                            amountTokens: plan.amountTokens,
-                            minFavor: plan.minFavor,
-                        },
-                        { onSuccess: () => clearIfUnchanged(sent) },
-                    );
-                }
+            } else if (plan.side === "sell") {
+                tokenSale.mutate(plan, {
+                    onSuccess: () => clearIfUnchanged(sent),
+                    onError: tokenSwap.refresh,
+                });
             }
             return;
         }
@@ -640,18 +615,22 @@ export function SwapPage() {
                                     {receiveShown} {receiveSymbol}
                                 </span>
                             </div>
-                            {plan.side === "buy" || plan.route ? (
+                            {plan.route || splitCount > 0 ? (
                                 <div className="text-muted-foreground flex justify-between gap-3 text-xs">
                                     <span>Route</span>
                                     <span className="text-right">
-                                        {plan.hopCount > 1
-                                            ? `${plan.hopCount} hops`
-                                            : "Direct"}
+                                        {splitCount > 0
+                                            ? `Split across ${splitCount} pools`
+                                            : plan.hopCount > 1
+                                              ? `${plan.hopCount} hops`
+                                              : "Direct"}
                                     </span>
                                 </div>
                             ) : null}
                             <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                <span>At least</span>
+                                <span>
+                                    {splitCount ? "At least in total" : "At least"}
+                                </span>
                                 <span className="text-right font-mono">
                                     {plan.side === "buy"
                                         ? plan.minTokens
@@ -659,6 +638,13 @@ export function SwapPage() {
                                     {receiveSymbol}
                                 </span>
                             </div>
+                            {splitCount > 0 && (
+                                <p className="text-muted-foreground text-xs">
+                                    Each pool pays down what you owe its owner
+                                    first. The rest uses credit you’ve extended
+                                    to them, including any one-time budget.
+                                </p>
+                            )}
                             {plan.side === "buy" &&
                             plan.hopCount <= 1 &&
                             BigInt(plan.owed) > BigInt(plan.amountIn) &&

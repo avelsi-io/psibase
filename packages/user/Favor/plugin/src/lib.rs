@@ -1,7 +1,7 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::favor::plugin::api::{CreatedInvite, Guest as Api};
+use bindings::exports::favor::plugin::api::{CreatedInvite, Guest as Api, TokenSellLeg};
 use bindings::exports::favor::plugin::authorized::Guest as Authorized;
 use bindings::exports::favor::plugin::helpers::Guest as Helpers;
 use bindings::host::types::types::Error;
@@ -44,6 +44,7 @@ define_trust! {
             - Run a repeating payment (draws the payer)
             - cash_out (draw Favor, receive tokens)
             - Swap through a token relay, or path-pay out to tokens
+            - Split a token sale across multiple relays
         ",
     }
     functions {
@@ -103,6 +104,7 @@ define_trust! {
             token_relay_in,
             path_cash,
             token_sell_path,
+            token_sell_split,
         ],
     }
 }
@@ -1098,6 +1100,33 @@ impl Api for FavorPlugin {
         }
         .packed();
         add_action_to_transaction(favor::action_structs::tok_sell_path::ACTION_NAME, &packed)
+    }
+
+    fn token_sell_split(
+        asset_id: u16,
+        token_id: u32,
+        amount_tokens: String,
+        legs: Vec<TokenSellLeg>,
+        min_return: String,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::token_sell_split)?;
+        let packed = favor::action_structs::tok_split_in {
+            asset_id,
+            token_id,
+            amount_tokens: parse_token_amount_nonzero(token_id, &amount_tokens)?,
+            legs: legs
+                .into_iter()
+                .map(|leg| {
+                    Ok(favor::tables::TokenSellLeg {
+                        owner: parse_account(&leg.owner)?,
+                        tokens: Quantity::new(parse_raw(&leg.tokens)?),
+                    })
+                })
+                .collect::<Result<Vec<_>, Error>>()?,
+            min_favor: Quantity::new(parse_raw(&min_return)?),
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::tok_split_in::ACTION_NAME, &packed)
     }
 
     fn create_invite(

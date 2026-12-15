@@ -7,6 +7,8 @@ pub mod path_find;
 pub mod pricing;
 /// Sealed route envelopes. Search stays in the query service.
 pub mod route;
+/// Bounded quote search across direct token pools.
+pub mod split;
 pub mod tables;
 
 #[psibase::service(name = "favor", tables = "tables::tables")]
@@ -16,7 +18,7 @@ pub mod service {
         path_required_send, pay_from_vault, run_path, run_sell_path, vault_balance, ActivityKind,
         Asset, BookAuth, CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer,
         FxOffer, InitRow, InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, Row,
-        TokenRelay,
+        TokenRelay, TokenSellLeg,
     };
     use psibase::{
         services::events,
@@ -631,6 +633,29 @@ pub mod service {
         );
     }
 
+    /// Sell one token credit across 2–4 distinct owners of the same pair.
+    /// The sender signs the total and the exact token allocation to each pool.
+    /// Each leg first cancels debt to that owner, then uses the sender's line.
+    /// All legs must fit live capacity and together return at least `min_favor`
+    /// after forwarding fees, or the entire sale fails.
+    #[action]
+    fn tok_split_in(
+        asset_id: u16,
+        token_id: u32,
+        amount_tokens: Quantity,
+        legs: Vec<TokenSellLeg>,
+        min_favor: Quantity,
+    ) {
+        TokenRelay::split_in(
+            get_sender(),
+            asset_id,
+            token_id,
+            amount_tokens,
+            &legs,
+            min_favor,
+        );
+    }
+
     /// Post a cash quote: Favor `asset_id` ↔ Tokens `token_id`.
     ///
     /// `is_out` true: taker draws Favor, receives tokens. False: taker sends
@@ -1118,8 +1143,8 @@ pub mod service {
         );
         let sender = get_sender();
         let pool = opened.hops[0];
-        // The sale must cover the route's first draw, so that draw only
-        // unwinds the claim the sale books and never touches a line.
+        // The sale must cover the route's first draw. If the deposit nets
+        // existing debt, restoring that portion also requires the owner's line.
         TokenRelay::relay_in(
             pool.account,
             sender,

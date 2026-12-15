@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { humanToRaw, rawToFixed } from "@/lib/amount";
 import { NO_ROUTE_MESSAGE, favorErrorMessage } from "@/lib/favor-errors";
-import { fetchTokenSwapPlan } from "@/lib/graphql";
+import {
+    fetchTokenSwapPlan,
+    type TokenSwapLeg,
+    type TokenSwapPlanResult,
+} from "@/lib/graphql";
 import { tokenLabel } from "@/lib/token";
 
 /** Percent below the quote that still fills, for a pool that moves meanwhile. */
@@ -13,10 +17,11 @@ export type TokenSwapSide = "buy" | "sell";
 /**
  * `buy`: you pay an IOU and receive tokens, through a sealed route to a pool
  * (`path_cash`). `sell`: you send tokens from your wallet (credited to Favor
- * first) and a neighbour's pool owes you the IOU (`tok_relay_in`). The
- * network picks the pool; you are not told whose it is.
+ * once) for an IOU, directly from one or more pools or via a sealed route.
+ * The network picks the pools; their owners are not shown.
  */
 export type TokenSwapPlan =
+    | TokenSalePlan
     | {
           side: "buy";
           route: string;
@@ -29,30 +34,71 @@ export type TokenSwapPlan =
           tokensOut: string;
           /** Human decimal floor that still fills. */
           minTokens: string;
-      }
-    | {
-          side: "sell";
-          /** Direct neighbour sell (`tok_relay_in`). Undefined for routed sells. */
-          owner?: string;
-          /** Sealed route for multi-hop sells (`tok_sell_path`). Undefined for direct sells. */
-          route?: string;
-          hopCount: number;
-          /** Human decimal tokens you send. */
-          amountTokens: string;
-          /** Raw tokens you send. */
-          tokensIn: string;
-          /** Raw IOU you receive. */
-          favorOut: string;
-          /** Human decimal floor that still fills (for direct `tok_relay_in`). */
-          minFavor: string;
-          /** Raw floor that still fills (for routed `tok_sell_path`). */
-          minReturnRaw: string;
       };
+
+export type TokenSalePlan = {
+    side: "sell";
+    assetId: number;
+    tokenId: number;
+    /** Single direct sale (`tok_relay_in`). */
+    owner: string | null;
+    /** Sealed route for multi-hop sales (`tok_sell_path`). */
+    route: string | null;
+    /** Only populated for a split direct sale (`tok_split_in`). */
+    legs: TokenSwapLeg[];
+    hopCount: number;
+    /** Human decimal tokens you send. */
+    amountTokens: string;
+    /** Raw IOU you receive. */
+    favorOut: string;
+    /** Human decimal floor for display and single direct sales. */
+    minFavor: string;
+    /** Raw aggregate floor for routed and split sales. */
+    minReturnRaw: string;
+};
 
 // Exactly `precision` fraction digits: the chain rejects a longer fraction.
 const plain = (raw: bigint, precision: number) => rawToFixed(raw, precision);
 
 const floorForSlippage = (raw: bigint) => (raw * (100n - SLIPPAGE_PERCENT)) / 100n;
+
+function validSale(
+    plan: TokenSwapPlanResult,
+    amountRaw: bigint,
+    user: string,
+): boolean {
+    const { owner, route, hopCount, legs } = plan;
+    if (
+        BigInt(plan.amountIn) !== amountRaw ||
+        BigInt(plan.tokens) !== amountRaw
+    ) {
+        return false;
+    }
+    if (!legs.length) {
+        return owner !== null
+            ? owner !== user && route === null && hopCount === 0
+            : route !== null && hopCount > 0;
+    }
+    if (
+        owner !== null ||
+        route !== null ||
+        hopCount !== 0 ||
+        legs.length < 2
+    ) {
+        return false;
+    }
+    // For a fixed pair each owner identifies one pool, excluding our own.
+    const owners = new Set([user]);
+    let tokens = 0n;
+    let owed = 0n;
+    for (const leg of legs) {
+        if (owners.has(leg.owner)) return false;
+        owners.add(leg.owner);
+        tokens += BigInt(leg.tokens);
+        owed += BigInt(leg.owed);
+    }
+    return tokens === amountRaw && owed === BigInt(plan.owed);
+}
 
 function planErrorMessage(message: string, tokenId: number): string {
     const text = favorErrorMessage(message);
@@ -67,18 +113,9 @@ function planErrorMessage(message: string, tokenId: number): string {
 
 /**
  * Prices a swap between an IOU and a token. Debounced like the IOU swap. The
- * query service picks the pool that pays the most that you can use.
+ * query service picks the best fill you can use.
  */
-export function useTokenSwapQuote({
-    user,
-    side,
-    assetId,
-    tokenId,
-    amount,
-    assetPrecision,
-    tokenPrecision,
-    maxHops,
-}: {
+export function useTokenSwapQuote(draft: {
     user: string | null | undefined;
     side: TokenSwapSide | null;
     assetId: number | null;
@@ -92,15 +129,32 @@ export function useTokenSwapQuote({
     plan: TokenSwapPlan | null;
     searching: boolean;
     error: string | null;
+    refresh: () => void;
 } {
-    const [plan, setPlan] = useState<TokenSwapPlan | null>(null);
+    const {
+        user,
+        side,
+        assetId,
+        tokenId,
+        amount,
+        assetPrecision,
+        tokenPrecision,
+        maxHops,
+    } = draft;
+    // An edit must hide the old plan on render, before the effect clears it.
+    const [revision, setRevision] = useState(0);
+    const key = JSON.stringify([draft, revision]);
+    const [quote, setQuote] = useState<{
+        key: string;
+        plan: TokenSwapPlan;
+    } | null>(null);
     const [searching, setSearching] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const generation = useRef(0);
 
     useEffect(() => {
         const id = ++generation.current;
-        setPlan(null);
+        setQuote(null);
         setError(null);
         if (
             !user ||
@@ -114,11 +168,9 @@ export function useTokenSwapQuote({
             return;
         }
         const human = amount.trim();
-        const amountRaw = humanToRaw(
-            human,
-            side === "buy" ? assetPrecision : tokenPrecision,
-        );
-        if (amountRaw <= 0n) {
+        const precision = side === "buy" ? assetPrecision : tokenPrecision;
+        const amountRaw = humanToRaw(human, precision);
+        if (amountRaw <= 0n || (human.split(".")[1]?.length ?? 0) > precision) {
             setSearching(false);
             return;
         }
@@ -132,7 +184,9 @@ export function useTokenSwapQuote({
                 maxHops,
             );
             if (side === "buy") {
-                if (!found.route) throw new Error(NO_ROUTE_MESSAGE);
+                if (!found.route || found.owner !== null || found.legs.length) {
+                    throw new Error(NO_ROUTE_MESSAGE);
+                }
                 const tokensOut = BigInt(found.tokens);
                 return {
                     side: "buy",
@@ -144,18 +198,20 @@ export function useTokenSwapQuote({
                     minTokens: plain(floorForSlippage(tokensOut), tokenPrecision),
                 };
             }
-            const favorOut = BigInt(found.owed);
-            if ((!found.owner && !found.route) || favorOut <= 0n) {
-                throw new Error("No pool can fill that many tokens.");
+            if (!validSale(found, amountRaw, user)) {
+                throw new Error("Invalid swap quote. Try again.");
             }
+            const favorOut = BigInt(found.owed);
             const minRaw = floorForSlippage(favorOut);
             return {
                 side: "sell",
-                owner: found.owner ?? undefined,
-                route: found.route ?? undefined,
+                assetId,
+                tokenId,
+                owner: found.owner,
+                route: found.route,
+                legs: found.legs,
                 hopCount: found.hopCount,
                 amountTokens: human,
-                tokensIn: found.amountIn,
                 favorOut: favorOut.toString(),
                 minFavor: plain(minRaw, assetPrecision),
                 minReturnRaw: minRaw.toString(),
@@ -167,12 +223,12 @@ export function useTokenSwapQuote({
             run()
                 .then((next) => {
                     if (generation.current !== id) return;
-                    setPlan(next);
+                    setQuote({ key, plan: next });
                     setError(null);
                 })
                 .catch((e: unknown) => {
                     if (generation.current !== id) return;
-                    setPlan(null);
+                    setQuote(null);
                     setError(
                         planErrorMessage(
                             e instanceof Error ? e.message : String(e),
@@ -194,7 +250,13 @@ export function useTokenSwapQuote({
         assetPrecision,
         tokenPrecision,
         maxHops,
+        key,
     ]);
 
-    return { plan, searching, error };
+    return {
+        plan: quote?.key === key ? quote.plan : null,
+        searching,
+        error,
+        refresh: () => setRevision((n) => n + 1),
+    };
 }

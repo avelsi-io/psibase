@@ -6,6 +6,13 @@ interface types {
         invite-token: string,
         invite-id: u32,
     }
+
+    /// One leg of `token-sell-split`. `owner` is the relay owner's account.
+    /// `tokens` is a raw integer string in the token's smallest units.
+    record token-sell-leg {
+        owner: string,
+        tokens: string,
+    }
 }
 
 interface helpers {
@@ -29,7 +36,7 @@ interface helpers {
 
 interface api {
     use host:types/types.{error};
-    use types.{created-invite};
+    use types.{created-invite, token-sell-leg};
 
     /// Creditor posts/updates a credit line to `debtor` in `asset-id`.
     /// `limit` is a human decimal string (e.g. `"100.00"`).
@@ -487,6 +494,19 @@ interface api {
         route: string,
         token-id: u32,
         amount-tokens: string,
+        min-return: string,
+    ) -> result<_, error>;
+
+    /// Sell tokens across 2–4 distinct relay owners in one action.
+    /// `amount-tokens` is the nonzero human decimal total. The legs must
+    /// sum to that total in raw token units (e.g. `"1.50"` = 150 at 2 dp).
+    /// The chain checks each relay's live capacity. `min-return` floors the
+    /// combined Favor return and is a raw integer string in `asset-id` units.
+    token-sell-split: func(
+        asset-id: u16,
+        token-id: u32,
+        amount-tokens: string,
+        legs: list<token-sell-leg>,
         min-return: string,
     ) -> result<_, error>;
 
