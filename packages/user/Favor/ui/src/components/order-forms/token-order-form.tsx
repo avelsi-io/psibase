@@ -1,21 +1,23 @@
+import type { Asset } from "@/lib/graphql";
+
+import { useStore } from "@tanstack/react-form";
+import { ChevronDown } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useStore } from "@tanstack/react-form";
 
-import { ChevronDown } from "lucide-react";
-
+import { ClaimToWallet } from "@/components/amount-row";
 import { BalanceLabel } from "@/components/balance-label";
 import { CanFillHint } from "@/components/can-fill-hint";
+import { AssetField, ExpiresField, amountUnit } from "@/components/form-fields";
+import { QueryError } from "@/components/query-error";
+
 import {
-    AssetField,
-    ExpiresField,
-    amountUnit,
-} from "@/components/form-fields";
-import {
+    useCashVault,
+    usePendingTokenBalance,
     useTokenPrecisionMap,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
-import { useSetCashQuote } from "@/hooks/use-favor-mutations";
+import { useDebitTokens, useSetCashQuote } from "@/hooks/use-favor-mutations";
 import {
     amountPlaceholder,
     convertAtQuotedRate,
@@ -24,8 +26,7 @@ import {
     invertQuotedRate,
 } from "@/lib/amount";
 import { amountFieldValidator, useAppForm } from "@/lib/form";
-import { tokenLabel } from "@/lib/token";
-import type { Asset } from "@/lib/graphql";
+import { tokenLabel, tokenPrecisionMessage } from "@/lib/token";
 
 import { cn } from "@shared/lib/utils";
 import { Button } from "@shared/shadcn/ui/button";
@@ -40,7 +41,7 @@ type Direction = "buy" | "sell";
 
 function parseTokenId(raw: string): number | undefined {
     const n = Number(raw.trim());
-    if (!Number.isInteger(n) || n <= 0) return undefined;
+    if (!/^\d+$/.test(raw.trim()) || n <= 0 || n > 0xffffffff) return undefined;
     return n;
 }
 
@@ -117,7 +118,9 @@ export function TokenOrderForm({
                 tokenPrec,
             );
             if (!rate || !remaining || !feeTokens) {
-                toast.error("That amount is too small to convert at this price.");
+                toast.error(
+                    "That amount is too small to convert at this price.",
+                );
                 return;
             }
             await setCash.mutateAsync({
@@ -137,14 +140,21 @@ export function TokenOrderForm({
 
     const tokenRaw = useStore(form.store, (s) => s.values.tokenId);
     const tokenId = parseTokenId(tokenRaw);
-    const { precision: tokenPrecisions } = useTokenPrecisionMap([tokenId ?? 0]);
+    const { precision: tokenPrecisions, failed } = useTokenPrecisionMap([
+        tokenId ?? 0,
+    ]);
     tokenPrecisionRef.current = tokenPrecisions;
-    const { data: walletBalance, isSuccess: walletReady } =
-        useWalletBalance(tokenId);
+    const buying = useStore(form.store, (s) => s.values.direction === "buy");
+    const wallet = useWalletBalance(buying ? tokenId : undefined);
+    const vault = useCashVault();
+    const { data: pendingBalance } = usePendingTokenBalance(
+        buying ? tokenId : undefined,
+    );
+    const claim = useDebitTokens();
 
     return (
         <form
-            className="grid gap-4"
+            className="grid min-w-0 grid-cols-1 gap-4 [&_button[type=submit]]:min-h-11"
             onSubmit={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -152,13 +162,12 @@ export function TokenOrderForm({
             }}
         >
             <p className="text-muted-foreground text-sm">
-                Trade an IOU for tokens at a price you set. Tokens you pay out
-                come from your cash vault, which you can add to when you post.
-                Tokens you receive go into it, and you can take them out on the{" "}
+                This fixed offer uses your{" "}
                 <Link to="/tokens" className="underline underline-offset-4">
-                    Tokens page
+                    Trading vault
                 </Link>
-                .
+                , not a swap pool. Posting again for the same pair and direction
+                replaces your offer.
             </p>
             <form.Subscribe
                 selector={(s) => s.values}
@@ -175,26 +184,48 @@ export function TokenOrderForm({
                             ? tokenPrecisions.get(tokenId)
                             : undefined;
                     const selling = values.direction === "sell";
-                    const fundTokensError = (value: string) => {
-                        if (tokenPrec === undefined) return undefined;
-                        const invalid = amountFieldValidator(tokenPrec, {
-                            allowEmpty: true,
-                        })({ value });
-                        if (invalid) return invalid;
-                        if (
-                            value.trim() &&
-                            walletReady &&
-                            humanToRaw(value, tokenPrec) >
-                                humanToRaw(walletBalance ?? "0", tokenPrec)
-                        ) {
-                            return `More than your balance (${displayAmount(walletBalance ?? "0")}).`;
-                        }
-                        return undefined;
-                    };
+                    const fee = values.fee.trim() || "0";
+                    const feeValid =
+                        favorPrec !== undefined &&
+                        !amountFieldValidator(favorPrec)({ value: fee });
+                    const priceValid =
+                        tokenPrec !== undefined &&
+                        !amountFieldValidator(tokenPrec, { allowZero: false })({
+                            value: values.price,
+                        });
+                    // The stored fee is in the taker's input, not always the IOU.
+                    const feeFixed = !feeValid
+                        ? null
+                        : !selling || !/[1-9]/.test(fee)
+                          ? fee
+                          : priceValid
+                            ? convertAtQuotedRate(
+                                  fee,
+                                  values.price,
+                                  favorPrec,
+                                  tokenPrec,
+                              )
+                            : null;
+                    const validateFunding =
+                        tokenPrec === undefined
+                            ? undefined
+                            : amountFieldValidator(tokenPrec, {
+                                  allowEmpty: true,
+                              });
+                    const funding = !selling && /[1-9]/.test(values.fundTokens);
+                    const walletShort =
+                        funding &&
+                        wallet.isSuccess &&
+                        tokenPrec !== undefined &&
+                        humanToRaw(values.fundTokens, tokenPrec) >
+                            humanToRaw(wallet.data, tokenPrec);
                     const ready =
                         values.assetId !== undefined &&
                         tokenId !== undefined &&
-                        values.price.trim() !== "" &&
+                        priceValid &&
+                        feeFixed !== null &&
+                        !claim.isPending &&
+                        (!funding || (wallet.isSuccess && !walletShort)) &&
                         values.quantity.trim() !== "";
 
                     return (
@@ -209,6 +240,7 @@ export function TokenOrderForm({
                                                 ? "default"
                                                 : "outline"
                                         }
+                                        className="min-h-10"
                                         aria-pressed={values.direction === next}
                                         onClick={() =>
                                             form.setFieldValue(
@@ -218,15 +250,15 @@ export function TokenOrderForm({
                                         }
                                     >
                                         {next === "sell"
-                                            ? "Sell an IOU for tokens"
-                                            : "Buy an IOU with tokens"}
+                                            ? "Sell IOUs"
+                                            : "Buy IOUs"}
                                     </Button>
                                 ))}
                             </div>
                             <p className="text-muted-foreground text-sm">
                                 {selling
-                                    ? "Someone pays you tokens and you owe them the IOU. The tokens go into your vault."
-                                    : "Someone owes you the IOU and you pay them tokens from your vault."}
+                                    ? "Tokens go into your vault. The IOU reduces what the buyer owes you first, then you owe them the rest."
+                                    : "You pay tokens from your vault. The IOU reduces what you owe the seller first, then they owe you the rest."}
                             </p>
 
                             <div className="grid gap-4 sm:grid-cols-2">
@@ -255,6 +287,18 @@ export function TokenOrderForm({
                                 />
                             </div>
 
+                            {tokenId !== undefined &&
+                            tokenPrec === undefined ? (
+                                <p
+                                    role="status"
+                                    className="text-muted-foreground text-sm"
+                                >
+                                    {tokenPrecisionMessage(
+                                        tokenId,
+                                        failed.has(tokenId),
+                                    )}
+                                </p>
+                            ) : null}
                             <form.AppField
                                 name="price"
                                 validators={
@@ -318,15 +362,18 @@ export function TokenOrderForm({
                                 <form.AppField
                                     name="fundTokens"
                                     validators={{
-                                        onChange: ({ value }) =>
-                                            fundTokensError(value),
-                                        onSubmit: ({ value }) =>
-                                            fundTokensError(value),
+                                        onChange: validateFunding,
+                                        onSubmit: validateFunding,
                                     }}
                                     children={(field) => (
                                         <field.TextField
-                                            label={`Tokens to put up (${tokenName})`}
-                                            description="Added to your vault from your wallet when you post, and paid out as people fill this. Optional: post again to add more."
+                                            label="Add from wallet"
+                                            description={
+                                                tokenId !== undefined &&
+                                                vault.isSuccess
+                                                    ? `In your vault: ${displayAmount(vault.data.find((v) => v.tokenId === tokenId)?.balance ?? "0")} ${tokenName}. Adding more is optional. All offers paying this token share that balance.`
+                                                    : "Optional. Tokens move from your wallet to the vault when you post."
+                                            }
                                             inputMode="decimal"
                                             placeholder={
                                                 tokenPrec !== undefined
@@ -337,11 +384,9 @@ export function TokenOrderForm({
                                             }
                                             rightLabel={
                                                 tokenId === undefined ||
-                                                !walletReady ? null : (
+                                                !wallet.isSuccess ? null : (
                                                     <BalanceLabel
-                                                        balance={
-                                                            walletBalance
-                                                        }
+                                                        balance={wallet.data}
                                                         precision={tokenPrec}
                                                         onUse={(b) =>
                                                             field.handleChange(
@@ -356,6 +401,32 @@ export function TokenOrderForm({
                                 />
                             )}
 
+                            {walletShort ? (
+                                <p
+                                    className="text-destructive text-sm"
+                                    role="status"
+                                >
+                                    You can’t add more than your wallet balance.
+                                </p>
+                            ) : buying &&
+                              wallet.isError &&
+                              tokenPrec !== undefined ? (
+                                <QueryError
+                                    what="your wallet balance"
+                                    onRetry={() => void wallet.refetch()}
+                                />
+                            ) : null}
+                            {buying && tokenId !== undefined ? (
+                                <ClaimToWallet
+                                    tokenId={tokenId}
+                                    amount={pendingBalance}
+                                    claiming={claim.isPending}
+                                    disabled={setCash.isPending}
+                                    onClaim={(amount) =>
+                                        claim.mutate({ tokenId, amount })
+                                    }
+                                />
+                            ) : null}
                             {selling ? (
                                 <CanFillHint kind="token-sell" />
                             ) : (
@@ -374,9 +445,9 @@ export function TokenOrderForm({
                                     <Button
                                         type="button"
                                         variant="ghost"
-                                        className="text-muted-foreground h-8 w-full justify-between px-2 text-sm font-medium"
+                                        className="text-muted-foreground h-10 w-full justify-between px-2 text-sm font-medium"
                                     >
-                                        Fee and expiry (none by default)
+                                        Set fee and expiry
                                         <ChevronDown
                                             className={cn(
                                                 "size-4 transition-transform duration-200",
@@ -396,16 +467,14 @@ export function TokenOrderForm({
                                                           amountFieldValidator(
                                                               favorPrec,
                                                               {
-                                                                  allowEmpty:
-                                                                      true,
+                                                                  allowEmpty: true,
                                                               },
                                                           ),
                                                       onSubmit:
                                                           amountFieldValidator(
                                                               favorPrec,
                                                               {
-                                                                  allowEmpty:
-                                                                      true,
+                                                                  allowEmpty: true,
                                                               },
                                                           ),
                                                   }
@@ -413,7 +482,11 @@ export function TokenOrderForm({
                                         children={(field) => (
                                             <field.TextField
                                                 label={`Flat fee (${sym ?? "IOU"})`}
-                                                description="Taken off what the other person pays, before the price."
+                                                description={
+                                                    selling
+                                                        ? "Converted to tokens at your price and deducted from the buyer’s tokens before conversion."
+                                                        : "Deducted from the IOU amount before calculating the token payout."
+                                                }
                                                 inputMode="decimal"
                                                 placeholder={
                                                     favorPrec !== undefined
@@ -439,9 +512,31 @@ export function TokenOrderForm({
                                 </CollapsibleContent>
                             </Collapsible>
 
+                            {sym && tokenPrec !== undefined ? (
+                                <p
+                                    className="bg-muted/40 rounded-lg p-3 text-sm tabular-nums [overflow-wrap:anywhere]"
+                                    role="status"
+                                >
+                                    {feeFixed !== null ? (
+                                        <>
+                                            Your fee per fill:{" "}
+                                            <strong>
+                                                {displayAmount(feeFixed)}{" "}
+                                                {selling ? tokenName : sym}
+                                            </strong>
+                                            . No forwarding fee applies to this
+                                            offer.
+                                        </>
+                                    ) : priceValid && feeValid ? (
+                                        "That fee is too small to convert to tokens. Increase it or enter 0."
+                                    ) : (
+                                        "Enter a valid price and fee to see your fee per fill."
+                                    )}
+                                </p>
+                            ) : null}
                             <form.AppForm>
                                 <form.SubmitButton
-                                    labels={["Post order", "Posting…"]}
+                                    labels={["Post offer", "Posting…"]}
                                     loading={setCash.isPending}
                                     disabled={!ready}
                                 />

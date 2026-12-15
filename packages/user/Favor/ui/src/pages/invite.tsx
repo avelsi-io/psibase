@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
     AlarmClockMinus,
@@ -6,30 +5,32 @@ import {
     TicketCheck,
     TriangleAlert,
 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { z } from "zod";
 
+import { QueryError } from "@/components/query-error";
 import { ReciprocateLineForm } from "@/components/reciprocate-line-form";
+
 import { useAssetMap } from "@/hooks/use-assets";
 import { useCreditLines } from "@/hooks/use-favor-data";
 import { displayAmount } from "@/lib/amount";
-import { fetchInvite } from "@/lib/graphql";
 import { inviteClaimedBy } from "@/lib/contacts";
+import { fetchInvite } from "@/lib/graphql";
 import {
+    type PendingReciprocal,
     forgetPendingReciprocal,
     importInviteToken,
     isPositiveAmount,
     peekPendingReciprocal,
-    rememberPendingReciprocal,
     rejectActiveInvite,
-    type PendingReciprocal,
+    rememberPendingReciprocal,
 } from "@/lib/invite";
 
 import { useConnectAccount } from "@shared/hooks/use-connect-account";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import QueryKey from "@shared/lib/query-keys";
 import { Button } from "@shared/shadcn/ui/button";
-import { toast } from "@shared/shadcn/ui/sonner";
 import {
     Card,
     CardContent,
@@ -37,6 +38,9 @@ import {
     CardHeader,
     CardTitle,
 } from "@shared/shadcn/ui/card";
+import { toast } from "@shared/shadcn/ui/sonner";
+
+const cardClass = "mx-auto mt-4 w-full max-w-sm [overflow-wrap:anywhere]";
 
 function termsFromInvite(row: {
     inviter: string;
@@ -48,9 +52,9 @@ function termsFromInvite(row: {
     return {
         inviter: row.inviter,
         assetId: row.assetId,
-        limit: displayAmount(row.limit),
+        limit: row.limit,
         depleteOnDebit: row.depleteOnDebit,
-        deposit: displayAmount(row.deposit),
+        deposit: row.deposit,
     };
 }
 
@@ -63,7 +67,8 @@ export function InvitePage() {
     const { symbolOf } = useAssetMap();
     const { mutateAsync: connectAccount, isPending: connecting } =
         useConnectAccount();
-    const { data: lines, isFetched: linesFetched } = useCreditLines();
+    const credit = useCreditLines();
+    const { data: lines } = credit;
 
     const [reciprocal, setReciprocal] = useState<PendingReciprocal | null>(
         () => (token ? null : peekPendingReciprocal()),
@@ -150,13 +155,9 @@ export function InvitePage() {
 
     if (reciprocal) {
         const bouncing = user && user === reciprocal.inviter;
-        if (
-            userLoading ||
-            bouncing ||
-            (user && user !== reciprocal.inviter && !linesFetched)
-        ) {
+        if (userLoading || bouncing || (user && credit.isPending)) {
             return (
-                <Card className="mx-auto mt-4 w-[350px]">
+                <Card className={cardClass}>
                     <CardHeader>
                         <div className="mx-auto">
                             <LoaderCircle className="h-12 w-12 animate-spin" />
@@ -164,6 +165,23 @@ export function InvitePage() {
                         <CardTitle className="text-center">Loading…</CardTitle>
                     </CardHeader>
                 </Card>
+            );
+        }
+        if (credit.isError) {
+            return (
+                <div className={cardClass}>
+                    <QueryError
+                        what="your credit limits"
+                        onRetry={() => void credit.refetch()}
+                    />
+                    <Button
+                        className="mt-3 w-full"
+                        variant="outline"
+                        onClick={finishReciprocal}
+                    >
+                        Continue without offering credit
+                    </Button>
+                </div>
             );
         }
         return (
@@ -177,7 +195,7 @@ export function InvitePage() {
 
     if (!token) {
         return (
-            <Card className="mx-auto mt-4 w-[350px]">
+            <Card className={cardClass}>
                 <CardHeader>
                     <div className="mx-auto">
                         <TriangleAlert className="h-12 w-12" />
@@ -194,7 +212,7 @@ export function InvitePage() {
 
     if (imported.isLoading || invite.isLoading) {
         return (
-            <Card className="mx-auto mt-4 w-[350px]">
+            <Card className={cardClass}>
                 <CardHeader>
                     <div className="mx-auto">
                         <LoaderCircle className="h-12 w-12 animate-spin" />
@@ -207,7 +225,7 @@ export function InvitePage() {
 
     if (imported.error) {
         return (
-            <Card className="mx-auto mt-4 w-[350px]">
+            <Card className={cardClass}>
                 <CardHeader>
                     <div className="mx-auto">
                         <TriangleAlert className="h-12 w-12" />
@@ -225,7 +243,7 @@ export function InvitePage() {
     const row = invite.data;
     if (invite.error || !row) {
         return (
-            <Card className="mx-auto mt-4 w-[350px]">
+            <Card className={cardClass}>
                 <CardHeader>
                     <div className="mx-auto">
                         <TriangleAlert className="h-12 w-12" />
@@ -243,7 +261,7 @@ export function InvitePage() {
     const claimedBy = inviteClaimedBy(row);
     if (claimedBy) {
         return (
-            <Card className="mx-auto mt-4 w-[350px]">
+            <Card className={cardClass}>
                 <CardHeader>
                     <div className="mx-auto">
                         <TicketCheck className="h-12 w-12" />
@@ -262,7 +280,7 @@ export function InvitePage() {
     const expired = row.expiry > 0 && row.expiry * 1000 < now;
     if (expired) {
         return (
-            <Card className="mx-auto mt-4 w-[350px]">
+            <Card className={cardClass}>
                 <CardHeader>
                     <div className="mx-auto">
                         <AlarmClockMinus className="h-12 w-12" />
@@ -284,7 +302,7 @@ export function InvitePage() {
     const hasDeposit = isPositiveAmount(row.deposit);
 
     return (
-        <Card className="mx-auto mt-4 w-[350px]">
+        <Card className={cardClass}>
             <CardHeader>
                 <div className="mx-auto">
                     <TicketCheck className="h-12 w-12" />
@@ -294,43 +312,30 @@ export function InvitePage() {
                     <span className="text-foreground font-medium">
                         {row.inviter}
                     </span>{" "}
-                    invited you onto the network and Favor
-                    {hasLine ? (
-                        <>
-                            , with a credit line of{" "}
-                            <span className="text-foreground font-medium">
-                                {limit} {symbol}
-                            </span>
-                        </>
-                    ) : null}
-                    {hasDeposit ? (
-                        <>
-                            , and they will owe you{" "}
-                            <span className="text-foreground font-medium">
-                                {deposit} {symbol}
-                            </span>
-                        </>
-                    ) : null}
-                    .
+                    invited you to Favor. These terms take effect when you claim
+                    the invite.
+                    {hasLine
+                        ? " Accepting credit doesn’t create a debt."
+                        : null}
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
                 <dl className="text-muted-foreground grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
                     {hasLine ? (
                         <>
-                            <dt>Limit</dt>
+                            <dt>You can owe them up to</dt>
                             <dd className="text-foreground text-right font-mono">
                                 {limit} {symbol}
                             </dd>
-                            <dt>Limit shrinks</dt>
+                            <dt>Repayments restore credit</dt>
                             <dd className="text-foreground text-right">
-                                {row.depleteOnDebit ? "yes" : "no"}
+                                {row.depleteOnDebit ? "No" : "Yes"}
                             </dd>
                         </>
                     ) : null}
                     {hasDeposit ? (
                         <>
-                            <dt>They will owe you</dt>
+                            <dt>They’ll owe you for an expense</dt>
                             <dd className="text-foreground text-right font-mono">
                                 {deposit} {symbol}
                             </dd>

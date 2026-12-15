@@ -30,7 +30,7 @@ const PAYMENT_KINDS = new Set([
     "fulfill",
 ]);
 const CLAIM_KINDS = new Set(["sell_claim", "buy_claim"]);
-const BOOK_KINDS = new Set(["book", "book_auth", "rm_book_auth"]);
+const BOOK_KINDS = new Set(["deposit", "book", "book_auth", "rm_book_auth"]);
 const REQUEST_KINDS = new Set([
     "invoice",
     "please_book",
@@ -79,7 +79,7 @@ export function kindLabel(kind: string): string {
         case "path_pay":
             return "Payment";
         case "deposit":
-            return "Deposit";
+            return "Recorded payment";
         case "net":
             return "Cancelled out";
         case "cycle_net":
@@ -116,7 +116,7 @@ export function kindLabel(kind: string): string {
         case "invoice":
             return "Invoice";
         case "please_book":
-            return "Deposit request";
+            return "Confirmation request";
         case "fulfill":
             return "Invoice paid";
         case "req_cancel":
@@ -410,8 +410,8 @@ export function describeEvent(
         }
         case "please_book": {
             const title = you
-                ? `You asked ${other} to record a deposit of ${qty(e.amount, sym)}`
-                : `${actor} asked you to record a deposit of ${qty(e.amount, sym)}`;
+                ? `You asked ${other} to confirm ${qty(e.amount, sym)} you paid outside Favor`
+                : `${actor} asked you to confirm ${qty(e.amount, sym)} paid outside Favor`;
             return {
                 title,
                 detail: [req, memo].filter(Boolean).join(" · ") || other,

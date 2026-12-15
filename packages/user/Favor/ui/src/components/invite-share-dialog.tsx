@@ -56,24 +56,16 @@ export function InviteShareDialog({
 
     const symbol = invite ? symbolOf(invite.assetId) : "";
     const hasDeposit = !!invite && isPositiveAmount(invite.deposit);
-    const gifts = invite
-        ? [
-              isPositiveAmount(invite.limit)
-                  ? `your credit line of ${displayAmount(invite.limit)} ${symbol}`
-                  : null,
-              hasDeposit
-                  ? `a debt from you of ${displayAmount(invite.deposit)} ${symbol}`
-                  : null,
-          ].filter((g): g is string => g !== null)
-        : [];
+    const hasCredit = !!invite && isPositiveAmount(invite.limit);
 
     const revoke = async () => {
         if (inviteId === null) return;
         const ok = await confirm({
             title: "Revoke this invite?",
-            description: hasDeposit && !invite?.claimedBy
-                ? "The link will stop working and the invite is deleted. Nothing has been booked yet, so there is nothing to undo."
-                : "The link will stop working and the invite is deleted.",
+            description:
+                hasDeposit && !invite?.claimedBy
+                    ? "The link will stop working. No one has claimed it, so the expense won’t be recorded."
+                    : "The link will stop working and the invite will be deleted.",
             confirmLabel: "Revoke",
             cancelLabel: "Keep it",
             destructive: true,
@@ -94,18 +86,22 @@ export function InviteShareDialog({
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-2">
                         <UserPlus className="size-5" />
-                        Invite
+                        Share invite
                     </DialogTitle>
                     <DialogDescription>
                         {url
-                            ? `Anyone with this link or code can join Favor with ${gifts.join(" and ") || "your invite"}.`
-                            : "This link was made on another device and can't be shown here; revoke it to make a new one."}
+                            ? "Share privately. Anyone with this link or QR code can claim the invite, but only once."
+                            : "This device doesn’t have the link. Revoke the invite to make a new one."}
+                        {url && hasCredit
+                            ? ` You’re offering them up to ${displayAmount(invite.limit)} ${symbol} in credit.`
+                            : null}
                     </DialogDescription>
                 </DialogHeader>
                 {url && hasDeposit ? (
                     <p className="text-xs text-amber-800 dark:text-amber-300">
-                        Treat this link like cash: whoever claims it first is
-                        owed the deposit. Revoke it before then to cancel.
+                        You’ll owe the first person to claim it{" "}
+                        {displayAmount(invite.deposit)} {symbol} for the expense.
+                        Revoke the invite before it’s claimed to cancel.
                     </p>
                 ) : null}
                 {url ? (

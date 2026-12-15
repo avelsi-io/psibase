@@ -5,7 +5,7 @@ import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 import { AuthorizedGraphqlPlugin } from "@shared/lib/plugins/authorized-graphql-plugin";
 import { zAccountNumber } from "@shared/lib/schemas/account";
 
-import { FAVOR_SERVICE } from "./constants";
+import { FAVOR_SERVICE, PPM_SCALE } from "./constants";
 
 const zAsset = z.object({
     id: z.number(),
@@ -51,7 +51,10 @@ const zNettingSetting = z.object({
 const zSettlementOpportunity = z.object({
     assetId: z.number(),
     // Unlike a path quote, settle takes the human decimal unchanged.
-    amount: z.string().regex(/^\d+(?:\.\d+)?$/).regex(/[1-9]/),
+    amount: z
+        .string()
+        .regex(/^\d+(?:\.\d+)?$/)
+        .regex(/[1-9]/),
     settlement: z.string().min(1),
     expiresAt: z.number().int(),
 });
@@ -101,12 +104,15 @@ const zCashVault = z.object({
     balance: z.string(),
 });
 
+const zPoolFeePpm = z.number().int().nonnegative().lt(PPM_SCALE);
+
 const zFavorRelay = z.object({
     owner: z.string(),
     assetLo: z.number(),
     assetHi: z.number(),
     reserveLo: z.string(),
     reserveHi: z.string(),
+    feePpm: zPoolFeePpm,
 });
 
 const zTokenRelay = z.object({
@@ -115,6 +121,7 @@ const zTokenRelay = z.object({
     tokenId: z.number(),
     reserveFavor: z.string(),
     tokenReserve: z.string(),
+    feePpm: zPoolFeePpm,
 });
 
 const zFxOffer = z.object({
@@ -227,8 +234,7 @@ export type ActivityEvent = z.infer<typeof zActivity>;
 export const favorAuthorized = new AuthorizedGraphqlPlugin(FAVOR_SERVICE);
 
 /** Public marketplace data: assets, offers, IOU pools. No sign-in needed. */
-const gql = <T>(query: string) =>
-    graphql<T>(query, { service: FAVOR_SERVICE });
+const gql = <T>(query: string) => graphql<T>(query, { service: FAVOR_SERVICE });
 
 /**
  * Private data: your lines, balances, routing fees, requests, repeating
@@ -245,11 +251,16 @@ export async function fetchRoutingReady(): Promise<boolean> {
 }
 
 export async function fetchAssets(): Promise<Asset[]> {
-    const data = await gql<{ assets: Asset[] }>(`{ assets { id symbol precision description } }`);
-    return zAsset.array().parse(data.assets).map((a) => ({
-        ...a,
-        symbol: a.symbol.toUpperCase(),
-    }));
+    const data = await gql<{ assets: Asset[] }>(
+        `{ assets { id symbol precision description } }`,
+    );
+    return zAsset
+        .array()
+        .parse(data.assets)
+        .map((a) => ({
+            ...a,
+            symbol: a.symbol.toUpperCase(),
+        }));
 }
 
 const bookAuthFields = `debtor creditor assetId remaining expiresAt`;
@@ -310,9 +321,7 @@ export async function fetchForwardOffers(
     return zForwardOffer.array().parse(data.forwardOffers);
 }
 
-export async function fetchClaimOffers(
-    account: string,
-): Promise<ClaimOffer[]> {
+export async function fetchClaimOffers(account: string): Promise<ClaimOffer[]> {
     const data = await gql<{ claimOffers: ClaimOffer[] }>(
         `{ claimOffers(poster: "${account}") {
             poster debtor assetId side feeFixed feePercentPpm remaining expiresAt
@@ -375,7 +384,7 @@ export async function fetchCashQuotes(poster: string): Promise<CashQuote[]> {
     return zCashQuote.array().parse(data.cashQuotes);
 }
 
-const favorRelayFields = `owner assetLo assetHi reserveLo reserveHi`;
+const favorRelayFields = `owner assetLo assetHi reserveLo reserveHi feePpm`;
 
 export async function fetchFavorRelays(owner?: string): Promise<FavorRelay[]> {
     const arg = owner?.trim() ? `(owner: "${owner.trim()}")` : "";
@@ -385,7 +394,7 @@ export async function fetchFavorRelays(owner?: string): Promise<FavorRelay[]> {
     return zFavorRelay.array().parse(data.favorRelays);
 }
 
-const tokenRelayFields = `owner assetId tokenId reserveFavor tokenReserve`;
+const tokenRelayFields = `owner assetId tokenId reserveFavor tokenReserve feePpm`;
 
 export async function fetchTokenRelays(owner: string): Promise<TokenRelay[]> {
     const data = await gqlAuth<{ tokenRelays: TokenRelay[] }>(
@@ -488,9 +497,7 @@ export async function fetchTokenPrecision(tokenId: number): Promise<number> {
     return z.number().parse(data.tokenPrecision);
 }
 
-export async function fetchFxOffers(
-    account: string,
-): Promise<FxOffer[]> {
+export async function fetchFxOffers(account: string): Promise<FxOffer[]> {
     const data = await gql<{ fxOffers: FxOffer[] }>(
         `{ fxOffers(poster: "${account}") {
             poster fromAsset toAsset posterIsCreditor feeFixed fxRate remaining expiresAt

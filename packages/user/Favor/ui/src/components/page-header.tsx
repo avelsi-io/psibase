@@ -8,7 +8,7 @@ export function PageHeader({
     action?: React.ReactNode;
 }) {
     return (
-        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 sm:items-start">
             <div className="space-y-1">
                 <h1 className="text-2xl font-semibold tracking-tight">
                     {title}

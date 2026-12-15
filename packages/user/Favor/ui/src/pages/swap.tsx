@@ -1,14 +1,14 @@
+import type { TokenOption } from "@/components/currency-picker";
+import type { Asset } from "@/lib/graphql";
+
+import { ArrowDownUp } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
-import { ArrowDownUp, Route } from "lucide-react";
-
 import { AmountRow } from "@/components/amount-row";
-import type { TokenOption } from "@/components/currency-picker";
-import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
+import { EntryDialog } from "@/components/entry-dialog";
 import { PageHeader } from "@/components/page-header";
-import { PoolsSection } from "@/components/pools-section";
 import { QueryError } from "@/components/query-error";
 import { SwapReadinessNote } from "@/components/swap-readiness-note";
 
@@ -17,11 +17,9 @@ import {
     useCreditLines,
     useObligations,
     usePendingTokenBalance,
-    useTokenPrecisionMap,
     useTokenSwapPairs,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
-
 import {
     useDebitTokens,
     useIouSwap,
@@ -29,24 +27,26 @@ import {
     useQuoteSwap,
     useTokenSale,
 } from "@/hooks/use-favor-mutations";
+import { useTokenDisplay } from "@/hooks/use-token-display";
 import {
-    useTokenSwapQuote,
+    NO_REACHABLE_POOL,
+    SLIPPAGE_PERCENT,
+    type TokenSwapPlan,
     type TokenSwapSide,
+    useTokenSwapQuote,
 } from "@/hooks/use-token-swap-quote";
 import {
     amountPlaceholder,
+    displayAmount,
     formatRawAmount,
     humanToRaw,
+    rawToFixed,
 } from "@/lib/amount";
-import { assetIdBySymbol } from "@/lib/transfer-url";
-import {
-    NO_ROUTE_DETAIL,
-    NO_ROUTE_MESSAGE,
-    NO_ROUTE_TITLE,
-} from "@/lib/favor-errors";
+import { NO_ROUTE_MESSAGE, NO_ROUTE_TITLE } from "@/lib/favor-errors";
 import { amountFieldValidator } from "@/lib/form";
 import { swapReadiness } from "@/lib/swap-readiness";
-import { tokenLabel } from "@/lib/token";
+import { tokenLabel, tokenPrecisionMessage } from "@/lib/token";
+import { assetIdBySymbol } from "@/lib/transfer-url";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
@@ -56,13 +56,10 @@ import { Separator } from "@shared/shadcn/ui/separator";
 /** A return through one middleman is 2 hops. Eight is search room under the plugin cap of 12. */
 const SWAP_MAX_HOPS = 8;
 
-const NO_ROUTE_TOKEN_DETAIL =
-    "Buying tokens needs a route to a pool's owner: someone on the way must have lined you in the IOU you pay with, with forwarding on. A smaller amount may help.";
-
 /** `from` / `to` may be a symbol (`AUD`) or a numeric asset id. */
 function assetFromQuery(
     raw: string | null,
-    assets: { id: number; symbol: string }[],
+    assets: Asset[],
 ): number | undefined {
     if (!raw?.trim()) return undefined;
     const bySymbol = assetIdBySymbol(raw, assets);
@@ -77,7 +74,7 @@ function tokenFromQuery(raw: string | null): number | undefined {
     const match = raw?.trim().match(/^token:(\d+)$/i);
     if (!match) return undefined;
     const id = Number(match[1]);
-    return id > 0 ? id : undefined;
+    return id > 0 && id <= 0xffffffff ? id : undefined;
 }
 
 /** Each side of the swap is an IOU or a token, never both. */
@@ -88,28 +85,7 @@ type Sides = {
     receiveToken: number | null;
 };
 
-export function SwapPage() {
-    const { data: user } = useCurrentUser();
-    const {
-        assets,
-        byId,
-        symbolOf,
-        precisionOf,
-        isError: assetsError,
-        refetch: refetchAssets,
-    } = useAssetMap();
-
-    const { data: lines, isSuccess: linesReady } = useCreditLines();
-    const { data: obligations, isSuccess: obligationsReady } = useObligations();
-    const { data: swapPairs = [] } = useTokenSwapPairs();
-    const [offerLineOpen, setOfferLineOpen] = useState(false);
-
-    const quoteSwap = useQuoteSwap();
-    const { mutate: requestQuote, reset: resetQuote } = quoteSwap;
-    const iouSwap = useIouSwap();
-    const pathCash = usePathCash();
-    const tokenSale = useTokenSale();
-    const debitTokens = useDebitTokens();
+function useSwapPair(assets: Asset[], symbolOf: (id: number) => string) {
     const [searchParams, setSearchParams] = useSearchParams();
     const [payAsset, setPayAsset] = useLocalStorage<number | null>(
         "favor.swap.fromAsset",
@@ -165,12 +141,12 @@ export function SwapPage() {
     ]);
 
     const sideParam = (asset: number | null, token: number | null) =>
-        token != null
-            ? `token:${token}`
-            : asset != null
-              ? symbolOf(asset)
-              : "";
-    const writePair = (next: Sides) => {
+        token != null ? `token:${token}` : asset != null ? symbolOf(asset) : "";
+    const apply = (next: Sides) => {
+        setPayAsset(next.payAsset);
+        setPayToken(next.payToken);
+        setReceiveAsset(next.receiveAsset);
+        setReceiveToken(next.receiveToken);
         const params = new URLSearchParams(searchParams);
         const from = sideParam(next.payAsset, next.payToken);
         const to = sideParam(next.receiveAsset, next.receiveToken);
@@ -180,122 +156,269 @@ export function SwapPage() {
         else params.delete("to");
         setSearchParams(params, { replace: true });
     };
-    const current: Sides = { payAsset, payToken, receiveAsset, receiveToken };
-    const apply = (next: Sides) => {
-        setPayAsset(next.payAsset);
-        setPayToken(next.payToken);
-        setReceiveAsset(next.receiveAsset);
-        setReceiveToken(next.receiveToken);
-        writePair(next);
+    return {
+        current: { payAsset, payToken, receiveAsset, receiveToken },
+        apply,
     };
-    // A token swaps for an IOU. Two tokens have no pool, so picking a token on
-    // one side drops the token on the other.
-    const choosePayAsset = (id: number) =>
-        apply({ ...current, payAsset: id, payToken: null });
-    const choosePayToken = (id: number) =>
-        apply({
-            ...current,
-            payToken: id,
-            payAsset: null,
-            receiveToken: null,
-        });
-    const chooseReceiveAsset = (id: number) =>
-        apply({ ...current, receiveAsset: id, receiveToken: null });
-    const chooseReceiveToken = (id: number) =>
-        apply({
-            ...current,
-            receiveToken: id,
-            receiveAsset: null,
-            payToken: null,
-        });
+}
 
-    // Tokens some pool swaps, without saying whose or how many.
+type Quote =
+    | NonNullable<ReturnType<typeof useQuoteSwap>["data"]>
+    | TokenSwapPlan;
+
+function outputRaw(quote: Quote): string {
+    if (!("side" in quote)) return quote.amountOut;
+    return quote.side === "buy" ? quote.tokensOut : quote.favorOut;
+}
+
+/** Price one whole input unit without rounding either ledger amount to a JS number. */
+function rateText(
+    cost: bigint,
+    payPrecision: number,
+    received: string,
+    receivePrecision: number,
+): string {
+    const numerator = BigInt(received) * 10n ** BigInt(payPrecision + 8);
+    const denominator = cost * 10n ** BigInt(receivePrecision);
+    if (numerator < denominator) return "< 0.00000001";
+    const rounded = (numerator + denominator / 2n) / denominator;
+    const sign = numerator % denominator === 0n ? "=" : "≈";
+    return `${sign} ${formatRawAmount(rounded.toString(), 8)}`;
+}
+
+function QuoteLine({ label, value }: { label: string; value: string }) {
+    return (
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="ml-auto min-w-0 text-right font-medium tabular-nums [overflow-wrap:anywhere]">
+                {value}
+            </dd>
+        </div>
+    );
+}
+
+function QuoteSummary({
+    quote,
+    paySymbol,
+    receiveSymbol,
+    payPrecision,
+    receivePrecision,
+}: {
+    quote: Quote;
+    paySymbol: string;
+    receiveSymbol: string;
+    payPrecision: number;
+    receivePrecision: number;
+}) {
+    const tokenSwap = "side" in quote;
+    const buy = tokenSwap && quote.side === "buy";
+    const sell = tokenSwap && quote.side === "sell";
+    const split = "legs" in quote && quote.legs.length > 1;
+    const cost = !tokenSwap
+        ? BigInt(quote.amountIn)
+        : quote.side === "buy"
+          ? BigInt(quote.owed)
+          : humanToRaw(quote.amountTokens, payPrecision);
+    const rate = rateText(
+        cost,
+        payPrecision,
+        outputRaw(quote),
+        receivePrecision,
+    );
+    const minimum = tokenSwap
+        ? displayAmount(quote.side === "buy" ? quote.minTokens : quote.minFavor)
+        : formatRawAmount(quote.minReturn, receivePrecision);
+    // Pool fees are already reflected in the output. Only a direct token
+    // purchase itemizes forwarding on top of the input.
+    const forwardingFee =
+        buy && quote.hopCount === 1 ? cost - BigInt(quote.amountIn) : null;
+
+    return (
+        <div className="space-y-3 text-sm">
+            <dl
+                className="bg-muted/40 space-y-2 rounded-lg p-3"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                <QuoteLine
+                    label="Rate"
+                    value={`1 ${paySymbol} ${rate} ${receiveSymbol}`}
+                />
+                <QuoteLine
+                    label={
+                        forwardingFee === null
+                            ? "Pool and forwarding fees"
+                            : "Pool fee"
+                    }
+                    value="Included in return"
+                />
+                {forwardingFee !== null ? (
+                    <>
+                        <QuoteLine
+                            label="Forwarding fee"
+                            value={`${formatRawAmount(forwardingFee.toString(), payPrecision)} ${paySymbol}`}
+                        />
+                        <QuoteLine
+                            label="Maximum cost"
+                            value={`${formatRawAmount(cost.toString(), payPrecision)} ${paySymbol}`}
+                        />
+                    </>
+                ) : null}
+                <QuoteLine
+                    label="Minimum return"
+                    value={`${minimum} ${receiveSymbol}`}
+                />
+            </dl>
+            <p className="text-muted-foreground">
+                {sell
+                    ? "Tokens come from your wallet."
+                    : `Paying in ${paySymbol} can reduce what you’re owed or increase what you owe.`}{" "}
+                {buy
+                    ? "If your tokens are pending, claim them here to use them in your wallet."
+                    : `Incoming ${receiveSymbol} pays down matching debt first. The rest is owed to you.`}
+            </p>
+            <details className="text-muted-foreground">
+                <summary className="text-foreground cursor-pointer py-2 font-medium">
+                    Swap details
+                </summary>
+                <div className="space-y-2">
+                    <p>
+                        {split
+                            ? `Favor split this quote across ${quote.legs.length} ${tokenSwap ? "pools" : "routes"}. The minimum is for the combined return.`
+                            : tokenSwap &&
+                                (buy ? quote.hopCount === 1 : !quote.route)
+                              ? "This is a direct swap."
+                              : "Favor selected a single route automatically."}
+                    </p>
+                    <p>
+                        Each pool takes its fee from what goes in.{" "}
+                        {forwardingFee !== null
+                            ? "Any forwarding fee is added to your IOU payment. The rate and maximum cost include it."
+                            : buy
+                              ? "The route includes any forwarding fees. Token delivery adds no extra forwarding fee."
+                              : sell
+                                ? "Any forwarding fees come out of the IOU payout."
+                                : "Forwarding fees apply to the outgoing IOU."}
+                    </p>
+                    {tokenSwap ? (
+                        <p>
+                            The minimum is the quote less{" "}
+                            {SLIPPAGE_PERCENT.toString()}%, rounded down to the
+                            smallest unit.
+                        </p>
+                    ) : null}
+                    {!buy ? (
+                        <p>
+                            {sell && !split && !quote.route
+                                ? "You’re accepting an IOU even if you haven’t offered a credit line."
+                                : `After matching debt is paid down, any remaining ${receiveSymbol} uses credit you’ve offered, including any one-time budget.`}
+                        </p>
+                    ) : null}
+                </div>
+            </details>
+        </div>
+    );
+}
+
+export function SwapPage() {
+    const { data: user } = useCurrentUser();
+    const {
+        assets,
+        byId,
+        symbolOf,
+        precisionOf,
+        isError: assetsError,
+        refetch: refetchAssets,
+    } = useAssetMap();
+    const { data: lines, isSuccess: linesReady } = useCreditLines();
+    const { data: obligations, isSuccess: obligationsReady } = useObligations();
+    const pairs = useTokenSwapPairs();
+    const [offerLineOpen, setOfferLineOpen] = useState(false);
+    const quoteSwap = useQuoteSwap();
+    const { mutate: requestQuote, reset: resetQuote } = quoteSwap;
+    const iouSwap = useIouSwap();
+    const pathCash = usePathCash();
+    const tokenSale = useTokenSale();
+    const debitTokens = useDebitTokens();
+    const paying =
+        iouSwap.isPending || pathCash.isPending || tokenSale.isPending;
+    const { current, apply } = useSwapPair(assets, symbolOf);
+    const { payAsset, receiveAsset, payToken, receiveToken } = current;
+    const [payAmount, setPayAmount] = useState("");
+    const draft = useRef({ user, amount: payAmount, ...current });
+    draft.current = { user, amount: payAmount, ...current };
+
+    // A route may convert via another IOU. The pair list is not a list of
+    // allowed routes, and it tells us nothing about the user's available credit.
     const tokenOptions = useMemo<TokenOption[]>(() => {
-        const ids = [...new Set(swapPairs.map((pair) => pair.tokenId))];
+        const ids = [...new Set(pairs.data?.map((pair) => pair.tokenId))];
         return ids
             .sort((a, b) => a - b)
             .map((id) => ({ id, label: tokenLabel(id), detail: "" }));
-    }, [swapPairs]);
-
-    const [payAmount, setPayAmount] = useState("");
-    // The payment uses the quote from the click. A later edit is a new draft.
-    const draft = useRef({
-        user,
-        amount: "",
-        payAsset: null as number | null,
-        receiveAsset: null as number | null,
-        payToken: null as number | null,
-        receiveToken: null as number | null,
-    });
-    draft.current = {
-        user,
-        amount: payAmount,
-        payAsset,
-        receiveAsset,
-        payToken,
-        receiveToken,
+    }, [pairs.data]);
+    const tokenDisabledReason = (otherToken: number | null) => {
+        if (otherToken != null) {
+            return `Choose an IOU to swap with ${tokenLabel(otherToken)}. You can’t swap one token for another.`;
+        }
+        if (pairs.isLoading) return "Loading token pairs…";
+        if (pairs.isError && !tokenOptions.length)
+            return "Token pairs couldn’t be loaded. You can still select an IOU.";
+        if (pairs.isSuccess && tokenOptions.length === 0)
+            return "No token pairs are listed.";
     };
-    const paying =
-        iouSwap.isPending || pathCash.isPending || tokenSale.isPending;
-
-    // IOU for a token ("buy") or a token for an IOU ("sell").
+    const twoTokens = payToken != null && receiveToken != null;
+    const tokenId = twoTokens
+        ? undefined
+        : (payToken ?? receiveToken ?? undefined);
+    const { precision: tokenPrecision, failed: tokenFailed } =
+        useTokenDisplay(tokenId);
+    const payIou = payAsset == null ? undefined : byId.get(payAsset);
+    const receiveIou =
+        receiveAsset == null ? undefined : byId.get(receiveAsset);
+    const payPrecision = payToken != null ? tokenPrecision : payIou?.precision;
+    const receivePrecision =
+        receiveToken != null ? tokenPrecision : receiveIou?.precision;
+    const paySymbol =
+        payToken != null ? tokenLabel(payToken) : (payIou?.symbol ?? "");
+    const receiveSymbol =
+        receiveToken != null
+            ? tokenLabel(receiveToken)
+            : (receiveIou?.symbol ?? "");
+    const amountError =
+        payAmount.trim() && payPrecision !== undefined
+            ? amountFieldValidator(payPrecision, { allowZero: false })({
+                  value: payAmount,
+              })
+            : undefined;
+    const distinct = payIou && receiveIou && payIou.id !== receiveIou.id;
     const side: TokenSwapSide | null =
-        payAsset != null && receiveToken != null
+        payIou && receiveToken != null
             ? "buy"
-            : payToken != null && receiveAsset != null
+            : payToken != null && receiveIou
               ? "sell"
               : null;
-    const swapAssetId = side === "buy" ? payAsset : receiveAsset;
-    const swapTokenId = side === "buy" ? receiveToken : payToken;
-    const shownTokenId = receiveToken ?? payToken;
-    const { precision: tokenPrecisions } = useTokenPrecisionMap(
-        shownTokenId != null ? [shownTokenId] : [],
-    );
-    const tokenPrecision =
-        shownTokenId != null ? tokenPrecisions.get(shownTokenId) : undefined;
+    const swapIou = side === "buy" ? payIou : receiveIou;
 
-    const payPrecision =
-        side === "sell" || (payToken != null && receiveToken == null)
-            ? tokenPrecision
-            : payAsset != null && byId.has(payAsset)
-              ? precisionOf(payAsset)
-              : undefined;
-    const amountError = payAmount.trim()
-        ? amountFieldValidator(payPrecision ?? 0, { allowZero: false })({
-              value: payAmount,
-          })
-        : undefined;
-    const distinct =
-        payAsset != null &&
-        receiveAsset != null &&
-        payAsset !== receiveAsset;
-    const canQuote =
-        distinct &&
-        side === null &&
-        payPrecision !== undefined &&
-        byId.has(receiveAsset) &&
-        !amountError &&
-        payAmount.trim() !== "";
-
-    // Match the mutation's request by identity. Even an edit back to the same
-    // amount or a change of signed-in user must hide the old quote immediately.
+    // Match the request by identity so even an edit back to the same amount,
+    // or a change of signed-in user, hides the previous quote immediately.
     const quoteRequest = useMemo(
         () =>
-            user && canQuote
+            user && distinct && !side && !amountError && payAmount.trim()
                 ? {
                       amount: payAmount.trim(),
-                      precision: payPrecision,
-                      fromAsset: payAsset,
-                      toAsset: receiveAsset,
+                      precision: payIou.precision,
+                      fromAsset: payIou.id,
+                      toAsset: receiveIou.id,
                       maxHops: SWAP_MAX_HOPS,
                   }
                 : null,
-        [user, canQuote, payAmount, payPrecision, payAsset, receiveAsset],
+        [user, distinct, side, amountError, payAmount, payIou, receiveIou],
     );
     const currentRequest = quoteSwap.variables === quoteRequest;
     const quote = currentRequest ? quoteSwap.data : undefined;
     const quoteError = currentRequest ? quoteSwap.error : null;
-    const searching = !!quoteRequest && (!currentRequest || quoteSwap.isPending);
+    const searching =
+        !!quoteRequest && (!currentRequest || quoteSwap.isPending);
 
     useEffect(() => {
         if (!quoteRequest || currentRequest) return;
@@ -305,175 +428,166 @@ export function SwapPage() {
 
     useEffect(() => {
         if (!quote) return;
-        const timer = window.setTimeout(resetQuote, quote.expiresAt * 1000 - Date.now());
+        const timer = window.setTimeout(
+            resetQuote,
+            quote.expiresAt * 1000 - Date.now(),
+        );
         return () => window.clearTimeout(timer);
     }, [quote, resetQuote]);
 
     const tokenSwap = useTokenSwapQuote({
         user,
         side,
-        assetId: swapAssetId,
-        tokenId: swapTokenId,
+        assetId: swapIou?.id ?? null,
+        tokenId: tokenId ?? null,
         amount: amountError ? "" : payAmount,
-        assetPrecision: swapAssetId != null ? precisionOf(swapAssetId) : 0,
+        assetPrecision: swapIou?.precision ?? 0,
         tokenPrecision,
         maxHops: SWAP_MAX_HOPS,
     });
     const plan = tokenSwap.plan;
-    const splitCount = plan?.side === "sell" ? plan.legs.length : 0;
+    const priced = plan ?? quote;
+    const receiveShown =
+        priced && receivePrecision !== undefined
+            ? formatRawAmount(outputRaw(priced), receivePrecision)
+            : "";
+    const forwardingOnTop =
+        plan?.side === "buy" && BigInt(plan.owed) > BigInt(plan.amountIn);
 
-    const paySymbol =
-        payToken != null
-            ? tokenLabel(payToken)
-            : payAsset != null
-              ? symbolOf(payAsset)
-              : "";
-    const receiveSymbol =
-        receiveToken != null
-            ? tokenLabel(receiveToken)
-            : receiveAsset != null
-              ? symbolOf(receiveAsset)
-              : "";
-    const receiveShown = plan
-        ? plan.side === "buy"
-            ? tokenPrecision !== undefined
-                ? formatRawAmount(plan.tokensOut, tokenPrecision)
-                : ""
-            : receiveAsset != null
-              ? formatRawAmount(plan.favorOut, precisionOf(receiveAsset))
-              : ""
-        : quote
-          ? formatRawAmount(quote.amountOut, precisionOf(quote.toAsset))
-          : "";
-
-    // Tokens you sell come from your wallet: the swap credits them to Favor,
-    // and the pool takes that credit. The cash vault is not involved.
-    const { data: walletBalance, isSuccess: walletReady } = useWalletBalance(
-        payToken ?? undefined,
-    );
-    const { data: payPendingBalance } = usePendingTokenBalance(
-        payToken ?? undefined,
-    );
-    const { data: receiveBalance, isSuccess: receiveBalanceReady } =
-        useWalletBalance(receiveToken ?? undefined);
-    const { data: receivePendingBalance } = usePendingTokenBalance(
-        receiveToken ?? undefined,
-    );
+    const wallet = useWalletBalance(tokenId);
+    const pending = usePendingTokenBalance(tokenId);
+    const walletBalance = wallet.isSuccess ? wallet.data : undefined;
+    const pendingBalance = pending.isSuccess ? pending.data : undefined;
+    const tokenBalances = {
+        balance: walletBalance,
+        pendingBalance,
+        onDebitPending:
+            tokenId !== undefined && pendingBalance
+                ? () => debitTokens.mutate({ tokenId, amount: pendingBalance })
+                : undefined,
+        debitingPending: debitTokens.isPending,
+    };
     const walletShort =
         side === "sell" &&
-        walletReady &&
+        walletBalance !== undefined &&
         tokenPrecision !== undefined &&
         !amountError &&
-        payAmount.trim() !== "" &&
-        humanToRaw(walletBalance ?? "0", tokenPrecision) <
+        humanToRaw(walletBalance, tokenPrecision) <
             humanToRaw(payAmount, tokenPrecision);
-
-    const searchingAny = searching || tokenSwap.searching;
-    const shownError = quoteError?.message ?? tokenSwap.error;
-    const retryQuote = !!quoteError && !paying;
-    const iouReady = !!quote && quote.expiresAt * 1000 > Date.now() && !paying;
-    const tokenReady =
-        !!plan &&
+    const searchingAny = side ? tokenSwap.searching : searching;
+    const shownError = side ? tokenSwap.error : quoteError?.message;
+    const noDirectPair =
+        side &&
+        pairs.isSuccess &&
+        !pairs.data.some(
+            (p) => p.assetId === swapIou?.id && p.tokenId === tokenId,
+        );
+    const retryQuote = !!shownError && !paying && !searchingAny;
+    const canSwap =
+        !paying &&
+        !searchingAny &&
         !!user &&
         !amountError &&
-        !tokenSwap.searching &&
-        !paying &&
-        !walletShort;
-    const canSwap = side ? tokenReady : iouReady;
-    // Your own side of the credit a swap needs, checked as soon as both IOUs
-    // are chosen. Once a route is found there is nothing to warn about.
+        (side
+            ? !!plan && (side !== "sell" || (wallet.isSuccess && !walletShort))
+            : !!quote && quote.expiresAt * 1000 > Date.now());
     const readiness =
-        user &&
-        distinct &&
-        payAsset != null &&
-        receiveAsset != null &&
-        byId.has(payAsset) &&
-        byId.has(receiveAsset) &&
-        linesReady &&
-        obligationsReady
+        user && distinct && !quote && linesReady && obligationsReady
             ? swapReadiness({
-                  lines: lines ?? [],
-                  obligations: obligations ?? [],
+                  lines,
+                  obligations,
                   user,
-                  fromAsset: payAsset,
-                  toAsset: receiveAsset,
+                  fromAsset: payIou.id,
+                  toAsset: receiveIou.id,
                   precisionOf,
               })
             : null;
 
     let action = "Swap";
-    if (!distinct && side === null) action = "Select assets";
+    if (!distinct && !side) action = "Select assets";
+    else if (side && tokenPrecision === undefined)
+        action = tokenFailed ? "Token unavailable" : "Loading token…";
     else if (!payAmount.trim() || amountError) action = "Enter an amount";
-    else if (searchingAny) action = "Searching…";
-    else if (walletShort) action = "Not enough tokens";
+    else if (searchingAny) action = "Getting quote…";
     else if (retryQuote) action = "Retry quote";
-    else if (shownError) action = side === "sell" ? "Can't fill" : "No route";
-
-    /** Clear the amount once a swap goes through, unless you have moved on. */
-    const clearIfUnchanged = (sent: typeof draft.current) => {
-        const now = draft.current;
-        if (
-            now.user !== sent.user ||
-            now.amount !== sent.amount ||
-            now.payAsset !== sent.payAsset ||
-            now.receiveAsset !== sent.receiveAsset ||
-            now.payToken !== sent.payToken ||
-            now.receiveToken !== sent.receiveToken
-        ) {
-            return;
-        }
-        setPayAmount("");
-    };
+    else if (walletShort) action = "Not enough tokens";
+    else if (side === "sell" && !wallet.isSuccess)
+        action = wallet.isError ? "Balance unavailable" : "Checking balance…";
 
     const swap = () => {
         if (!canSwap) return;
-        const sent = { ...draft.current };
-        if (side && plan && user) {
-            if (plan.side === "buy" && receiveToken != null) {
-                pathCash.mutate(
-                    {
-                        route: plan.route,
-                        amount: plan.amountIn,
-                        tokenId: receiveToken,
-                        recipient: user,
-                        minTokens: plan.minTokens,
-                        maxOwed: plan.owed,
-                    },
-                    { onSuccess: () => clearIfUnchanged(sent) },
-                );
-            } else if (plan.side === "sell") {
-                tokenSale.mutate(plan, {
-                    onSuccess: () => clearIfUnchanged(sent),
-                    onError: tokenSwap.refresh,
-                });
+        const sent = draft.current;
+        const clearIfUnchanged = () => {
+            const now = draft.current;
+            if (
+                now.user === sent.user &&
+                now.amount === sent.amount &&
+                now.payAsset === sent.payAsset &&
+                now.receiveAsset === sent.receiveAsset &&
+                now.payToken === sent.payToken &&
+                now.receiveToken === sent.receiveToken
+            ) {
+                setPayAmount("");
             }
-            return;
+        };
+        if (plan?.side === "buy" && receiveToken != null && user) {
+            pathCash.mutate(
+                {
+                    route: plan.route,
+                    amount: plan.amountIn,
+                    tokenId: receiveToken,
+                    recipient: user,
+                    minTokens: plan.minTokens,
+                    maxOwed: plan.owed,
+                },
+                { onSuccess: clearIfUnchanged, onError: tokenSwap.refresh },
+            );
+        } else if (plan?.side === "sell") {
+            tokenSale.mutate(plan, {
+                onSuccess: clearIfUnchanged,
+                onError: tokenSwap.refresh,
+            });
+        } else if (quote) {
+            iouSwap.mutate(quote, {
+                onSuccess: clearIfUnchanged,
+                onError: resetQuote,
+            });
         }
-        if (!quote) return;
-        iouSwap.mutate(quote, {
-            onSuccess: () => clearIfUnchanged(sent),
-            onError: resetQuote,
-        });
     };
 
     return (
-        <div>
-            <PageHeader title="Swap" />
-            {assetsError ? (
-                <div className="mx-auto mb-4 w-full max-w-md">
+        <div className="mx-auto w-full max-w-md">
+            <PageHeader
+                title="Swap"
+                description="Exchange two IOUs, or swap an IOU for tokens."
+            />
+            {assetsError || pairs.isError ? (
+                <div className="mb-4">
                     <QueryError
-                        what="the list of IOUs"
-                        onRetry={() => void refetchAssets()}
+                        what={
+                            assetsError
+                                ? "the list of IOUs"
+                                : "available token pairs"
+                        }
+                        onRetry={() => {
+                            if (assetsError) void refetchAssets();
+                            if (pairs.isError) void pairs.refetch();
+                        }}
                     />
                 </div>
             ) : null}
-            <Card className="mx-auto w-full max-w-md gap-0 overflow-hidden py-0">
-                <div className="flex flex-col gap-4 p-4">
+            <Card className="gap-0 py-0">
+                <div className="flex min-w-0 flex-col gap-3 p-4">
                     <AmountRow
-                        label="From"
+                        label={
+                            forwardingOnTop
+                                ? "You pay (before forwarding fee)"
+                                : "You pay"
+                        }
                         amount={payAmount}
                         onAmount={setPayAmount}
                         disabled={paying}
+                        error={amountError}
                         placeholder={
                             payPrecision === undefined
                                 ? "0.0"
@@ -481,44 +595,29 @@ export function SwapPage() {
                         }
                         assets={assets}
                         assetId={payAsset ?? undefined}
-                        onAsset={choosePayAsset}
+                        onAsset={(id) =>
+                            apply({ ...current, payAsset: id, payToken: null })
+                        }
                         tokenOptions={tokenOptions}
+                        tokenDisabledReason={tokenDisabledReason(receiveToken)}
                         tokenId={payToken ?? undefined}
-                        onToken={choosePayToken}
-                        balance={
-                            payToken != null && walletReady
-                                ? (walletBalance ?? "0")
+                        onToken={(id) =>
+                            apply({ ...current, payToken: id, payAsset: null })
+                        }
+                        {...(payToken != null ? tokenBalances : {})}
+                        onUseBalance={
+                            walletBalance !== undefined
+                                ? () => setPayAmount(walletBalance)
                                 : undefined
                         }
-                        onUseBalance={() => setPayAmount(walletBalance ?? "")}
-                        pendingBalance={
-                            payToken != null ? payPendingBalance : undefined
-                        }
-                        onDebitPending={
-                            payToken != null && payPendingBalance
-                                ? () =>
-                                      debitTokens.mutate({
-                                          tokenId: payToken,
-                                          amount: payPendingBalance,
-                                      })
-                                : undefined
-                        }
-                        debitingPending={debitTokens.isPending}
                     />
-                    {amountError ? (
-                        <p className="text-destructive -mt-2 text-xs">
-                            {amountError}
-                        </p>
-                    ) : null}
-                    <div className="relative flex justify-center">
-                        <div className="absolute inset-0 flex items-center">
-                            <Separator />
-                        </div>
+                    <div className="flex items-center gap-3">
+                        <Separator className="flex-1" />
                         <Button
                             type="button"
                             variant="outline"
-                            size="icon-sm"
-                            className="bg-background relative z-10 rounded-full [&_svg]:size-4"
+                            size="icon"
+                            className="size-11 rounded-full"
                             aria-label="Switch assets"
                             disabled={paying}
                             onClick={() => {
@@ -528,56 +627,69 @@ export function SwapPage() {
                                     receiveAsset: payAsset,
                                     receiveToken: payToken,
                                 });
-                                // What you would receive is what you now offer.
-                                if (receiveShown) {
+                                if (priced && receivePrecision !== undefined) {
                                     setPayAmount(
-                                        receiveShown.replace(/,/g, ""),
+                                        rawToFixed(
+                                            BigInt(outputRaw(priced)),
+                                            receivePrecision,
+                                        ),
                                     );
                                 }
                             }}
                         >
-                            <ArrowDownUp />
+                            <ArrowDownUp aria-hidden />
                         </Button>
+                        <Separator className="flex-1" />
                     </div>
                     <AmountRow
-                        label="To"
+                        label="You receive"
                         amount={receiveShown}
                         readOnly
                         disabled={paying}
-                        placeholder={searchingAny ? "Searching…" : "0.0"}
+                        placeholder={searchingAny ? "Quoting…" : "—"}
                         assets={assets}
                         assetId={receiveAsset ?? undefined}
-                        onAsset={chooseReceiveAsset}
+                        onAsset={(id) =>
+                            apply({
+                                ...current,
+                                receiveAsset: id,
+                                receiveToken: null,
+                            })
+                        }
                         tokenOptions={tokenOptions}
+                        tokenDisabledReason={tokenDisabledReason(payToken)}
                         tokenId={receiveToken ?? undefined}
-                        onToken={chooseReceiveToken}
-                        balance={
-                            receiveToken != null && receiveBalanceReady
-                                ? (receiveBalance ?? "0")
-                                : undefined
+                        onToken={(id) =>
+                            apply({
+                                ...current,
+                                receiveToken: id,
+                                receiveAsset: null,
+                            })
                         }
-                        pendingBalance={
-                            receiveToken != null
-                                ? receivePendingBalance
-                                : undefined
-                        }
-                        onDebitPending={
-                            receiveToken != null && receivePendingBalance
-                                ? () =>
-                                      debitTokens.mutate({
-                                          tokenId: receiveToken,
-                                          amount: receivePendingBalance,
-                                      })
-                                : undefined
-                        }
-                        debitingPending={debitTokens.isPending}
+                        {...(receiveToken != null ? tokenBalances : {})}
                     />
-                    {payAsset != null && payAsset === receiveAsset ? (
-                        <p className="text-destructive text-sm">
-                            Pick two different IOUs.
+                    {twoTokens ||
+                    (payAsset != null && payAsset === receiveAsset) ? (
+                        <p className="text-destructive text-sm" role="status">
+                            {twoTokens
+                                ? "Tokens can only swap with an IOU. Choose an IOU on one side."
+                                : "Pick two different IOUs."}
                         </p>
                     ) : null}
-                    {readiness && !quote ? (
+                    {tokenId !== undefined && tokenFailed ? (
+                        <p className="text-destructive text-sm" role="alert">
+                            {tokenPrecisionMessage(tokenId, true)}
+                        </p>
+                    ) : wallet.isError || pending.isError ? (
+                        <QueryError
+                            what="your token balances"
+                            onRetry={() => {
+                                if (wallet.isError) void wallet.refetch();
+                                if (pending.isError) void pending.refetch();
+                            }}
+                        />
+                    ) : null}
+                    {readiness ? (
                         <SwapReadinessNote
                             readiness={readiness}
                             fromSymbol={paySymbol}
@@ -590,146 +702,83 @@ export function SwapPage() {
                             className="text-sm text-amber-800 dark:text-amber-300"
                             role="status"
                         >
-                            Your wallet has {walletBalance ?? "0"} of{" "}
-                            {paySymbol}, which is less than you are selling.
+                            You don’t have enough {paySymbol} in your wallet.
+                            {pendingBalance && /[1-9]/.test(pendingBalance)
+                                ? " Claim pending tokens before using them."
+                                : null}
                         </p>
                     ) : null}
-                    {plan && user && side ? (
-                        <div className="bg-muted/30 space-y-3 rounded-lg border px-3 py-3">
-                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                <span>Rate</span>
-                                <span className="text-right font-mono">
-                                    {payAmount.trim()} {paySymbol} →{" "}
-                                    {receiveShown} {receiveSymbol}
-                                </span>
-                            </div>
-                            {plan.route || splitCount > 0 ? (
-                                <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                    <span>Route</span>
-                                    <span className="text-right">
-                                        {splitCount > 0
-                                            ? `Split across ${splitCount} pools`
-                                            : plan.hopCount > 1
-                                              ? `${plan.hopCount} hops`
-                                              : "Direct"}
-                                    </span>
-                                </div>
-                            ) : null}
-                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                <span>
-                                    {splitCount ? "At least in total" : "At least"}
-                                </span>
-                                <span className="text-right font-mono">
-                                    {plan.side === "buy"
-                                        ? plan.minTokens
-                                        : plan.minFavor}{" "}
-                                    {receiveSymbol}
-                                </span>
-                            </div>
-                            {splitCount > 0 && (
-                                <p className="text-muted-foreground text-xs">
-                                    Each pool pays down what you owe its owner
-                                    first. The rest uses credit you’ve extended
-                                    to them, including any one-time budget.
-                                </p>
-                            )}
-                            {plan.side === "buy" &&
-                            plan.hopCount <= 1 &&
-                            BigInt(plan.owed) > BigInt(plan.amountIn) &&
-                            payAsset != null ? (
-                                <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                    <span>You will owe</span>
-                                    <span className="text-right font-mono">
-                                        {formatRawAmount(
-                                            plan.owed,
-                                            precisionOf(payAsset),
-                                        )}{" "}
-                                        {paySymbol}
-                                        <span className="block font-sans">
-                                            includes the pool owner's
-                                            forwarding fee
-                                        </span>
-                                    </span>
-                                </div>
-                            ) : null}
-                        </div>
+                    {priced &&
+                    payPrecision !== undefined &&
+                    receivePrecision !== undefined ? (
+                        <QuoteSummary
+                            quote={priced}
+                            paySymbol={paySymbol}
+                            receiveSymbol={receiveSymbol}
+                            payPrecision={payPrecision}
+                            receivePrecision={receivePrecision}
+                        />
                     ) : null}
-                    {quote && user && distinct ? (
-                        <div className="bg-muted/30 space-y-3 rounded-lg border px-3 py-3">
-                            <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                <span>Rate</span>
-                                <span className="text-right font-mono">
-                                    {formatRawAmount(
-                                        quote.amountIn,
-                                        precisionOf(quote.fromAsset),
-                                    )}{" "}
-                                    {paySymbol} → {receiveShown} {receiveSymbol}
-                                </span>
-                            </div>
-                            {quote.legs.length > 1 && (
-                                <div className="text-muted-foreground flex justify-between gap-3 text-xs">
-                                    <span>Route</span>
-                                    <span className="text-right">
-                                        Split across {quote.legs.length} pools
-                                    </span>
-                                </div>
-                            )}
-                        </div>
-                    ) : null}
-                    {shownError ? (
-                        shownError === NO_ROUTE_MESSAGE ? (
-                            <div
-                                className="bg-muted/30 flex items-start gap-3 rounded-lg border px-3 py-3"
-                                role="status"
-                            >
-                                <Route
-                                    aria-hidden
-                                    className="text-muted-foreground mt-0.5 size-4 shrink-0"
-                                />
-                                <div className="space-y-0.5 text-sm">
-                                    <p className="font-medium">
-                                        {NO_ROUTE_TITLE}
-                                    </p>
-                                    <p className="text-muted-foreground">
-                                        {side === "buy"
-                                            ? NO_ROUTE_TOKEN_DETAIL
-                                            : NO_ROUTE_DETAIL}
-                                    </p>
-                                </div>
-                            </div>
-                        ) : (
-                            <p
-                                className="text-destructive text-sm break-words"
-                                role="alert"
-                            >
-                                {shownError}
+                    {shownError === NO_REACHABLE_POOL ||
+                    shownError === NO_ROUTE_MESSAGE ? (
+                        <div
+                            className="bg-muted/40 space-y-1 rounded-lg p-3 text-sm"
+                            role="status"
+                        >
+                            <p className="font-medium">
+                                {side ? NO_REACHABLE_POOL : NO_ROUTE_TITLE}
                             </p>
-                        )
+                            <p className="text-muted-foreground">
+                                {noDirectPair ? (
+                                    <>
+                                        No direct {paySymbol} / {receiveSymbol}{" "}
+                                        pair is listed. Favor also checks routes
+                                        through other IOUs.{" "}
+                                    </>
+                                ) : null}
+                                {side === "buy"
+                                    ? `Check your available ${paySymbol} credit or try a smaller amount.`
+                                    : side === "sell"
+                                      ? "Try a smaller amount or choose a different IOU to receive."
+                                      : "Check your credit in both IOUs or try a smaller amount."}
+                            </p>
+                        </div>
+                    ) : shownError ? (
+                        <p
+                            className="text-destructive break-words text-sm"
+                            role="alert"
+                        >
+                            {shownError}
+                        </p>
                     ) : null}
                 </div>
                 <div className="border-t px-4 py-3">
                     <Button
                         type="button"
                         size="lg"
-                        className="h-10 w-full text-sm font-semibold"
+                        className="h-11 w-full text-sm font-semibold"
                         disabled={!canSwap && !retryQuote}
-                        onClick={retryQuote ? resetQuote : swap}
+                        onClick={
+                            retryQuote
+                                ? side
+                                    ? tokenSwap.refresh
+                                    : resetQuote
+                                : swap
+                        }
                     >
                         {paying ? "Swapping…" : action}
                     </Button>
                 </div>
             </Card>
-            <DepositOrCreditLineDialog
+            <EntryDialog
+                mode="credit"
                 open={offerLineOpen}
                 onOpenChange={setOfferLineOpen}
                 assets={assets}
                 precisionOf={precisionOf}
                 editing={null}
                 assetId={receiveAsset ?? undefined}
-                lineOnly
             />
-            <Separator className="my-10" />
-            <PoolsSection />
         </div>
     );
 }

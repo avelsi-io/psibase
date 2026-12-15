@@ -34,72 +34,77 @@ export function TransferQrDialog({
     symbol: string;
 }) {
     const onCopy = async () => {
-        if (!url) {
-            toast("No transfer link.");
-            return;
-        }
-        if ("clipboard" in navigator) {
+        if (!url) return;
+        try {
             await navigator.clipboard.writeText(url);
-            toast("Copied to clipboard.");
-        } else {
-            toast("Copying failed, not in a secure context.");
+            toast("Payment link copied.");
+        } catch {
+            toast("Tap the link to select it, then copy it manually.");
         }
     };
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-md">
-                <DialogHeader>
+            <DialogContent className="grid-cols-1 p-4 sm:max-w-md sm:p-6">
+                <DialogHeader className="pr-6 text-left">
                     <DialogTitle className="flex items-center gap-2">
                         <QrCode className="size-4" />
-                        Transfer QR
+                        Payment QR code
                     </DialogTitle>
-                    <DialogDescription>
+                    <DialogDescription className="[overflow-wrap:anywhere]">
                         {url ? (
                             <>
-                                <span className="text-foreground font-medium">
-                                    {payee}
-                                </span>{" "}
-                                receives{" "}
+                                Scan or open the link to start a payment of{" "}
                                 <span className="text-foreground font-medium">
                                     {displayAmount(amount)} {symbol}
+                                </span>{" "}
+                                to{" "}
+                                <span className="text-foreground font-mono">
+                                    {payee}
                                 </span>
-                                . The link sets the currency to {symbol}.
+                                . The sender reviews it before paying.
                             </>
                         ) : (
-                            "Enter a payee, an amount, and a currency."
+                            "Enter a recipient, an amount and a currency."
                         )}
                     </DialogDescription>
                 </DialogHeader>
                 {url ? (
-                    <div className="flex flex-col items-center gap-6">
-                        <div className="bg-white p-4">
+                    <div className="flex min-w-0 flex-col items-center gap-4">
+                        <div className="max-w-full bg-white p-4">
                             <QRCodeSVG
                                 value={url}
                                 size={QR_SIZE}
                                 marginSize={0}
-                                title="Transfer QR code"
+                                className="h-auto max-w-full"
+                                title="Payment QR code"
                             />
                         </div>
                         <div className="flex w-full items-center space-x-2">
-                            <div className="grid flex-1 gap-2">
-                                <Label htmlFor="transfer-link" className="sr-only">
-                                    Link
+                            <div className="grid min-w-0 flex-1 gap-2">
+                                <Label
+                                    htmlFor="transfer-link"
+                                    className="sr-only"
+                                >
+                                    Payment link
                                 </Label>
                                 <Input
                                     id="transfer-link"
                                     value={url}
                                     readOnly
+                                    onFocus={(e) => e.currentTarget.select()}
                                 />
                             </div>
                             <Button
                                 type="button"
                                 size="sm"
-                                className="px-3"
+                                className="min-h-11 min-w-11 sm:min-h-9 sm:min-w-9"
                                 onClick={() => void onCopy()}
                             >
-                                <span className="sr-only">Copy</span>
-                                <Copy className="h-4 w-4" />
+                                <span className="sr-only">
+                                    Copy payment link
+                                </span>
+                                <Copy className="size-4" />
                             </Button>
                         </div>
                     </div>

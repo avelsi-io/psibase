@@ -1,41 +1,8 @@
-import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-
 import { Plus, QrCode } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useInterval } from "usehooks-ts";
 
-import { formatExpiresAt } from "@/components/expires-at-picker";
-import { InvoiceQrDialog } from "@/components/invoice-qr-dialog";
-import { PageHeader } from "@/components/page-header";
-import { PayAuthCollectDialog } from "@/components/pay-auth-collect-dialog";
-import { QueryError } from "@/components/query-error";
-import { RequestDialog } from "@/components/request-dialog";
-import { useAssetMap } from "@/hooks/use-assets";
-import { useConfirm } from "@/hooks/use-confirm";
-import { useFavorContacts } from "@/hooks/use-favor-contacts";
-import { usePayAuths, useRequests } from "@/hooks/use-favor-data";
-import {
-    useCancelPayAuth,
-    useCancelRequest,
-    useDeposit,
-} from "@/hooks/use-favor-mutations";
-import { displayAmount } from "@/lib/amount";
-import {
-    REQUEST_INVOICE,
-    REQUEST_PLEASE_BOOK,
-    type PayAuth,
-    type PayRequest,
-} from "@/lib/graphql";
-import {
-    dueCount,
-    formatUnix,
-    periodLabel,
-    seriesEnded,
-} from "@/lib/pay-auth";
-import { invoicePaySearch } from "@/lib/invoice-url";
-import { isOpenRequest } from "@/lib/requests";
-
-import { useCurrentUser } from "@shared/hooks/use-current-user";
-import { Button } from "@shared/shadcn/ui/button";
 import {
     Dialog,
     DialogContent,
@@ -44,96 +11,350 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
-import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from "@shared/shadcn/ui/table";
 
-function kindLabel(kind: number): string {
-    if (kind === REQUEST_INVOICE) return "Invoice";
-    if (kind === REQUEST_PLEASE_BOOK) return "Deposit request";
-    return `Kind ${kind}`;
+import { BalancePreview } from "@/components/balance-preview";
+import { formatExpiresAt } from "@/components/expires-at-picker";
+import { InvoiceQrDialog } from "@/components/invoice-qr-dialog";
+import { PageHeader } from "@/components/page-header";
+import { PayAuthCollectDialog } from "@/components/pay-auth-collect-dialog";
+import { QueryError } from "@/components/query-error";
+import { RequestDialog } from "@/components/request-dialog";
+
+import { useAssetMap } from "@/hooks/use-assets";
+import { useConfirm } from "@/hooks/use-confirm";
+import { useFavorContacts } from "@/hooks/use-favor-contacts";
+import {
+    useObligations,
+    usePayAuths,
+    useRequests,
+} from "@/hooks/use-favor-data";
+import {
+    useCancelPayAuth,
+    useCancelRequest,
+    useDeposit,
+} from "@/hooks/use-favor-mutations";
+import { displayAmount, humanToRaw } from "@/lib/amount";
+import { isNamedAccount } from "@/lib/contacts";
+import { amountFieldValidator } from "@/lib/form";
+import {
+    type Asset,
+    type PayAuth,
+    type PayRequest,
+    REQUEST_INVOICE,
+    REQUEST_PLEASE_BOOK,
+} from "@/lib/graphql";
+import { invoicePaySearch } from "@/lib/invoice-url";
+import { dueCount, formatUnix, periodLabel, seriesEnded } from "@/lib/pay-auth";
+import { isOpenRequest } from "@/lib/requests";
+
+import { useCurrentUser } from "@shared/hooks/use-current-user";
+import { Button } from "@shared/shadcn/ui/button";
+
+function nowSeconds() {
+    return Math.floor(Date.now() / 1000);
 }
 
+function amountText(value: string, asset?: Asset) {
+    if (
+        !asset ||
+        !Number.isInteger(asset.precision) ||
+        asset.precision < 0 ||
+        amountFieldValidator(asset.precision, { allowZero: false })({ value })
+    ) {
+        return null;
+    }
+    return `${displayAmount(value)} ${asset.symbol}`;
+}
 
-export function RequestsPage() {
-    const { data: user } = useCurrentUser();
-    const { assets, symbolOf, precisionOf } = useAssetMap();
-    const { label } = useFavorContacts("/requests");
-    const { confirm, confirmDialog } = useConfirm();
-    const {
-        data: requests = [],
-        isLoading,
-        isError: requestsError,
-        refetch: refetchRequests,
-    } = useRequests();
-    const {
-        data: payAuths = [],
-        isLoading: payAuthsLoading,
-        isError: payAuthsError,
-        refetch: refetchPayAuths,
-    } = usePayAuths();
-    const cancel = useCancelRequest();
-    const cancelPayAuth = useCancelPayAuth();
+function expiry(r: PayRequest) {
+    return r.expiresAt
+        ? `Expires ${formatExpiresAt(r.expiresAt)}`
+        : "Never expires";
+}
+
+function PaymentList({
+    title,
+    empty,
+    children,
+}: {
+    title: string;
+    empty: string;
+    children: ReactNode[];
+}) {
+    return (
+        <section className="min-w-0 space-y-3">
+            <h2 className="font-semibold">{title}</h2>
+            {children.length ? (
+                <ul className="space-y-2">{children}</ul>
+            ) : (
+                <p className="text-muted-foreground text-sm">{empty}</p>
+            )}
+        </section>
+    );
+}
+
+function PaymentRow({
+    party,
+    description,
+    memo,
+    amount,
+    schedule,
+    children,
+}: {
+    party: string;
+    description: string;
+    memo?: string;
+    amount: string | null;
+    schedule: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <li className="bg-card grid min-w-0 grid-cols-1 items-center gap-3 rounded-xl border p-4 text-sm [overflow-wrap:anywhere] sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)_12rem] lg:gap-5">
+            <div className="min-w-0 space-y-1">
+                <h3 className="font-semibold">{party}</h3>
+                <p className="text-muted-foreground">{description}</p>
+                {memo && <p className="whitespace-pre-wrap">{memo}</p>}
+            </div>
+            <div className="min-w-0 space-y-1 sm:text-right">
+                {amount ? (
+                    <p className="text-base font-semibold tabular-nums">
+                        {amount}
+                    </p>
+                ) : (
+                    <p className="text-destructive">Amount unavailable</p>
+                )}
+                <div className="text-muted-foreground text-xs leading-relaxed">
+                    {schedule}
+                </div>
+            </div>
+            <div className="flex min-w-0 flex-wrap gap-2 *:min-h-11 *:flex-1 sm:col-span-2 sm:justify-end sm:*:min-h-9 sm:*:flex-none lg:col-span-1">
+                {children}
+            </div>
+        </li>
+    );
+}
+
+// A partial payment can leave the same id open with a different balance impact.
+function stillOpen(r: PayRequest, rows: PayRequest[] | undefined, now: number) {
+    const live = rows?.find((row) => row.id === r.id);
+    return (
+        r.id > 0 &&
+        live?.kind === REQUEST_PLEASE_BOOK &&
+        live.poster === r.poster &&
+        live.counterparty === r.counterparty &&
+        live.assetId === r.assetId &&
+        live.amount === r.amount &&
+        live.remaining === r.remaining &&
+        live.memo === r.memo &&
+        live.expiresAt === r.expiresAt &&
+        isOpenRequest(live, now)
+    );
+}
+
+function PaymentReview({
+    r,
+    sender,
+    amount,
+    precisionOf,
+    requests,
+    nowSec,
+    onClose,
+}: {
+    r: PayRequest;
+    sender: string;
+    amount: string | null;
+    precisionOf: (id: number) => number;
+    requests: ReturnType<typeof useRequests>;
+    nowSec: number;
+    onClose: () => void;
+}) {
+    const balances = useObligations();
     const deposit = useDeposit();
-    const navigate = useNavigate();
-    const nowSec = Math.floor(Date.now() / 1000);
-    const [bookingId, setBookingId] = useState<number | null>(null);
-    const [qrInvoice, setQrInvoice] = useState<PayRequest | null>(null);
-    const [createOpen, setCreateOpen] = useState(false);
-    const [collecting, setCollecting] = useState<PayAuth | null>(null);
-    const [dropPayAuth, setDropPayAuth] = useState<PayAuth | null>(null);
+    const confirming = useRef(false);
+    const [busy, setBusy] = useState(false);
+    const current = stillOpen(r, requests.data, nowSec);
+    const ready =
+        current &&
+        !!amount &&
+        requests.isSuccess &&
+        requests.fetchStatus === "idle" &&
+        balances.isSuccess &&
+        balances.fetchStatus === "idle";
 
-    const incoming = useMemo(
-        () =>
-            requests.filter(
-                (r) => r.counterparty === user && isOpenRequest(r, nowSec),
-            ),
-        [requests, user, nowSec],
-    );
-    const outgoing = useMemo(
-        () =>
-            requests.filter(
-                (r) => r.poster === user && isOpenRequest(r, nowSec),
-            ),
-        [requests, user, nowSec],
-    );
+    useEffect(() => {
+        return () => {
+            // Don't submit after a navigation or account change during the check.
+            confirming.current = false;
+        };
+    }, []);
 
-    const fulfillInvoice = (r: PayRequest) => {
-        navigate(`/accounts?${invoicePaySearch(r).toString()}`);
-    };
-
-    const fulfillBook = async (r: PayRequest) => {
-        setBookingId(r.id);
+    const confirmPayment = async () => {
+        if (!ready || confirming.current || !isOpenRequest(r, nowSeconds())) {
+            return;
+        }
+        confirming.current = true;
+        setBusy(true);
         try {
-            await new Promise<void>((resolve, reject) => {
-                deposit.mutate(
-                    {
-                        depositor: r.poster,
-                        assetId: r.assetId,
-                        amount: displayAmount(r.remaining),
-                        requestId: r.id,
-                    },
-                    {
-                        onSuccess: () => resolve(),
-                        onError: (e: Error) => reject(e),
-                    },
-                );
+            const fresh = await requests.refetch();
+            if (
+                !confirming.current ||
+                !fresh.isSuccess ||
+                fresh.fetchStatus !== "idle" ||
+                !stillOpen(r, fresh.data, nowSeconds())
+            ) {
+                return;
+            }
+
+            // The plugin accepts the original human decimal, not the preview's raw units.
+            await deposit.mutateAsync({
+                depositor: r.poster,
+                assetId: r.assetId,
+                amount: r.remaining,
+                requestId: r.id,
             });
+            if (confirming.current) onClose();
+        } catch {
+            // The mutation reports the error. Leave the review open for a retry.
         } finally {
-            setBookingId(null);
+            confirming.current = false;
+            setBusy(false);
         }
     };
 
+    return (
+        <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+            <DialogContent
+                className="grid-cols-1 p-4 [overflow-wrap:anywhere] sm:max-w-md sm:p-6"
+                showCloseButton={!busy}
+            >
+                <DialogHeader className="text-left">
+                    <DialogTitle className="pr-6">Review payment</DialogTitle>
+                    <DialogDescription>
+                        Only confirm if they paid you or covered an expense for
+                        you outside Favor. Confirming updates your balance with
+                        them now. It doesn’t send money.
+                    </DialogDescription>
+                </DialogHeader>
+                <dl className="bg-muted/40 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border p-3 text-sm">
+                    <dt className="text-muted-foreground">From</dt>
+                    <dd className="font-medium">{sender}</dd>
+                    <dt className="text-muted-foreground">Amount</dt>
+                    <dd className="font-semibold tabular-nums">
+                        {amount ?? "Unavailable"}
+                    </dd>
+                    <dt className="text-muted-foreground">Memo</dt>
+                    <dd className="whitespace-pre-wrap">
+                        {r.memo || "No memo"}
+                    </dd>
+                    <dt className="text-muted-foreground">Expires</dt>
+                    <dd>{formatExpiresAt(r.expiresAt)}</dd>
+                </dl>
+                {requests.isError ? (
+                    <QueryError
+                        what="this request"
+                        onRetry={() => void requests.refetch()}
+                    />
+                ) : requests.isPending ? (
+                    <p role="status" className="text-muted-foreground text-sm">
+                        Checking the request…
+                    </p>
+                ) : !current ? (
+                    <p role="alert" className="text-destructive text-sm">
+                        {r.expiresAt && r.expiresAt < nowSec
+                            ? "This request has expired."
+                            : "This request changed or is no longer open. Check your incoming requests."}
+                    </p>
+                ) : !amount ? (
+                    <p role="alert" className="text-destructive text-sm">
+                        The amount is unavailable. You can’t confirm this
+                        request right now.
+                    </p>
+                ) : balances.isError ? (
+                    <QueryError
+                        what="your balance"
+                        onRetry={() => void balances.refetch()}
+                    />
+                ) : (
+                    <BalancePreview
+                        account={r.poster}
+                        assetId={r.assetId}
+                        delta={-humanToRaw(r.remaining, precisionOf(r.assetId))}
+                    />
+                )}
+                <DialogFooter className="*:min-h-11 sm:*:min-h-9">
+                    <Button
+                        type="button"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={onClose}
+                    >
+                        Cancel
+                    </Button>
+                    <Button
+                        type="button"
+                        disabled={!ready || busy}
+                        onClick={() => void confirmPayment()}
+                    >
+                        {busy ? "Confirming…" : "Confirm"}
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+export function RequestsPage() {
+    const { data: user } = useCurrentUser();
+    const currencies = useAssetMap();
+    const { assets, byId, symbolOf, precisionOf } = currencies;
+    const { label } = useFavorContacts("/requests");
+    const { confirm, confirmDialog } = useConfirm();
+    const requests = useRequests();
+    const payAuths = usePayAuths();
+    const cancel = useCancelRequest();
+    const cancelPayAuth = useCancelPayAuth();
+    const [createOpen, setCreateOpen] = useState(false);
+    const [review, setReview] = useState<PayRequest | null>(null);
+    const [qrId, setQrId] = useState<number | null>(null);
+    const [collectingId, setCollectingId] = useState<number | null>(null);
+    const [nowSec, setNowSec] = useState(nowSeconds);
+    useInterval(
+        () => setNowSec(nowSeconds()),
+        review?.expiresAt ? 1000 : 30_000,
+    );
+
+    const name = (account: string) => {
+        const nickname = label(account);
+        return nickname === account ? account : `${nickname} (${account})`;
+    };
+    const amountOf = (value: string, assetId: number) =>
+        currencies.isSuccess ? amountText(value, byId.get(assetId)) : null;
+    const active = (requests.data ?? []).filter((r) =>
+        isOpenRequest(r, nowSec),
+    );
+    const incoming = active.filter((r) => r.counterparty === user);
+    const outgoing = active.filter((r) => r.poster === user);
+    const qrInvoice = requests.isSuccess
+        ? outgoing.find(
+              (r) => r.id === qrId && amountOf(r.remaining, r.assetId),
+          )
+        : null;
+    const canCollect = (row: PayAuth) =>
+        !!amountOf(row.amount, row.assetId) &&
+        !!amountOf(row.maxSpend, row.assetId);
+    const collecting = payAuths.isSuccess
+        ? payAuths.data.find(
+              (row) => row.id === collectingId && canCollect(row),
+          )
+        : null;
+
     const cancelRequest = async (r: PayRequest) => {
+        const invoice = r.kind === REQUEST_INVOICE;
         const ok = await confirm({
-            title: `Cancel this ${kindLabel(r.kind).toLowerCase()}?`,
-            description:
-                "They will no longer be able to act on it. You can post a new one later.",
+            title: invoice ? "Cancel this invoice?" : "Cancel this request?",
+            description: invoice
+                ? "No one will be able to pay this invoice. Past payments won’t be reversed."
+                : `${r.counterparty} will no longer be able to confirm it. Balances won’t change.`,
             confirmLabel: "Cancel request",
             cancelLabel: "Keep it",
             destructive: true,
@@ -142,366 +363,252 @@ export function RequestsPage() {
     };
 
     const cancelSeries = async (row: PayAuth, other: string) => {
+        const unpaid = dueCount(row, nowSeconds());
+        const due = unpaid === 1 ? "One payment is" : `${unpaid} payments are`;
         const ok = await confirm({
-            title: "Delete this repeating payment?",
-            description: `The series with ${other} stops. Nothing is due right now, so nothing is lost.`,
-            confirmLabel: "Delete",
+            title: "Cancel this repeating payment?",
+            description: unpaid
+                ? `${due} already due. Cancelling stops the series with ${other} without paying the amount due.`
+                : `This stops future payments with ${other}. Past payments won’t change.`,
+            confirmLabel: unpaid ? "Cancel without paying" : "Cancel payment",
             cancelLabel: "Keep it",
             destructive: true,
         });
-        if (ok) cancelPayAuth.mutate({ id: row.id, forceCancel: false });
+        if (ok) cancelPayAuth.mutate({ id: row.id, forceCancel: unpaid > 0 });
     };
 
-    const renderRows = (
-        rows: PayRequest[],
-        role: "in" | "out",
-        empty: string,
-    ) =>
-        rows.length === 0 ? (
-            <p className="text-muted-foreground text-sm">{empty}</p>
-        ) : (
-            <div className="overflow-x-auto rounded-md border">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>Request</TableHead>
-                            <TableHead>
-                                {role === "in" ? "From" : "To"}
-                            </TableHead>
-                            <TableHead className="text-right">
-                                Remaining
-                            </TableHead>
-                            <TableHead className="text-right">
-                                Expires
-                            </TableHead>
-                            <TableHead />
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                        {rows.map((r) => (
-                            <TableRow key={r.id}>
-                                <TableCell
-                                    title={
-                                        r.kind === REQUEST_PLEASE_BOOK
-                                            ? kindLabel(r.kind)
-                                            : undefined
-                                    }
-                                >
-                                    {r.kind === REQUEST_PLEASE_BOOK
-                                        ? "Deposit"
-                                        : kindLabel(r.kind)}
-                                    {r.memo ? (
-                                        <div
-                                            className="text-muted-foreground max-w-[10rem] truncate text-xs"
-                                            title={r.memo}
-                                        >
-                                            {r.memo}
-                                        </div>
-                                    ) : null}
-                                </TableCell>
-                                <TableCell className="whitespace-normal">
-                                    {role === "in"
-                                        ? label(r.poster)
-                                        : !r.counterparty ||
-                                            r.counterparty === "0"
-                                          ? "Anyone"
-                                          : label(r.counterparty)}
-                                </TableCell>
-                                <TableCell className="text-right font-mono">
-                                    {displayAmount(r.remaining)}{" "}
-                                    {symbolOf(r.assetId)}
-                                </TableCell>
-                                <TableCell className="text-right text-sm">
-                                    {formatExpiresAt(r.expiresAt)}
-                                </TableCell>
-                                <TableCell className="text-right">
-                                    <div className="flex justify-end gap-2">
-                                        {role === "in" &&
-                                        r.kind === REQUEST_INVOICE ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                onClick={() => fulfillInvoice(r)}
-                                            >
-                                                Pay
-                                            </Button>
-                                        ) : null}
-                                        {role === "in" &&
-                                        r.kind === REQUEST_PLEASE_BOOK ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                disabled={bookingId === r.id}
-                                                title="Book deposit"
-                                                onClick={() => void fulfillBook(r)}
-                                            >
-                                                {bookingId === r.id
-                                                    ? "Booking…"
-                                                    : "Book"}
-                                            </Button>
-                                        ) : null}
-                                        {role === "out" &&
-                                        r.kind === REQUEST_INVOICE ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => setQrInvoice(r)}
-                                            >
-                                                <QrCode className="mr-1 size-4" />
-                                                QR
-                                            </Button>
-                                        ) : null}
-                                        {role === "out" ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                disabled={cancel.isPending}
-                                                onClick={() => void cancelRequest(r)}
-                                            >
-                                                Cancel
-                                            </Button>
-                                        ) : null}
-                                    </div>
-                                </TableCell>
-                            </TableRow>
-                        ))}
-                    </TableBody>
-                </Table>
-            </div>
+    const requestRow = (r: PayRequest) => {
+        const received = r.counterparty === user;
+        const invoice = r.kind === REQUEST_INVOICE;
+        const account = received ? r.poster : r.counterparty;
+        const other = isNamedAccount(account)
+            ? name(account)
+            : "anyone with the link";
+        const amount = amountOf(r.remaining, r.assetId);
+        return (
+            <PaymentRow
+                key={r.id}
+                party={`${received ? "From" : "To"} ${other}`}
+                description={
+                    received
+                        ? invoice
+                            ? "Asks you to pay an invoice"
+                            : "Asks you to confirm a payment outside Favor"
+                        : invoice
+                          ? "Waiting for payment"
+                          : "Waiting for confirmation"
+                }
+                memo={r.memo}
+                amount={
+                    amount && r.remaining !== r.amount
+                        ? `${amount} left`
+                        : amount
+                }
+                schedule={expiry(r)}
+            >
+                {received && invoice && amount && (
+                    <Button asChild>
+                        <Link
+                            to={`/accounts?${invoicePaySearch(r).toString()}`}
+                        >
+                            Pay
+                        </Link>
+                    </Button>
+                )}
+                {received && r.kind === REQUEST_PLEASE_BOOK && (
+                    <Button
+                        type="button"
+                        aria-haspopup="dialog"
+                        disabled={
+                            !amount ||
+                            !isNamedAccount(r.poster) ||
+                            requests.isFetching
+                        }
+                        onClick={() => {
+                            setNowSec(nowSeconds());
+                            setReview({ ...r });
+                        }}
+                    >
+                        Review
+                    </Button>
+                )}
+                {!received && invoice && (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        aria-haspopup="dialog"
+                        disabled={!amount}
+                        onClick={() => setQrId(r.id)}
+                    >
+                        <QrCode aria-hidden className="size-4" />
+                        Link & QR
+                    </Button>
+                )}
+                {!received && (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        disabled={cancel.isPending}
+                        onClick={() => void cancelRequest(r)}
+                    >
+                        Cancel
+                    </Button>
+                )}
+            </PaymentRow>
         );
+    };
+
+    const repeatingRow = (row: PayAuth) => {
+        const paying = row.payer === user;
+        const other = paying ? row.payee : row.payer;
+        const unpaid = dueCount(row, nowSec);
+        const amount = amountOf(row.amount, row.assetId);
+        return (
+            <PaymentRow
+                key={row.id}
+                party={`${paying ? "To" : "From"} ${name(other)}`}
+                description={`Every ${periodLabel(row.periodSeconds)}`}
+                amount={amount}
+                schedule={
+                    seriesEnded(row) ? (
+                        "Ended"
+                    ) : (
+                        <>
+                            {unpaid > 0 && (
+                                <p className="text-foreground font-medium">
+                                    {unpaid}{" "}
+                                    {unpaid === 1 ? "payment" : "payments"} due
+                                </p>
+                            )}
+                            <p>
+                                {unpaid ? "Due" : "Next due"}{" "}
+                                {formatUnix(row.nextDue)}
+                            </p>
+                            {row.endsAt > 0 && (
+                                <p>Ends {formatUnix(row.endsAt)}</p>
+                            )}
+                        </>
+                    )
+                }
+            >
+                {unpaid > 0 && (
+                    <Button
+                        type="button"
+                        aria-haspopup="dialog"
+                        disabled={!canCollect(row)}
+                        onClick={() => setCollectingId(row.id)}
+                    >
+                        {paying ? "Pay" : "Collect"}
+                    </Button>
+                )}
+                <Button
+                    type="button"
+                    variant="outline"
+                    disabled={cancelPayAuth.isPending}
+                    onClick={() => void cancelSeries(row, other)}
+                >
+                    Cancel
+                </Button>
+            </PaymentRow>
+        );
+    };
 
     return (
-        <div className="space-y-10">
+        <div className="min-w-0 space-y-8">
             <PageHeader
                 title="Requests"
                 action={
                     <Button
                         type="button"
-                        className="gap-1.5"
+                        className="min-h-11 sm:min-h-9"
+                        aria-haspopup="dialog"
+                        disabled={!currencies.isSuccess}
                         onClick={() => setCreateOpen(true)}
                     >
-                        <Plus className="size-4" />
+                        <Plus aria-hidden className="size-4" />
                         New request
                     </Button>
                 }
             />
+            {currencies.isError && (
+                <QueryError
+                    what="currencies"
+                    onRetry={() => void currencies.refetch()}
+                />
+            )}
+            {requests.isPending || currencies.isPending ? (
+                <p role="status" className="text-muted-foreground text-sm">
+                    Loading requests…
+                </p>
+            ) : requests.isError ? (
+                <QueryError
+                    what="your requests"
+                    onRetry={() => void requests.refetch()}
+                />
+            ) : (
+                <>
+                    <PaymentList title="Incoming" empty="No incoming requests.">
+                        {incoming.map(requestRow)}
+                    </PaymentList>
+                    <PaymentList title="Outgoing" empty="No outgoing requests.">
+                        {outgoing.map(requestRow)}
+                    </PaymentList>
+                </>
+            )}
+            {payAuths.isPending || currencies.isPending ? (
+                <p role="status" className="text-muted-foreground text-sm">
+                    Loading repeating payments…
+                </p>
+            ) : payAuths.isError ? (
+                <QueryError
+                    what="your repeating payments"
+                    onRetry={() => void payAuths.refetch()}
+                />
+            ) : (
+                <PaymentList
+                    title="Repeating payments"
+                    empty="No repeating payments."
+                >
+                    {payAuths.data.map(repeatingRow)}
+                </PaymentList>
+            )}
 
             <RequestDialog
                 open={createOpen}
                 onOpenChange={setCreateOpen}
-                assets={assets}
+                assets={currencies.isSuccess ? assets : []}
                 precisionOf={precisionOf}
             />
-
-            <section className="space-y-3">
-                <h2 className="font-medium">Incoming</h2>
-                {isLoading ? (
-                    <p className="text-muted-foreground text-sm">Loading…</p>
-                ) : requestsError ? (
-                    <QueryError
-                        what="your requests"
-                        onRetry={() => void refetchRequests()}
-                    />
-                ) : (
-                    renderRows(
-                        incoming,
-                        "in",
-                        "None yet. An invoice asks for a payment. A deposit request asks them to book value they received.",
-                    )
-                )}
-            </section>
-
-            <section className="space-y-3">
-                <h2 className="font-medium">You posted</h2>
-                {requestsError
-                    ? null
-                    : renderRows(outgoing, "out", "No open requests.")}
-            </section>
-
-            <section className="space-y-3">
-                <h2 className="font-medium">Repeating payments</h2>
-                {payAuths.length > 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                        Collect pays one due period at a time. Cancel deletes
-                        the series and does not pay a period that is already
-                        due.
-                    </p>
-                ) : null}
-                {payAuthsLoading ? (
-                    <p className="text-muted-foreground text-sm">Loading…</p>
-                ) : payAuthsError ? (
-                    <QueryError
-                        what="your repeating payments"
-                        onRetry={() => void refetchPayAuths()}
-                    />
-                ) : payAuths.length === 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                        No repeating payments.
-                    </p>
-                ) : (
-                    <div className="overflow-x-auto rounded-md border">
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead>With</TableHead>
-                                    <TableHead className="text-right">
-                                        Amount
-                                    </TableHead>
-                                    <TableHead>Next due</TableHead>
-                                    <TableHead />
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {payAuths.map((row) => {
-                                    const other =
-                                        row.payer === user
-                                            ? row.payee
-                                            : row.payer;
-                                    const unpaid = dueCount(row, nowSec);
-                                    const ended = seriesEnded(row);
-                                    return (
-                                        <TableRow key={row.id}>
-                                            <TableCell className="whitespace-normal">
-                                                {label(other)}
-                                            </TableCell>
-                                            <TableCell className="text-right font-mono">
-                                                {displayAmount(row.amount)}{" "}
-                                                {symbolOf(row.assetId)}
-                                                <div className="text-muted-foreground font-sans text-xs">
-                                                    every{" "}
-                                                    {periodLabel(
-                                                        row.periodSeconds,
-                                                    )}
-                                                </div>
-                                            </TableCell>
-                                            <TableCell className="text-sm">
-                                                {ended
-                                                    ? "Ended"
-                                                    : formatUnix(row.nextDue)}
-                                                {unpaid > 0 ? (
-                                                    <div className="text-xs font-medium">
-                                                        {unpaid} unpaid
-                                                    </div>
-                                                ) : null}
-                                            </TableCell>
-                                            <TableCell className="text-right">
-                                                <div className="flex justify-end gap-2">
-                                                    {unpaid > 0 ? (
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            onClick={() =>
-                                                                setCollecting(row)
-                                                            }
-                                                        >
-                                                            Collect
-                                                        </Button>
-                                                    ) : null}
-                                                    <Button
-                                                        type="button"
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() => {
-                                                            if (unpaid > 0) {
-                                                                setDropPayAuth(
-                                                                    row,
-                                                                );
-                                                                return;
-                                                            }
-                                                            void cancelSeries(
-                                                                row,
-                                                                label(other),
-                                                            );
-                                                        }}
-                                                    >
-                                                        Cancel
-                                                    </Button>
-                                                </div>
-                                            </TableCell>
-                                        </TableRow>
-                                    );
-                                })}
-                            </TableBody>
-                        </Table>
-                    </div>
-                )}
-            </section>
-
+            {review && review.counterparty === user && (
+                <PaymentReview
+                    r={review}
+                    sender={name(review.poster)}
+                    amount={amountOf(review.remaining, review.assetId)}
+                    precisionOf={precisionOf}
+                    requests={requests}
+                    nowSec={nowSec}
+                    onClose={() => setReview(null)}
+                />
+            )}
+            <InvoiceQrDialog
+                open={!!qrInvoice}
+                onOpenChange={(open) => {
+                    if (!open) setQrId(null);
+                }}
+                request={qrInvoice ?? null}
+                symbol={qrInvoice ? symbolOf(qrInvoice.assetId) : ""}
+            />
             <PayAuthCollectDialog
-                row={collecting}
+                row={collecting ?? null}
                 nowSec={nowSec}
                 symbolOf={symbolOf}
                 precisionOf={precisionOf}
-                label={label}
+                label={name}
                 onOpenChange={(open) => {
-                    if (!open) setCollecting(null);
+                    if (!open) setCollectingId(null);
                 }}
             />
-
             {confirmDialog}
-
-            <Dialog
-                open={dropPayAuth !== null}
-                onOpenChange={(open) => {
-                    if (!open) setDropPayAuth(null);
-                }}
-            >
-                <DialogContent className="sm:max-w-md">
-                    <DialogHeader>
-                        <DialogTitle>Drop unpaid periods?</DialogTitle>
-                        <DialogDescription>
-                            {dropPayAuth
-                                ? `${dueCount(dropPayAuth, nowSec)} ${
-                                      dueCount(dropPayAuth, nowSec) === 1
-                                          ? "period is"
-                                          : "periods are"
-                                  } already due. Deleting does not pay them.`
-                                : "Deleting does not pay a due period."}
-                        </DialogDescription>
-                    </DialogHeader>
-                    <DialogFooter>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setDropPayAuth(null)}
-                        >
-                            Keep
-                        </Button>
-                        <Button
-                            type="button"
-                            variant="destructive"
-                            disabled={cancelPayAuth.isPending}
-                            onClick={() => {
-                                if (!dropPayAuth) return;
-                                cancelPayAuth.mutate(
-                                    {
-                                        id: dropPayAuth.id,
-                                        forceCancel: true,
-                                    },
-                                    {
-                                        onSuccess: () => setDropPayAuth(null),
-                                    },
-                                );
-                            }}
-                        >
-                            Delete without paying
-                        </Button>
-                    </DialogFooter>
-                </DialogContent>
-            </Dialog>
-
-            <InvoiceQrDialog
-                open={qrInvoice !== null}
-                onOpenChange={(open) => {
-                    if (!open) setQrInvoice(null);
-                }}
-                request={qrInvoice}
-                symbol={
-                    qrInvoice ? symbolOf(qrInvoice.assetId) : ""
-                }
-            />
         </div>
     );
 }

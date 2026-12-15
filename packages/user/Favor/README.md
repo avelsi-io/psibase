@@ -14,14 +14,14 @@ Credit is **interest-free**. Nothing accrues on a claim: what is owed today is w
 - **Claim offer** — standing **buy** (`sell_claim` hits it) or **sell** (`buy_claim` hits it) **spread** for transferring a claim on a debtor. Specific debtor, or **global**. Who and how much come from the buyer’s credit line to that debtor.
 - **FX offer** — a posted from→to FX offer. Others take it with `convert` (or `take_fx`). Path pay uses it to size a hop when the poster is in the middle.
 
-Alice paying Carol $1 via Bob:
+Alice uses **Send** to pay Carol $1. Suppose everyone starts even and Favor finds a fee-free path through Bob:
 
 1. Alice draws on Bob’s line → Alice owes Bob $1.
-2. Bob forwards to Carol (Bob must have a live path-forward offer; Carol must have lined Bob, **or** Bob must already owe Carol) → Bob owes Carol $1.
+2. Bob’s live path-forward offer allows forwarding to Carol. He draws on Carol’s line → Bob owes Carol $1.
 
 Carol is paid in the sense that she holds a claim. Bob is the middle book.
 
-If Carol later pays Alice $1 back the same way, those two claims **auto-net** to zero. Carol does **not** need Bob to have lined her, and Alice does not need to have lined Bob, as long as the reverse obligations are still there.
+If Bob also allows fee-free forwarding to Alice, Carol can send Alice $1 back through Bob. Those two claims **auto-net** to zero. Carol does **not** need Bob to have lined her, and Alice does not need to have lined Bob, as long as the reverse obligations are still there.
 
 ## Credit lines
 
@@ -49,19 +49,21 @@ Balances are `i64` internally, so a single claim balance cannot exceed `i64::MAX
 
 Every write that books a claim **auto-nets**: a claim that meets a reverse claim cancels it first, so only one direction is ever owed. Equal value both ways cancels to zero; otherwise the leftover points one way.
 
-A **deposit** is how off-graph value enters: the receiver books a liability to the depositor, then nets. That is also how you *repay* (the creditor deposits the debtor, which books the opposite claim and nets).
+A direct **Send** first reduces what the recipient owes you. Any excess increases what **you owe them**. Sending directly to your creditor does **not** repay your debt.
+
+For a payment **outside Favor**, the recipient uses **Record**. This is a **deposit**: the receiver books a liability to the depositor, then nets. For a cash repayment, the creditor records the cash received from the debtor. Alternatively, the payer can choose **Request → I already paid** and ask the recipient to confirm it.
 
 There is no separate `net` action for two people. Circular settlement is a separate opt-in action, never a side effect of a payment.
 
-`forgive` is a one-sided write-off: the **creditor** reduces what the debtor owes them (capped at the amount owed; a zero balance does nothing). The debtor does not sign. UI: write-off on a savings row.
+`forgive` is a one-sided write-off: the **creditor** reduces what the debtor owes them (capped at the amount owed; a zero balance does nothing). The debtor does not sign.
 
 ### Circular settlement
 
-If John owes Brandon $12, Brandon owes Mike $5, and Mike owes John $8, **Clear debts** subtracts $5 from all three debts. That leaves $7, $0 and $3. Everyone owes $5 less and is owed $5 less. No money moves, no fee is charged, and no credit line is required or spent.
+If John owes Brandon $12, Brandon owes Mike $5, and Mike owes John $8, settling the circle subtracts $5 from all three debts. That leaves $7, $0 and $3. Everyone owes $5 less and is owed $5 less. No money moves, no fee is charged, and no credit line is required or spent.
 
-- **Consent is off by default.** On Accounts choose a currency and **Allow circular settlement** to set your default or review exceptions. On a person’s currency row, **More → Circular settlement** lets you use the default, always allow or never allow. Each of the three people must allow both others in the same currency.
-- **Discovery is automatic; clearing is not.** The signed-in caller’s `nettingSettings` lists their explicit choices. `settlementOpportunities(assetId)` returns `[]` or the largest eligible reduction as a human decimal `amount` with `assetId`, an opaque `settlement` and `expiresAt` (Unix seconds). Any participant can submit their own 60-second proposal. `settle` rechecks the signer, currency, exact amount, all three balances and all six permissions before changing any balance.
-- **Privacy has limits.** Discovery does not name the other people. Each `cycle_net` history entry names only that pair. Even so, a match or the two changes in your history can let you infer a debt between the others. As with payment routes, the seal does not hide chain state or history from those who can read it.
+- **Consent is off by default.** In **Settings**, choose a currency to set its circular settlement default or review exceptions. On a person’s page, **Credit & permissions → Circular settlement** lets you use the default, always allow or never allow. Each of the three people must allow both others in the same currency.
+- **Discovery is automatic; clearing is not.** When **Accounts** shows a match for the selected currency, choose **Review**, then **Clear [amount]** to sign. The signed-in caller’s `nettingSettings` lists their explicit choices. `settlementOpportunities(assetId)` returns `[]` or the largest eligible reduction as a human decimal `amount` with `assetId`, an opaque `settlement` and `expiresAt` (Unix seconds). Any participant can submit their own 60-second proposal. `settle` rechecks the signer, currency, exact amount, all three balances and all six permissions before changing any balance.
+- **Privacy has limits.** Neither discovery nor review names the other people. Each `cycle_net` history entry names only that pair. Even so, a match or the two changes in your history can let you infer a debt between the others. As with payment routes, the seal does not hide chain state or history from those who can read it.
 
 ## Requests
 
@@ -70,11 +72,14 @@ Two kinds (`st_req` / `createRequest`). Counterparty, amount, memo (80 bytes), o
 | Kind | Poster | Fulfiller | Effect |
 |------|--------|-----------|--------|
 | **Invoice** (`1`) | Payee | Anyone with a path to the poster, via `pay_inv` (`counterparty` is who was billed; `0` = open) | Walks hops backward from remaining; `max_spend` is the send budget. Does **not** shrink an existing loan to that payee. |
-| **Please-book** (`2`) | Debtor (or whoever sent value off-graph) | **Only** the named creditor, via `deposit` with `request_id` | Opposite claim + auto-net. The poster cannot book this themselves. |
+| **Please-book** (`2`) | Debtor (or whoever sent value off-graph) | **Only** the named recipient (the creditor for a repayment), via `deposit` with `request_id` | Opposite claim + auto-net. The poster cannot book this themselves. |
 
-Fulfillment is partial (`remaining` declines). Poster can `rm_req` while still open. Activity records `request_id` and memo on create / cancel / fulfill (and on the deposit that books a please-book).
+The protocol allows partial fulfillment (`remaining` declines). Poster can `rm_req` while still open. Activity records `request_id` and memo on create / cancel / fulfill (and on the deposit that books a please-book).
 
-UI: `/requests` (Plus to create). An account-row Request button opens the same modal with the party filled in (payer field omitted). Kinds in the UI: invoice, deposit request (please-book). Incoming invoices open Transfer with the invoice id.
+Choose **Request** on Accounts or **Requests → New request**. On a person’s page, **Request** fills in their account for you. Creating a request changes no balances.
+
+- **Ask for a payment** creates an invoice. Share it from **Outgoing → Link & QR**. For an incoming invoice, **Pay** opens it on Accounts with its ID. Choose **Review payment**, then **Pay invoice**.
+- **I already paid** asks the named person to confirm a payment or expense outside Favor (please-book). Choose **Incoming → Review → Confirm** only if you received the payment or had the expense covered. Confirmation updates the balance; it sends no money.
 
 ## Path pay
 
@@ -88,7 +93,9 @@ UI: `/requests` (Plus to create). An account-row Request button opens the same m
 - **min_return** — final **amount_out** in the last hop’s asset must be at least this.
 - **Invoice** — `pay_inv(route, max_spend, request_id)` pays exactly the outstanding amount. `max_spend` is the send budget. An exact-out `quotePath` skips routes where FX or relay rounding would overpay, and returns no path if none can deliver exactly. `path_pay` with an invoice ID allows partial payments but rejects overpayments.
 
-**Find path** (`quotePath` on the query service) needs a signed-in caller who is the payer or the payee. It searches a scoped subgraph (lines + reverse claims + clearing + FX), not the full network, and returns the sealed route with amounts in raw units, an expiry, and a hop count. It does not return the hops. Exact-in: amount is what you send. Exact-out: amount is what the payee should receive; the quote finds the send. The UI shows the send, the receive, and the hop count only.
+`quotePath` on the query service needs a signed-in caller who is the payer or the payee. It searches a scoped subgraph (lines + reverse claims + clearing + FX), not the full network, and returns the sealed route with amounts in raw units, an expiry, and a hop count. It does not return the hops.
+
+In **Send**, enter **You spend** (exact-in) or **They receive** (exact-out; Favor finds the required spend). **Review payment** shows both amounts and how fees are included, not the route. For a direct, same-currency payment, it also shows the balance **Now** and **After**.
 
 ### Repeating payments the payee runs
 
@@ -114,6 +121,8 @@ This is a limit of the query service, not of the chain. The `Pair`, `RoutingPoli
 Until a key is set, every route action fails with `routing key is not set`. `deploy.sh` sets one when `routingReady` is false and leaves an existing key alone, so a redeploy does not invalidate open quotes. `ROTATE_KEY=1 ./packages/user/Favor/deploy.sh` replaces it, which does. The GraphQL `routingReady` field says whether a key exists.
 
 ## Path-forward offers
+
+Forwarding lets others pay through you and can change who owes you and whom you owe. Offering credit, allowing circular settlement or posting a rate or pool does not enable it. Set the currency default in **Settings → Payment forwarding**. Individual terms for forwarding **to** a person, set under **Credit & permissions**, still apply when the default is off.
 
 `RoutingPolicy` is keyed by `(account, counterparty, asset_id)`. Its optional forwarding terms and optional settlement permission are independent. Counterparty `0` is the currency default. A settlement-only row neither enables nor overrides forwarding; removing or expiring a forward leaves settlement preferences intact. The layout replaces the old `ForwardOffer` table at index 1; old rows are not compatible.
 
@@ -196,8 +205,8 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `buy_claim` | Buy a claim from a seller’s offer |
 | `deposit` | Book a deposit and auto-net (`request_id` 0 or please-book) |
 | `st_req` / `rm_req` | Create / cancel invoice or please-book |
-| `forgive` | Creditor write-off of what a debtor owes them (one-sided; UI on savings rows) |
-| `disown` | Debtor reduces what they owe one account, to zero and no further, with an optional memo (one-sided, irreversible; red "Danger zone" in the UI) |
+| `forgive` | Creditor write-off of what a debtor owes them (one-sided) |
+| `disown` | Debtor reduces what they owe one account, to zero and no further, with an optional memo (one-sided, irreversible) |
 | `st_fx_ofr` / `rm_fx_ofr` | Post / remove a from→to FX offer |
 | `convert` | Take the counterparty’s FX offer and rebook |
 | `take_fx` | Take a posted FX order (rebook, or open both legs) |
@@ -216,15 +225,27 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 
 ## UI
 
-- `/accounts` — claims you hold and liabilities you owe; transfer; activity feed. Click a name for `/accounts/:account` (history, lines, book-auth, claims).
-- `/payees` — contacts; deposit
-- `/requests` — invoices and please-book
-- `/tokens` — the tokens you hold in Favor: add or withdraw them. Cash quotes are posted from Trade and filled from the poster's account page (`/cash` redirects here)
-- `/trade` — the offers you have posted: two-way rates, debt-settling offers, token orders and claim offers. Place an order from the + button. Forwarding is a status chip on Accounts (`/policies` redirects to `/trade`)
+**Main navigation**
 
-New assets are registered from the currency picker on Accounts. `/assets` redirects there.
+- **Accounts** (`/accounts`) — choose a currency to see **Owed to you** and **You owe**. Neither total includes credit limits. Use **Send**, **Request** or **Record**.
+  - **People**: **Balances** shows open balances, **All people** includes contacts, and **Credit** shows credit lines and expense permissions.
+  - **Add**: **Record an expense**, **Offer credit** or **Invite someone**. To register a currency, use **New asset** (+) in the currency picker.
+- **Requests** (`/requests`) — **Incoming**, **Outgoing** and **Repeating payments**. Use **Pay** or **Collect** for a due payment.
+- **Swap** (`/swap`) — exchange two IOUs, or an IOU and tokens.
+- **Activity** (`/history`) — filter your account-wide history.
 
-`/obligations`, `/history` and `/network` redirect to `/accounts`.
+**Person** (`/accounts/:account`) — open a name under **People** for your history together and **Send**, **Request** or **Record** in the selected currency. When you owe them, **I already paid** is a shortcut to request confirmation of an outside payment.
+
+- **Credit & permissions** — set individual circular settlement and forwarding terms. **Offer credit** limits how much they can owe you. Expense permission lets them record expenses you owe them up to a separate limit without asking each time.
+- **Advanced** — one menu for conversions, claim trades, scheduling repeating payments, **Write off** (they owe you) and **Disown debt** (you owe them, irreversible).
+
+**Other tools**
+
+- **Provide liquidity** (`/trade`) — **Post a pool** or **Post a fixed offer** (IOU rates, debt conversions, token trades or bids for claims). Fill cash quotes from the poster’s account page.
+- **Trading vault** (`/tokens`, from **Provide liquidity**) — tokens for fixed offers, separate from your wallet and pool reserves. Add tokens when posting an offer that pays them out. Tokens paid into your offers also land here. **Withdraw all** works per token and does not cancel offers.
+- **Settings** (`/settings`) — set the preferred currency for Accounts and new requests on this device, review **Credit and expenses**, and manage circular settlement and payment forwarding by currency.
+
+`/` opens Accounts. `/payees` redirects to `/accounts?view=all`.
 
 ## Build
 

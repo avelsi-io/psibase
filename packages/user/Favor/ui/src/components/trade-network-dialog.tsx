@@ -1,12 +1,5 @@
 import { Link } from "react-router-dom";
 
-import { useAssetMap } from "@/hooks/use-assets";
-import { useCreditLines, useObligations } from "@/hooks/use-favor-data";
-import { useFavorContacts } from "@/hooks/use-favor-contacts";
-import { accountHref } from "@/lib/account-groups";
-import { formatMoney, humanToRaw } from "@/lib/amount";
-import { hasLine, tokenBuyFillers, twoWayFillers } from "@/lib/fillers";
-
 import {
     Dialog,
     DialogContent,
@@ -14,6 +7,15 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
+
+import { QueryError } from "@/components/query-error";
+
+import { useAssetMap } from "@/hooks/use-assets";
+import { useFavorContacts } from "@/hooks/use-favor-contacts";
+import { useCreditLines, useObligations } from "@/hooks/use-favor-data";
+import { accountHref } from "@/lib/account-groups";
+import { formatMoney, humanToRaw } from "@/lib/amount";
+import { hasLine, tokenBuyFillers, twoWayFillers } from "@/lib/fillers";
 
 export type TradeLeg =
     | { kind: "favor"; assetId: number; symbol: string }
@@ -90,9 +92,15 @@ export function TradeNetworkDialog({
     onOpenChange: (open: boolean) => void;
 }) {
     const { user, label } = useFavorContacts("/trade");
-    const { data: lines = [], isLoading, isError } = useCreditLines();
-    const { data: obligations = [] } = useObligations();
-    const { precisionOf } = useAssetMap();
+    const credit = useCreditLines();
+    const balances = useObligations();
+    const currencies = useAssetMap();
+    const { data: lines = [] } = credit;
+    const { data: obligations = [] } = balances;
+    const { precisionOf } = currencies;
+    const queries = [credit, balances, currencies];
+    const isLoading = queries.some((q) => q.isPending);
+    const failed = queries.filter((q) => q.isError);
     const left = pair?.left;
     const right = pair?.right;
     const byName = (a: Row, b: Row) => a.name.localeCompare(b.name);
@@ -100,8 +108,9 @@ export function TradeNetworkDialog({
     let settleRows: Row[] = [];
     let openRows: Row[] = [];
     let summary = "";
-    let settleTitle = "Can settle a debt";
-    let settleHint = "Their debt is rebooked at your rate. No credit line needed.";
+    let settleTitle = "Can convert a balance";
+    let settleHint =
+        "Existing debts change currency at your rate. No credit line needed.";
     let openHint =
         "Your line to them in one asset, and their line to you in the other.";
     let showOpen = false;
@@ -135,7 +144,7 @@ export function TradeNetworkDialog({
             summary =
                 settleRows.length + openRows.length === 0
                     ? `Nobody can fill this yet: it needs a debt between you in ${left.symbol} or ${right.symbol}, or a matching pair of credit lines.`
-                    : `Anyone with a debt to or from you in either asset can settle it at your rate.`;
+                    : "Anyone with a debt to or from you in either currency can convert it at your rate.";
         } else if (pair.settle) {
             const { fromAssetId, posterIsCreditor, rebookOnly } = pair.settle;
             const toAssetId = fromAssetId === a ? b : a;
@@ -154,7 +163,7 @@ export function TradeNetworkDialog({
                         humanToRaw(row.amount || "0", precision),
                 );
             }
-            settleTitle = "Can settle now";
+            settleTitle = "Can convert now";
             settleRows = [...sums]
                 .filter(([, raw]) => raw > 0n)
                 .map(([account, raw]) => ({
@@ -175,9 +184,7 @@ export function TradeNetworkDialog({
                 }
                 openRows = [...others]
                     .filter(
-                        (o) =>
-                            o !== user &&
-                            hasLine(lines, o, user, toAssetId),
+                        (o) => o !== user && hasLine(lines, o, user, toAssetId),
                     )
                     .map((account) => ({
                         account,
@@ -187,11 +194,11 @@ export function TradeNetworkDialog({
                     .sort(byName);
                 openHint = `Your ${fromSymbol} line to them and their ${sym(toAssetId)} line to you.`;
             }
-            settleHint = "Their debt is rebooked at your rate. No credit line needed.";
+
             summary =
                 settleRows.length > 0
-                    ? `${posterIsCreditor ? "People who owe you" : "People you owe"} ${fromSymbol} can settle it in ${sym(toAssetId)} right now.${showOpen && openRows.length > 0 ? " Others can open a new trade." : ""}`
-                    : `${posterIsCreditor ? "Nobody owes you" : "You owe nobody"} ${fromSymbol} right now, so there is no debt to settle.${showOpen && openRows.length > 0 ? " Others can still open a new trade." : ""}`;
+                    ? `${posterIsCreditor ? "People who owe you" : "People you owe"} ${fromSymbol} can convert it into ${sym(toAssetId)}.${showOpen && openRows.length > 0 ? " Others can open a new trade." : ""}`
+                    : `${posterIsCreditor ? "Nobody owes you" : "You owe nobody"} ${fromSymbol} right now, so there is no debt to convert.${showOpen && openRows.length > 0 ? " Others can still open a new trade." : ""}`;
         }
     } else if (pair && user && pair.tokenSide) {
         const iou = left?.kind === "favor" ? left : right;
@@ -233,14 +240,21 @@ export function TradeNetworkDialog({
                             : "Who can fill"}
                     </DialogTitle>
                     <DialogDescription>
-                        {isLoading
-                            ? "Loading credit lines."
-                            : isError
-                              ? "Couldn't load your credit lines."
+                        {failed.length
+                            ? "Who can use this offer"
+                            : isLoading
+                              ? "Loading balances and credit lines…"
                               : summary}
                     </DialogDescription>
                 </DialogHeader>
-                {isLoading || isError ? null : (
+                {failed.length ? (
+                    <QueryError
+                        what="your balances and credit lines"
+                        onRetry={() => {
+                            for (const query of failed) void query.refetch();
+                        }}
+                    />
+                ) : isLoading ? null : (
                     <div className="space-y-4">
                         <Section
                             title={settleTitle}

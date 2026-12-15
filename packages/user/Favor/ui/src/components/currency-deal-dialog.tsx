@@ -11,6 +11,7 @@ import {
 import {
     amountPlaceholder,
     applyQuotedRate,
+    displayAmount,
     formatFxToRate,
     formatRawAmount,
     humanToRaw,
@@ -55,9 +56,9 @@ export function quoteSummary(
     toPrecision: number,
 ): string {
     const rate = formatFxToRate(policy.fxRate, fromPrecision, toPrecision);
-    const left = formatRawAmount(policy.remaining, fromPrecision);
+    const left = displayAmount(policy.remaining);
     const fee = humanToRaw(policy.feeFixed || "0", fromPrecision);
-    const feeAmount = formatRawAmount(policy.feeFixed, fromPrecision);
+    const feeAmount = displayAmount(policy.feeFixed);
     const feeText =
         fee > 0n
             ? policy.posterIsCreditor
@@ -212,7 +213,7 @@ export function OfferRepayDialog({
                     fromPrecision,
                     precisionOf(editPolicy.toAsset),
                 ),
-                remaining: formatRawAmount(editPolicy.remaining, fromPrecision),
+                remaining: editPolicy.remaining,
             });
             return;
         }
@@ -240,10 +241,8 @@ export function OfferRepayDialog({
                         {editPolicy
                             ? isPublicEdit
                                 ? "Edit order"
-                                : "Edit convert offer"
-                            : posterIsCreditor
-                              ? "Offer to convert"
-                              : "Offer to repay in another asset"}
+                                : "Edit conversion offer"
+                            : "Offer a conversion"}
                     </DialogTitle>
                     <DialogDescription>
                         {editPolicy
@@ -251,7 +250,7 @@ export function OfferRepayDialog({
                               ? `Change the rate or budget of this public order.`
                               : posterIsCreditor
                                 ? `Change the rate or budget for converting ${fromSymbol} owed to you.`
-                                : `Change the rate or budget for repaying ${fromSymbol} you owe.`
+                                : `Change the rate or budget for converting ${fromSymbol} you owe.`
                             : posterIsCreditor
                               ? `${counterparty} can turn the ${fromSymbol} they owe you into the asset you pick, at your rate.`
                               : `${counterparty} can turn what you owe them in ${fromSymbol} into the asset you pick, at your rate.`}
@@ -276,9 +275,9 @@ export function OfferRepayDialog({
                                 </span>
                             </p>
                             <p className="text-muted-foreground text-xs">
-                                Settling rebooks the debt that already exists,
-                                so nobody needs a credit line in the new asset
-                                to take this.
+                                If accepted, the debt changes currency. This
+                                doesn’t pay it off or require a new credit line.
+                                Other people with eligible debts can also use this rate and budget.
                             </p>
                         </>
                     ) : null}
@@ -451,10 +450,7 @@ export function OfferRepayDialog({
                                     {existing ? (
                                         <p className="text-muted-foreground text-xs">
                                             You already accept{" "}
-                                            {formatRawAmount(
-                                                existing.remaining,
-                                                fromPrecision,
-                                            )}{" "}
+                                            {displayAmount(existing.remaining)}{" "}
                                             {fromSymbol}{" "}
                                             {posterIsCreditor
                                                 ? "of debt owed to you. Posting replaces that budget."
@@ -470,7 +466,7 @@ export function OfferRepayDialog({
                                             trades and price payments you forward,
                                             and it may be part of a two-way rate.
                                             Posting this replaces it with one that
-                                            only settles debt.
+                                            only converts existing debt.
                                         </p>
                                     ) : null}
                                 </>
@@ -684,12 +680,12 @@ export function TakeConvertDialog({
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                    <DialogTitle>Convert this claim</DialogTitle>
+                    <DialogTitle>Convert this balance</DialogTitle>
                     <DialogDescription>
                         Turn the {fromSymbol}{" "}
                         {posterIsCreditor ? "you owe" : "owed to you by"}{" "}
                         {counterpartyLabel ?? counterparty} into the asset they
-                        priced, at their rate.
+                        priced, at their rate. This changes the currency, not who owes whom.
                     </DialogDescription>
                 </DialogHeader>
                 <form

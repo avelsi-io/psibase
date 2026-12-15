@@ -1,20 +1,16 @@
-import { useEffect } from "react";
+import { useStore } from "@tanstack/react-form";
 import { Handshake } from "lucide-react";
+import { useEffect } from "react";
 
+import { amountUnit } from "@/components/form-fields";
 
-import { NicknameContactField } from "@/components/nickname-contact-field";
 import { useAssetMap } from "@/hooks/use-assets";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
-import { useForwardOffers } from "@/hooks/use-favor-data";
-import {
-    useSetBookAuth,
-    useSetCreditLine,
-    useSetGlobalForwardOffer,
-} from "@/hooks/use-favor-mutations";
+import { useSetBookAuth, useSetCreditLine } from "@/hooks/use-favor-mutations";
 import { useSaveContact } from "@/hooks/use-save-contact";
 import { displayAmount } from "@/lib/amount";
 import { amountFieldValidator, useAppForm } from "@/lib/form";
-import { isPositiveAmount, type PendingReciprocal } from "@/lib/invite";
+import { type PendingReciprocal, isPositiveAmount } from "@/lib/invite";
 
 import { Button } from "@shared/shadcn/ui/button";
 import {
@@ -35,95 +31,83 @@ export function ReciprocateLineForm({
     /** True when a line back already exists — nickname only. */
     skipLine?: boolean;
 }) {
+    const { inviter, assetId, limit, depleteOnDebit, deposit } = terms;
     const { symbolOf, precisionOf } = useAssetMap();
     const setLine = useSetCreditLine();
     const setBookAuth = useSetBookAuth();
-    const setForward = useSetGlobalForwardOffer();
     const saveContact = useSaveContact("/invite");
-    const {
-        isContact,
-        hasReadPermission,
-        isLoading: contactsLoading,
-    } = useFavorContacts("/invite");
-    const alreadyContact =
-        hasReadPermission && isContact(terms.inviter);
-    const { data: forwardOffers = [] } = useForwardOffers();
-    const nowSec = Math.floor(Date.now() / 1000);
-    const forwardAlreadyOn = forwardOffers.some(
-        (p) =>
-            p.isGlobal &&
-            p.assetId === terms.assetId &&
-            (p.expiresAt === 0 || p.expiresAt >= nowSec),
-    );
-    const symbol = symbolOf(terms.assetId);
-    const received = displayAmount(terms.limit);
-    const owedToYou = displayAmount(terms.deposit);
-    // A deposit-only invite has no line to mirror, so the line back starts empty.
-    const hasLine = isPositiveAmount(terms.limit);
-    const hasDeposit = isPositiveAmount(terms.deposit);
+    const { isContact, hasReadPermission, isLoading } =
+        useFavorContacts("/invite");
+    const alreadyContact = hasReadPermission && isContact(inviter);
+    const symbol = symbolOf(assetId);
+    const hasLine = isPositiveAmount(limit);
+    const hasExpense = isPositiveAmount(deposit);
+    const validateLimit = amountFieldValidator(precisionOf(assetId), {
+        allowZero: false,
+    });
 
+    const finish = async (nickname: string) => {
+        if (!alreadyContact && nickname.trim()) {
+            await saveContact.mutateAsync({ account: inviter, nickname });
+        }
+        onDone();
+    };
     const form = useAppForm({
         defaultValues: {
-            limit: hasLine ? received : "",
-            deplete: terms.depleteOnDebit,
-            allowBook: true,
-            allowForward: true,
             nickname: "",
+            offerCredit: false,
+            limit: hasLine ? limit : "",
+            deplete: hasLine && depleteOnDebit,
+            allowBook: false,
         },
         onSubmit: async ({ value }) => {
-            if (!skipLine) {
-
+            if (!skipLine && value.offerCredit) {
+                const amount = value.limit.trim();
+                if (validateLimit({ value: amount })) return;
                 await setLine.mutateAsync({
-                    debtor: terms.inviter,
-                    assetId: terms.assetId,
-                    limit: value.limit.trim(),
+                    debtor: inviter,
+                    assetId,
+                    limit: amount,
                     depleteOnDebit: value.deplete,
                 });
                 if (value.allowBook) {
                     await setBookAuth.mutateAsync({
-                        creditor: terms.inviter,
-                        assetId: terms.assetId,
-                        remaining: value.limit.trim(),
-
+                        creditor: inviter,
+                        assetId,
+                        remaining: amount,
                         expiresAtSeconds: 0,
                     });
                 }
-                if (value.allowForward && !forwardAlreadyOn) {
-                    await setForward.mutateAsync({
-                        assetId: terms.assetId,
-                        feeFixed: "0",
-                        feePercentPpm: 0,
-
-                        expiresAtSeconds: 0,
-                        allowUnknown: false,
-                    });
-                }
             }
-            if (!alreadyContact) {
-                await saveContact.mutateAsync({
-                    account: terms.inviter,
-                    nickname: value.nickname,
-                });
-            }
-            onDone();
+            await finish(value.nickname);
         },
     });
+    const values = useStore(form.store, (s) => s.values);
+    const submitting = useStore(form.store, (s) => s.isSubmitting);
+    const busy =
+        submitting ||
+        setLine.isPending ||
+        setBookAuth.isPending ||
+        saveContact.isPending;
+    const offering = !skipLine && values.offerCredit;
+    const credit = values.limit.trim();
+    const validLimit = !validateLimit({ value: credit });
+    const permissionLimit = validLimit
+        ? `${credit} ${symbol}`
+        : "the limit above";
+    const submitLabel = !offering
+        ? "Continue"
+        : values.allowBook
+          ? "Offer credit and allow expenses"
+          : "Offer credit";
 
     useEffect(() => {
-        form.reset({
-            limit: hasLine ? displayAmount(terms.limit) : "",
-            deplete: terms.depleteOnDebit,
-            allowBook: true,
-            allowForward: true,
-            nickname: "",
-        });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [terms]);
+        form.reset();
+    }, [form, inviter, assetId, limit, depleteOnDebit, deposit]);
 
     useEffect(() => {
-        if (!skipLine || contactsLoading) return;
-        if (alreadyContact) onDone();
-    }, [skipLine, contactsLoading, alreadyContact, onDone]);
+        if (skipLine && !isLoading && alreadyContact && !busy) onDone();
+    }, [skipLine, isLoading, alreadyContact, busy, onDone]);
 
     return (
         <Card className="mx-auto mt-4 w-full max-w-md">
@@ -132,182 +116,147 @@ export function ReciprocateLineForm({
                     <Handshake className="h-12 w-12" />
                 </div>
                 <CardTitle>
-                    {skipLine ? "Add them as a contact?" : "Line them back?"}
+                    {skipLine ? `Add ${inviter} to People?` : "Invite claimed"}
                 </CardTitle>
                 <CardDescription>
-                    <span className="text-foreground font-medium">
-                        {terms.inviter}
-                    </span>{" "}
-                    {hasLine ? (
-                        <>
-                            lined you{" "}
-                            <span className="text-foreground font-medium">
-                                {received} {symbol}
-                            </span>
-                        </>
-                    ) : null}
-                    {hasLine && hasDeposit ? " and " : null}
-                    {hasDeposit ? (
-                        <>
-                            now owes you{" "}
-                            <span className="text-foreground font-medium">
-                                {owedToYou} {symbol}
-                            </span>
-                        </>
-                    ) : null}
+                    {hasLine
+                        ? `${inviter} offered you up to ${displayAmount(limit)} ${symbol} in credit. `
+                        : null}
+                    {hasExpense
+                        ? `${inviter} recorded that they owe you ${displayAmount(deposit)} ${symbol} for an expense. `
+                        : null}
                     {skipLine
-                        ? ". You already have a line back. Nickname them to add them to Payees, or skip."
-                        : hasLine
-                          ? ". Return the favour with the same terms, edit them, or skip."
-                          : ". You can offer them a line back, or skip."}
+                        ? "You already offer them credit."
+                        : "You can continue without offering credit in return."}
                 </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-                {skipLine && (contactsLoading || alreadyContact) ? (
+            <CardContent>
+                {skipLine && (isLoading || alreadyContact) ? (
                     <p className="text-muted-foreground text-sm">Loading…</p>
-                ) : null}
-                {!alreadyContact ? (
-                    <form.Field
-                        name="nickname"
-                        children={(field) => (
-                            <NicknameContactField
-                                account={terms.inviter}
-                                value={field.state.value}
-                                onChange={(v) => field.handleChange(v)}
-                                disabled={
-                                    setLine.isPending ||
-                                    setBookAuth.isPending ||
-                                    setForward.isPending ||
-                                    saveContact.isPending
-                                }
-                            />
-                        )}
-                    />
-                ) : null}
-                {skipLine || !hasLine ? null : (
-                <dl className="text-muted-foreground grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
-                    <dt>Their line to you</dt>
-                    <dd className="text-foreground text-right font-mono">
-                        {received} {symbol}
-                    </dd>
-
-                    <dt>Limit shrinks</dt>
-                    <dd className="text-foreground text-right">
-                        {terms.depleteOnDebit ? "yes" : "no"}
-                    </dd>
-                </dl>
-                )}
-                <form
-                    className="grid gap-4"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        void form.handleSubmit();
-                    }}
-                >
-                    {skipLine ? null : (
-                    <>
-                    <div className="grid gap-2">
-                        <form.AppField
-                            name="limit"
-                            validators={{
-                                onChange: amountFieldValidator(
-                                    precisionOf(terms.assetId),
-                                    { allowZero: false },
-                                ),
-                                onSubmit: amountFieldValidator(
-                                    precisionOf(terms.assetId),
-                                    { allowZero: false },
-                                ),
-                            }}
-                            children={(field) => (
-                                <field.TextField
-                                    label={`Your line to ${terms.inviter}`}
-                                    inputMode="decimal"
-                                    required
-                                />
-                            )}
-                        />
-                    </div>
-                    <form.AppField
-                        name="deplete"
-                        children={(field) => (
-                            <field.CheckboxField label="Shrink the limit with each draw" />
-                        )}
-                    />
-                    <form.Subscribe
-                        selector={(s) => s.values.limit}
-                        children={(limit) => (
+                ) : (
+                    <form
+                        className="grid gap-4"
+                        onKeyDown={(e) => {
+                            if (
+                                e.key === "Enter" &&
+                                e.target instanceof HTMLInputElement
+                            ) {
+                                e.preventDefault();
+                            }
+                        }}
+                        onSubmit={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (busy || form.state.isSubmitting) return;
+                            void form.handleSubmit();
+                        }}
+                    >
+                        {!alreadyContact ? (
                             <form.AppField
-                                name="allowBook"
+                                name="nickname"
                                 children={(field) => (
-                                    <field.CheckboxField
-                                        label={`Let ${terms.inviter} book expenses onto you (same ${limit.trim() || received} ${symbol} remaining)`}
+                                    <field.TextField
+                                        label={`Nickname for ${inviter} (optional)`}
+                                        aria-label={`Nickname for ${inviter}`}
+                                        autoComplete="nickname"
+                                        description="A nickname saves them to People."
+                                        disabled={busy}
                                     />
                                 )}
                             />
-                        )}
-                    />
-                    {forwardAlreadyOn ? (
-                        <p className="text-muted-foreground text-xs">
-                            Forwarding is already on for {symbol}.
-                        </p>
-                    ) : (
-                        <form.AppField
-                            name="allowForward"
-                            children={(field) => (
-                                <field.CheckboxField label="Forward friends' payments" />
-                            )}
-                        />
-                    )}
-                    </>
-                    )}
-                    <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={
-                                setLine.isPending ||
-                                setBookAuth.isPending ||
-                                setForward.isPending ||
-                                saveContact.isPending
-                            }
-                            onClick={() => {
-                                if (skipLine) {
-                                    onDone();
-                                    return;
-                                }
-                                void (async () => {
-                                    if (!alreadyContact) {
-                                        await saveContact.mutateAsync({
-                                            account: terms.inviter,
-                                            nickname:
-                                                form.getFieldValue("nickname"),
-                                        });
-                                    }
-                                    onDone();
-                                })();
-                            }}
-                        >
-                            {skipLine ? "Not now" : "Skip"}
-                        </Button>
-                        <form.AppForm>
-                            <form.SubmitButton
-                                labels={
-                                    skipLine
-                                        ? ["Continue", "Saving…"]
-                                        : [`Line ${terms.inviter}`, "Saving…"]
-                                }
-                                loading={
-                                    setLine.isPending ||
-                                    setBookAuth.isPending ||
-                                    setForward.isPending ||
-                                    saveContact.isPending
-                                }
+                        ) : null}
+                        {!skipLine ? (
+                            <form.AppField
+                                name="offerCredit"
+                                listeners={{
+                                    onChange: ({ value }) => {
+                                        if (value) return;
+                                        form.resetField("limit");
+                                        form.resetField("deplete");
+                                        form.resetField("allowBook");
+                                    },
+                                }}
+                                children={(field) => (
+                                    <field.CheckboxField
+                                        label={
+                                            hasLine
+                                                ? "Offer credit back"
+                                                : "Offer credit"
+                                        }
+                                        description={`Let ${inviter} owe you up to a limit you choose. This won’t change your balance.`}
+                                        disabled={busy}
+                                    />
+                                )}
                             />
-                        </form.AppForm>
-                    </div>
-                </form>
+                        ) : null}
+                        {offering ? (
+                            <div className="grid gap-4 rounded-lg border p-4">
+                                <form.AppField
+                                    name="limit"
+                                    validators={{
+                                        onChange: validateLimit,
+                                        onSubmit: validateLimit,
+                                    }}
+                                    listeners={{
+                                        onChange: () =>
+                                            form.resetField("allowBook"),
+                                    }}
+                                    children={(field) => (
+                                        <field.TextField
+                                            label={`Credit limit for ${inviter}`}
+                                            aria-label={`Credit limit for ${inviter}`}
+                                            inputMode="decimal"
+                                            endContent={amountUnit(symbol)}
+                                            required
+                                            disabled={busy}
+                                        />
+                                    )}
+                                />
+                                <form.AppField
+                                    name="deplete"
+                                    children={(field) => (
+                                        <field.CheckboxField
+                                            label="Reduce the credit budget with each use"
+                                            description="If checked, repayments won’t restore used credit."
+                                            disabled={busy}
+                                        />
+                                    )}
+                                />
+                                <form.AppField
+                                    name="allowBook"
+                                    children={(field) => (
+                                        <field.CheckboxField
+                                            label={`Also let ${inviter} record expenses you owe them`}
+                                            description={`This separate permission lets them add up to ${permissionLimit} to what you owe without asking again. It has no expiry.`}
+                                            disabled={busy || !validLimit}
+                                        />
+                                    )}
+                                />
+                            </div>
+                        ) : null}
+                        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                            {skipLine || offering ? (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    disabled={busy}
+                                    onClick={() => {
+                                        if (skipLine) onDone();
+                                        else void finish(values.nickname);
+                                    }}
+                                >
+                                    {skipLine ? "Not now" : "Skip credit"}
+                                </Button>
+                            ) : null}
+                            <form.AppForm>
+                                <form.SubmitButton
+                                    labels={[submitLabel, "Saving…"]}
+                                    disabled={busy || (offering && !validLimit)}
+                                />
+                            </form.AppForm>
+                        </div>
+                    </form>
+                )}
             </CardContent>
         </Card>
     );

@@ -1,6 +1,6 @@
-import { TriangleAlert } from "lucide-react";
-
 import type { SwapReadiness } from "@/lib/swap-readiness";
+
+import { TriangleAlert } from "lucide-react";
 
 import { Button } from "@shared/shadcn/ui/button";
 
@@ -28,21 +28,20 @@ export function SwapReadinessNote({
             className="flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-3 text-sm text-amber-900 dark:text-amber-200"
         >
             <div className="flex items-start gap-2">
-                <TriangleAlert
-                    aria-hidden
-                    className="mt-0.5 size-4 shrink-0"
-                />
-                <div className="space-y-1">
-                    {!readiness.canReceive ? (
-                        <p>
-                            To receive {toSymbol} from a swap, you need to have
-                            offered someone a {toSymbol} credit line.
-                        </p>
-                    ) : null}
+                <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+                <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
                     {!readiness.canSend ? (
                         <p>
-                            To pay in {fromSymbol}, someone needs to have lined
-                            you in {fromSymbol}, or owe you {fromSymbol}.
+                            To pay in {fromSymbol}, you need available credit
+                            from someone or a balance they owe you in{" "}
+                            {fromSymbol}.
+                        </p>
+                    ) : null}
+                    {!readiness.canReceive ? (
+                        <p>
+                            To receive {toSymbol}, you need a debt to pay down
+                            or room on a credit line you’ve offered in{" "}
+                            {toSymbol}. Only offer credit to someone you trust.
                         </p>
                     ) : null}
                 </div>
@@ -52,10 +51,10 @@ export function SwapReadinessNote({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="w-fit"
+                    className="h-auto min-h-10 w-fit max-w-full whitespace-normal"
                     onClick={onOfferLine}
                 >
-                    Offer a {toSymbol} credit line
+                    Offer {toSymbol} credit
                 </Button>
             ) : null}
         </div>

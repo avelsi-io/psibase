@@ -1,20 +1,24 @@
-import { useMemo, useState } from "react";
+import type { ClaimOffer, FxOffer } from "@/lib/graphql";
 
-import { Plus } from "lucide-react";
+import { Plus, Vault } from "lucide-react";
+import { type ReactNode, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 
 import {
     BuyClaimOfferDialog,
     type BuyClaimPrefill,
 } from "@/components/buy-claim-offer-dialog";
+import { OfferRepayDialog } from "@/components/currency-deal-dialog";
 import { formatExpiresAt } from "@/components/expires-at-picker";
 import { PageHeader } from "@/components/page-header";
-import { OfferRepayDialog } from "@/components/currency-deal-dialog";
 import { PlaceOrderDialog } from "@/components/place-order-dialog";
+import { PoolsSection } from "@/components/pools-section";
 import { QueryError } from "@/components/query-error";
 import {
     TradeNetworkDialog,
     type TradePair,
 } from "@/components/trade-network-dialog";
+
 import { useAssetMap } from "@/hooks/use-assets";
 import { useConfirm } from "@/hooks/use-confirm";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
@@ -23,7 +27,6 @@ import {
     useClaimOffers,
     useFxOffers,
 } from "@/hooks/use-favor-data";
-import { useTokenDisplayMap } from "@/hooks/use-token-display";
 import {
     useRemoveBuyClaimOffer,
     useRemoveCashQuote,
@@ -33,37 +36,103 @@ import {
     useRemoveGlobalSellClaimOffer,
     useRemoveSellClaimOffer,
 } from "@/hooks/use-favor-mutations";
-import { ppmToPercentInput } from "@/lib/form";
-import type { ClaimOffer, FxOffer } from "@/lib/graphql";
+import { useTokenDisplayMap } from "@/hooks/use-token-display";
 import { displayAmount, formatFxToRate } from "@/lib/amount";
+import { ppmToPercentInput } from "@/lib/form";
 import { groupFxOffers } from "@/lib/orders";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
-import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from "@shared/shadcn/ui/table";
+
+function OfferRow({
+    kind,
+    pair,
+    price,
+    remaining,
+    expiresAt,
+    onNetwork,
+    onEdit,
+    onRemove,
+    removing,
+}: {
+    kind: string;
+    pair: string;
+    price: ReactNode;
+    remaining: ReactNode;
+    expiresAt: number;
+    onNetwork?: () => void;
+    onEdit?: () => void;
+    onRemove: () => void;
+    removing: boolean;
+}) {
+    return (
+        <li className="grid gap-3 p-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
+            <div className="grid min-w-0 gap-3 sm:grid-cols-[1fr_1.5fr_1fr]">
+                <h3 className="font-medium">
+                    <span className="text-muted-foreground block font-normal">
+                        {kind}
+                    </span>
+                    {pair}
+                </h3>
+                <div className="tabular-nums">
+                    <p className="text-muted-foreground">Price and fees</p>
+                    {price}
+                </div>
+                <div className="tabular-nums">
+                    <p className="text-muted-foreground">Remaining</p>
+                    {remaining}
+                    <p className="text-muted-foreground">
+                        Expires: {formatExpiresAt(expiresAt)}
+                    </p>
+                </div>
+            </div>
+            <div
+                role="group"
+                aria-label={`${kind}: ${pair}`}
+                className="flex flex-wrap gap-2 [&_button]:min-h-10 sm:[&_button]:min-h-9"
+            >
+                {onNetwork ? (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onNetwork}
+                    >
+                        Who can fill
+                    </Button>
+                ) : null}
+                {onEdit ? (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={onEdit}
+                    >
+                        Edit
+                    </Button>
+                ) : null}
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={removing}
+                    onClick={onRemove}
+                >
+                    Remove
+                </Button>
+            </div>
+        </li>
+    );
+}
 
 export function PoliciesPage() {
     const { data: user } = useCurrentUser();
     const { assets, byId, symbolOf, precisionOf } = useAssetMap();
     const { label } = useFavorContacts("/trade");
     const { confirm, confirmDialog } = useConfirm();
-    const {
-        data: currency = [],
-        isError: currencyError,
-        refetch: refetchCurrency,
-    } = useFxOffers();
-    const {
-        data: claimOffers = [],
-        isError: claimError,
-        refetch: refetchClaims,
-    } = useClaimOffers();
+    const fx = useFxOffers();
+    const claims = useClaimOffers();
+    const cash = useCashQuotes(user ?? null);
     const removeBuy = useRemoveBuyClaimOffer();
     const removeSell = useRemoveSellClaimOffer();
     const removeGlobalBuy = useRemoveGlobalBuyClaimOffer();
@@ -72,17 +141,6 @@ export function PoliciesPage() {
     const [claimPrefill, setClaimPrefill] = useState<BuyClaimPrefill | null>(
         null,
     );
-    const {
-        data: cashQuotes = [],
-        isError: cashError,
-        refetch: refetchCash,
-    } = useCashQuotes(user ?? null);
-    const loadError = currencyError || claimError || cashError;
-    const retryLoad = () => {
-        if (currencyError) void refetchCurrency();
-        if (claimError) void refetchClaims();
-        if (cashError) void refetchCash();
-    };
     const removeOffer = useRemoveFxOffer();
     const removeOffers = useRemoveFxOffers();
     const removeCash = useRemoveCashQuote();
@@ -90,7 +148,9 @@ export function PoliciesPage() {
     const [network, setNetwork] = useState<TradePair | null>(null);
     const [editingOffer, setEditingOffer] = useState<FxOffer | null>(null);
 
-    const orders = useMemo(() => groupFxOffers(currency), [currency]);
+    const orders = useMemo(() => groupFxOffers(fx.data ?? []), [fx.data]);
+    const cashQuotes = cash.data ?? [];
+    const claimOffers = claims.data ?? [];
     const tokens = useTokenDisplayMap(cashQuotes.map((q) => q.tokenId));
     const removing =
         removeOffer.isPending ||
@@ -134,23 +194,6 @@ export function PoliciesPage() {
             if (ok) run();
         });
     };
-    const askRemoveOffers = (
-        what: string,
-        rows: Parameters<typeof removeOffers.mutate>[0],
-    ) => askRemove(what, () => removeOffers.mutate(rows));
-    const askRemoveOffer = (
-        what: string,
-        vars: Parameters<typeof removeOffer.mutate>[0],
-    ) => askRemove(what, () => removeOffer.mutate(vars));
-    const askRemoveCash = (
-        what: string,
-        vars: Parameters<typeof removeCash.mutate>[0],
-    ) => askRemove(what, () => removeCash.mutate(vars));
-    const askRemoveClaim = (o: ClaimOffer) =>
-        askRemove(
-            `your offer to ${o.isSell ? "sell" : "buy"} ${symbolOf(o.assetId)} claims`,
-            () => removeClaim(o),
-        );
 
     const iou = (assetId: number) => ({
         kind: "favor" as const,
@@ -158,434 +201,320 @@ export function PoliciesPage() {
         symbol: symbolOf(assetId),
     });
     const rate = (from: number, to: number, fxRate: string) =>
-        `1 ${symbolOf(from)} = ${formatFxToRate(
-            fxRate,
-            precisionOf(from),
-            precisionOf(to),
-        )} ${symbolOf(to)}`;
-
-    // Fees are rare, so they ride along in the price cell instead of taking a
-    // column of zeros.
-    const feeNote = (feeFixed: string, symbol: string) =>
-        Number(feeFixed || "0") !== 0 ? (
-            <div className="text-muted-foreground text-xs">
-                + {displayAmount(feeFixed)} {symbol} fee
-            </div>
-        ) : null;
-
+        byId.has(from) && byId.has(to)
+            ? `1 ${symbolOf(from)} = ${formatFxToRate(fxRate, precisionOf(from), precisionOf(to))} ${symbolOf(to)}`
+            : "Rate unavailable";
+    const feeNote = (feeFixed: string, symbol: string) => (
+        <p className="text-muted-foreground">
+            Flat fee: {displayAmount(feeFixed)} {symbol}
+        </p>
+    );
+    const loading = fx.isLoading || claims.isLoading || cash.isLoading;
+    const loadError = fx.isError || claims.isError || cash.isError;
     const empty =
-        !loadError &&
         orders.length === 0 &&
         cashQuotes.length === 0 &&
         claimOffers.length === 0;
 
     return (
-        <div className="space-y-10">
+        <div className="mx-auto w-full max-w-5xl space-y-8">
             <PageHeader
-                title="Trade"
-                description="Offers you have posted."
+                title="Provide liquidity"
+                description="Let people swap through a pool or trade with you at a fixed price."
                 action={
                     <Button
-                        type="button"
-                        size="icon"
-                        className="size-11 shrink-0 rounded-full bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 sm:size-9"
-                        aria-label="Place an order"
-                        onClick={() => setOrderOpen(true)}
+                        asChild
+                        variant="outline"
+                        className="min-h-11 sm:min-h-9"
                     >
-                        <Plus className="size-5" />
+                        <Link to="/tokens">
+                            <Vault aria-hidden /> Trading vault
+                        </Link>
                     </Button>
                 }
             />
-
-            {loadError ? (
-                <QueryError what="your offers" onRetry={retryLoad} />
-            ) : null}
-
-            <section>
-                <div className="overflow-x-auto rounded-md border">
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Type</TableHead>
-                                <TableHead>Pair</TableHead>
-                                <TableHead className="text-right">
-                                    Price
-                                </TableHead>
-                                <TableHead className="text-right">
-                                    Quantity
-                                </TableHead>
-                                <TableHead className="text-right">
-                                    Expires
-                                </TableHead>
-                                <TableHead />
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {empty ? (
-                                <TableRow>
-                                    <TableCell
-                                        colSpan={6}
-                                        className="text-muted-foreground text-sm"
-                                    >
-                                        None yet. Place an order to let people
-                                        trade with you.
-                                    </TableCell>
-                                </TableRow>
-                            ) : null}
-                            {orders.map((order) => {
-                                if (order.kind === "two-way") {
-                                    return (
-                                        <TableRow key={order.key}>
-                                            <TableCell title="Two-way rate">
-                                                Two-way
-                                            </TableCell>
-                                            <TableCell>
-                                                {symbolOf(order.a)} ⇄{" "}
-                                                {symbolOf(order.b)}
-                                            </TableCell>
-                                            <TableCell className="text-right font-mono text-sm">
-                                                <div>
-                                                    {rate(
-                                                        order.a,
-                                                        order.b,
-                                                        order.forward.fxRate,
-                                                    )}
-                                                </div>
-                                                <div>
-                                                    {rate(
-                                                        order.b,
-                                                        order.a,
-                                                        order.back.fxRate,
-                                                    )}
-                                                </div>
-                                            </TableCell>
-                                            <TableCell className="text-right font-mono text-sm">
-                                                <div>
-                                                    {displayAmount(
-                                                        order.forward.remaining,
-                                                    )}{" "}
-                                                    {symbolOf(order.a)}
-                                                </div>
-                                                <div>
-                                                    {displayAmount(
-                                                        order.back.remaining,
-                                                    )}{" "}
-                                                    {symbolOf(order.b)}
-                                                </div>
-                                            </TableCell>
-
-                                            <TableCell className="text-right text-sm">
-                                                {formatExpiresAt(
-                                                    order.forward.expiresAt,
-                                                )}
-                                            </TableCell>
-                                            <TableCell className="text-right">
-                                                <div className="flex justify-end gap-2">
-                                                    <Button
-                                                        type="button"
-                                                        variant="outline"
-                                                        size="sm"
-                                                        onClick={() =>
-                                                            setNetwork({
-                                                                left: iou(
-                                                                    order.a,
-                                                                ),
-                                                                right: iou(
-                                                                    order.b,
-                                                                ),
-                                                                twoWay: true,
-                                                            })
-                                                        }
-                                                    >
-                                                        Who can fill
-                                                    </Button>
-                                                    <Button
-                                                        type="button"
-                                                        variant="outline"
-                                                        size="sm"
-                                                        disabled={removing}
-                                                        onClick={() =>
-                                                            askRemoveOffers(
-                                                                `the ${symbolOf(order.a)} ⇄ ${symbolOf(order.b)} rate`,
-                                                                order.rows.map(
-                                                                    (r) => ({
-                                                                        fromAsset:
-                                                                            r.fromAsset,
-                                                                        toAsset:
-                                                                            r.toAsset,
-                                                                        posterIsCreditor:
-                                                                            r.posterIsCreditor,
-                                                                    }),
-                                                                ),
-                                                            )
-                                                        }
-                                                    >
-                                                        Remove
-                                                    </Button>
-                                                </div>
-                                            </TableCell>
-                                        </TableRow>
-                                    );
-                                }
-                                const p = order.row;
+            <PoolsSection />
+            <section className="space-y-4 border-t pt-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1 basis-64">
+                        <h2 className="text-lg font-semibold tracking-tight">
+                            Fixed offers
+                        </h2>
+                        <p className="text-muted-foreground text-sm">
+                            Set a price and a limit. Tokens move in and out of
+                            your trading vault as people fill your offers.
+                        </p>
+                    </div>
+                    <Button
+                        type="button"
+                        className="min-h-11 sm:min-h-9"
+                        onClick={() => setOrderOpen(true)}
+                    >
+                        <Plus aria-hidden /> Post a fixed offer
+                    </Button>
+                </div>
+                {loadError ? (
+                    <QueryError
+                        what="your offers"
+                        onRetry={() => {
+                            if (fx.isError) void fx.refetch();
+                            if (claims.isError) void claims.refetch();
+                            if (cash.isError) void cash.refetch();
+                        }}
+                    />
+                ) : loading ? (
+                    <p className="text-muted-foreground text-sm" role="status">
+                        Loading offers…
+                    </p>
+                ) : empty ? (
+                    <p className="text-muted-foreground text-sm">
+                        You haven’t posted any fixed offers.
+                    </p>
+                ) : null}
+                {!empty ? (
+                    <ul className="divide-y rounded-xl border">
+                        {orders.map((order) => {
+                            if (order.kind === "two-way") {
+                                const { a, b, forward, back } = order;
+                                const pair = `${symbolOf(a)} ⇄ ${symbolOf(b)}`;
                                 return (
-                                    <TableRow key={order.key}>
-                                        <TableCell
-                                            title={
-                                                !p.posterIsCreditor
-                                                    ? "Settles debts you owe"
-                                                    : p.rebookOnly
-                                                      ? "Settles debts owed to you"
-                                                      : "Settles debts owed to you, and opens new trades"
-                                            }
-                                        >
-                                            {!p.posterIsCreditor
-                                                ? "Repay"
-                                                : p.rebookOnly
-                                                  ? "Convert"
-                                                  : "Public"}
-                                        </TableCell>
-                                        <TableCell>
-                                            {symbolOf(p.fromAsset)} →{" "}
-                                            {symbolOf(p.toAsset)}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {rate(
-                                                p.fromAsset,
-                                                p.toAsset,
-                                                p.fxRate,
-                                            )}
+                                    <OfferRow
+                                        key={order.key}
+                                        kind="Two-way rate"
+                                        pair={pair}
+                                        price={
+                                            <>
+                                                <p>
+                                                    {rate(a, b, forward.fxRate)}
+                                                </p>
+                                                <p>{rate(b, a, back.fxRate)}</p>
+                                                <p className="text-muted-foreground">
+                                                    Flat fees:{" "}
+                                                    {displayAmount(
+                                                        forward.feeFixed,
+                                                    )}{" "}
+                                                    {symbolOf(a)} /{" "}
+                                                    {displayAmount(
+                                                        back.feeFixed,
+                                                    )}{" "}
+                                                    {symbolOf(b)}. Any spread is
+                                                    in the rates.
+                                                </p>
+                                            </>
+                                        }
+                                        remaining={
+                                            <>
+                                                <p>
+                                                    {displayAmount(
+                                                        forward.remaining,
+                                                    )}{" "}
+                                                    {symbolOf(a)}
+                                                </p>
+                                                <p>
+                                                    {displayAmount(
+                                                        back.remaining,
+                                                    )}{" "}
+                                                    {symbolOf(b)}
+                                                </p>
+                                            </>
+                                        }
+                                        expiresAt={forward.expiresAt}
+                                        onNetwork={() =>
+                                            setNetwork({
+                                                left: iou(a),
+                                                right: iou(b),
+                                                twoWay: true,
+                                            })
+                                        }
+                                        removing={removing}
+                                        onRemove={() =>
+                                            askRemove(`the ${pair} rate`, () =>
+                                                removeOffers.mutate(
+                                                    order.rows.map(
+                                                        ({
+                                                            fromAsset,
+                                                            toAsset,
+                                                            posterIsCreditor,
+                                                        }) => ({
+                                                            fromAsset,
+                                                            toAsset,
+                                                            posterIsCreditor,
+                                                        }),
+                                                    ),
+                                                ),
+                                            )
+                                        }
+                                    />
+                                );
+                            }
+                            const p = order.row;
+                            const { fromAsset, toAsset, posterIsCreditor } = p;
+                            const pair = `${symbolOf(fromAsset)} → ${symbolOf(toAsset)}`;
+                            return (
+                                <OfferRow
+                                    key={order.key}
+                                    kind={
+                                        !posterIsCreditor
+                                            ? "Convert debt you owe"
+                                            : p.rebookOnly
+                                              ? "Convert debt owed to you"
+                                              : "Public rate"
+                                    }
+                                    pair={pair}
+                                    price={
+                                        <>
+                                            <p>
+                                                {rate(
+                                                    fromAsset,
+                                                    toAsset,
+                                                    p.fxRate,
+                                                )}
+                                            </p>
                                             {feeNote(
                                                 p.feeFixed,
-                                                symbolOf(p.fromAsset),
+                                                symbolOf(fromAsset),
                                             )}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {displayAmount(p.remaining)}{" "}
-                                            {symbolOf(p.fromAsset)}
-                                        </TableCell>
-                                        <TableCell className="text-right text-sm">
-                                            {formatExpiresAt(p.expiresAt)}
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            <div className="flex justify-end gap-2">
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    onClick={() =>
-                                                        setNetwork({
-                                                            left: iou(
-                                                                p.fromAsset,
-                                                            ),
-                                                            right: iou(
-                                                                p.toAsset,
-                                                            ),
-                                                            settle: {
-                                                                fromAssetId:
-                                                                    p.fromAsset,
-                                                                posterIsCreditor:
-                                                                    p.posterIsCreditor,
-                                                                rebookOnly:
-                                                                    p.rebookOnly,
-                                                            },
-                                                        })
-                                                    }
-                                                >
-                                                    Who can fill
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    onClick={() =>
-                                                        setEditingOffer(p)
-                                                    }
-                                                >
-                                                    Edit
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    disabled={removing}
-                                                    onClick={() =>
-                                                        askRemoveOffer(
-                                                            `the ${symbolOf(p.fromAsset)} → ${symbolOf(p.toAsset)} order`,
-                                                            {
-                                                            fromAsset:
-                                                                p.fromAsset,
-                                                            toAsset: p.toAsset,
-                                                            posterIsCreditor:
-                                                                p.posterIsCreditor,
-                                                        })
-                                                    }
-                                                >
-                                                    Remove
-                                                </Button>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                            {claimOffers.map((o) => {
-                                const sym = symbolOf(o.assetId);
-                                const pct = ppmToPercentInput(o.feePercentPpm);
-                                return (
-                                    <TableRow
-                                        key={`claim-${o.isSell ? 2 : 1}-${o.isGlobal ? "*" : o.debtor}-${o.assetId}`}
-                                    >
-                                        <TableCell>
-                                            {o.isSell
-                                                ? "Sell claims"
-                                                : "Buy claims"}
-                                        </TableCell>
-                                        <TableCell>
-                                            {o.isGlobal
-                                                ? `${sym} on anyone`
-                                                : `${sym} on ${label(o.debtor)}`}
-                                        </TableCell>
-                                        <TableCell className="text-muted-foreground text-right text-sm">
-                                            {Number(pct) === 0
-                                                ? "Face value"
-                                                : Number(pct) > 0
-                                                  ? `${pct}% fee`
-                                                  : `${pct.replace("-", "")}% discount`}
+                                        </>
+                                    }
+                                    remaining={`${displayAmount(p.remaining)} ${symbolOf(fromAsset)}`}
+                                    expiresAt={p.expiresAt}
+                                    onNetwork={() =>
+                                        setNetwork({
+                                            left: iou(fromAsset),
+                                            right: iou(toAsset),
+                                            settle: {
+                                                fromAssetId: fromAsset,
+                                                posterIsCreditor,
+                                                rebookOnly: p.rebookOnly,
+                                            },
+                                        })
+                                    }
+                                    onEdit={() => setEditingOffer(p)}
+                                    removing={removing}
+                                    onRemove={() =>
+                                        askRemove(`the ${pair} offer`, () =>
+                                            removeOffer.mutate({
+                                                fromAsset,
+                                                toAsset,
+                                                posterIsCreditor,
+                                            }),
+                                        )
+                                    }
+                                />
+                            );
+                        })}
+                        {claimOffers.map((o) => {
+                            const sym = symbolOf(o.assetId);
+                            const pct = ppmToPercentInput(
+                                Math.abs(o.feePercentPpm),
+                            );
+                            const adjustment =
+                                o.feePercentPpm < 0
+                                    ? o.isSell
+                                        ? "discount"
+                                        : "premium"
+                                    : "fee";
+                            return (
+                                <OfferRow
+                                    key={`claim-${o.isSell ? 2 : 1}-${o.isGlobal ? "*" : o.debtor}-${o.assetId}`}
+                                    kind={
+                                        o.isSell ? "Sell claims" : "Buy claims"
+                                    }
+                                    pair={
+                                        o.isGlobal
+                                            ? `${sym} on anyone`
+                                            : `${sym} on ${label(o.debtor)}`
+                                    }
+                                    price={
+                                        <>
+                                            <p>
+                                                {pct}% {adjustment}
+                                            </p>
                                             {feeNote(o.feeFixed, sym)}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {displayAmount(o.remaining)} {sym}
-                                        </TableCell>
-                                        <TableCell className="text-right text-sm">
-                                            {formatExpiresAt(o.expiresAt)}
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            <div className="flex justify-end gap-2">
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    onClick={() => editClaim(o)}
-                                                >
-                                                    Edit
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    disabled={removing}
-                                                    onClick={() => askRemoveClaim(o)}
-                                                >
-                                                    Remove
-                                                </Button>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                            {cashQuotes.map((q) => {
-                                const favorPrec = byId.has(q.assetId)
-                                    ? precisionOf(q.assetId)
-                                    : undefined;
-                                const tokenPrec = tokens.precisionOf(q.tokenId);
-                                const tokenLabel = tokens.labelOf(q.tokenId);
-                                const favorLabel = symbolOf(q.assetId);
-                                const from = q.isOut ? favorLabel : tokenLabel;
-                                const to = q.isOut ? tokenLabel : favorLabel;
-                                const price =
-                                    favorPrec === undefined ||
-                                    tokenPrec === undefined
-                                        ? "…"
-                                        : q.isOut
-                                          ? `1 ${from} = ${formatFxToRate(q.fxRate, favorPrec, tokenPrec)} ${to}`
-                                          : `1 ${from} = ${formatFxToRate(q.fxRate, tokenPrec, favorPrec)} ${to}`;
-                                return (
-                                    <TableRow
-                                        key={`cash-${q.isOut ? 1 : 0}-${q.assetId}-${q.tokenId}`}
-                                    >
-                                        <TableCell
-                                            title={
-                                                q.isOut
-                                                    ? "Buy IOU with tokens"
-                                                    : "Sell IOU for tokens"
-                                            }
-                                        >
-                                            {q.isOut ? "Buy IOU" : "Sell IOU"}
-                                        </TableCell>
-                                        <TableCell>
-                                            {from} → {to}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {price}
+                                        </>
+                                    }
+                                    remaining={`${displayAmount(o.remaining)} ${sym}`}
+                                    expiresAt={o.expiresAt}
+                                    onEdit={() => editClaim(o)}
+                                    removing={removing}
+                                    onRemove={() =>
+                                        askRemove(
+                                            `your offer to ${o.isSell ? "sell" : "buy"} ${sym} claims`,
+                                            () => removeClaim(o),
+                                        )
+                                    }
+                                />
+                            );
+                        })}
+                        {cashQuotes.map((q) => {
+                            const { assetId, tokenId, isOut } = q;
+                            const favorPrec = byId.get(assetId)?.precision;
+                            const tokenPrec = tokens.precisionOf(tokenId);
+                            const token = {
+                                kind: "token" as const,
+                                tokenId,
+                                symbol: tokens.labelOf(tokenId),
+                            };
+                            const from = isOut
+                                ? symbolOf(assetId)
+                                : token.symbol;
+                            const to = isOut ? token.symbol : symbolOf(assetId);
+                            const price =
+                                favorPrec === undefined ||
+                                tokenPrec === undefined
+                                    ? "Rate unavailable"
+                                    : isOut
+                                      ? `1 ${from} = ${formatFxToRate(q.fxRate, favorPrec, tokenPrec)} ${to}`
+                                      : `1 ${from} = ${formatFxToRate(q.fxRate, tokenPrec, favorPrec)} ${to}`;
+                            return (
+                                <OfferRow
+                                    key={`cash-${isOut ? 1 : 0}-${assetId}-${tokenId}`}
+                                    kind={
+                                        isOut
+                                            ? "Buy IOUs with tokens"
+                                            : "Sell IOUs for tokens"
+                                    }
+                                    pair={`${from} → ${to}`}
+                                    price={
+                                        <>
+                                            <p>{price}</p>
                                             {feeNote(q.feeFixed, from)}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono text-sm">
-                                            {displayAmount(q.remaining)} {from}
-                                        </TableCell>
-                                        <TableCell className="text-right text-sm">
-                                            {formatExpiresAt(q.expiresAt)}
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            <div className="flex justify-end gap-2">
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    onClick={() => {
-                                                        const token = {
-                                                            kind: "token" as const,
-                                                            tokenId: q.tokenId,
-                                                            symbol: tokenLabel,
-                                                        };
-                                                        const tokenSide = q.isOut
-                                                            ? ("buy" as const)
-                                                            : ("sell" as const);
-                                                        setNetwork(
-                                                            q.isOut
-                                                                ? {
-                                                                      left: iou(
-                                                                          q.assetId,
-                                                                      ),
-                                                                      right: token,
-                                                                      tokenSide,
-                                                                  }
-                                                                : {
-                                                                      left: token,
-                                                                      right: iou(
-                                                                          q.assetId,
-                                                                      ),
-                                                                      tokenSide,
-                                                                  },
-                                                        );
-                                                    }}
-                                                >
-                                                    Who can fill
-                                                </Button>
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    disabled={removing}
-                                                    onClick={() =>
-                                                        askRemoveCash(
-                                                            `your ${from} → ${to} quote`,
-                                                            {
-                                                            assetId: q.assetId,
-                                                            tokenId: q.tokenId,
-                                                            isOut: q.isOut,
-                                                        })
-                                                    }
-                                                >
-                                                    Remove
-                                                </Button>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                        </TableBody>
-                    </Table>
-                </div>
+                                        </>
+                                    }
+                                    remaining={`${displayAmount(q.remaining)} ${from}`}
+                                    expiresAt={q.expiresAt}
+                                    onNetwork={() =>
+                                        setNetwork(
+                                            isOut
+                                                ? {
+                                                      left: iou(assetId),
+                                                      right: token,
+                                                      tokenSide: "buy",
+                                                  }
+                                                : {
+                                                      left: token,
+                                                      right: iou(assetId),
+                                                      tokenSide: "sell",
+                                                  },
+                                        )
+                                    }
+                                    removing={removing}
+                                    onRemove={() =>
+                                        askRemove(
+                                            `your ${from} → ${to} offer`,
+                                            () =>
+                                                removeCash.mutate({
+                                                    assetId,
+                                                    tokenId,
+                                                    isOut,
+                                                }),
+                                        )
+                                    }
+                                />
+                            );
+                        })}
+                    </ul>
+                ) : null}
             </section>
 
             <PlaceOrderDialog
@@ -612,14 +541,16 @@ export function PoliciesPage() {
                 }}
                 counterparty=""
                 fromAsset={editingOffer?.fromAsset ?? 0}
-                fromSymbol={editingOffer ? symbolOf(editingOffer.fromAsset) : ""}
+                fromSymbol={
+                    editingOffer ? symbolOf(editingOffer.fromAsset) : ""
+                }
                 fromPrecision={
                     editingOffer ? precisionOf(editingOffer.fromAsset) : 0
                 }
                 owedRaw="0"
                 assets={assets}
                 precisionOf={precisionOf}
-                policies={currency}
+                policies={fx.data ?? []}
                 editPolicy={editingOffer}
                 posterIsCreditor={editingOffer?.posterIsCreditor ?? false}
             />

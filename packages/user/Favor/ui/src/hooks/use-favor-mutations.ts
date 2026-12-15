@@ -1,17 +1,17 @@
-import { useCallback } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-
 import type { TokenSalePlan } from "@/hooks/use-token-swap-quote";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
+
 import { humanToRaw } from "@/lib/amount";
 import { FAVOR_SERVICE } from "@/lib/constants";
-import { favorAuthorized, type SettlementOpportunity } from "@/lib/graphql";
 import { favorErrorMessage } from "@/lib/favor-errors";
+import { type SettlementOpportunity, favorAuthorized } from "@/lib/graphql";
 import { forgetInviteToken } from "@/lib/invite";
 import { QueryKey } from "@/lib/query-keys";
 
-import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
-
 import { getCurrentUser, useCurrentUser } from "@shared/hooks/use-current-user";
+import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 import { supervisor } from "@shared/lib/supervisor";
 import { toast } from "@shared/shadcn/ui/sonner";
 
@@ -138,7 +138,7 @@ export function useSetBookAuth() {
             ]),
         onSuccess: () => {
             invalidate();
-            toast.success("Book-auth saved");
+            toast.success("Expense permission saved");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -151,7 +151,7 @@ export function useRemoveBookAuth() {
             favorCall("removeBookAuth", [p.creditor, p.assetId]),
         onSuccess: () => {
             invalidate();
-            toast.success("Book-auth removed");
+            toast.success("Expense permission removed");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -165,16 +165,10 @@ export function useBook() {
             assetId: number;
             amount: string;
             memo: string;
-        }) =>
-            favorCall("book", [
-                p.debtor,
-                p.assetId,
-                p.amount,
-                p.memo,
-            ]),
+        }) => favorCall("book", [p.debtor, p.assetId, p.amount, p.memo]),
         onSuccess: () => {
             invalidate();
-            toast.success("Expense booked");
+            toast.success("Expense recorded");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -195,9 +189,9 @@ export function useDeposit() {
                 p.amount,
                 p.requestId ?? 0,
             ]),
-        onSuccess: () => {
+        onSuccess: (_, { requestId }) => {
             invalidate();
-            toast.success("Deposit booked");
+            toast.success(requestId ? "Payment confirmed" : "Expense recorded");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -283,7 +277,9 @@ function useRefreshSettlement() {
     const { data: user } = useCurrentUser();
     return () => {
         invalidate();
-        return qc.invalidateQueries({ queryKey: QueryKey.nettingSettings(user) });
+        return qc.invalidateQueries({
+            queryKey: QueryKey.nettingSettings(user),
+        });
     };
 }
 
@@ -356,7 +352,7 @@ export function usePathPay() {
             ]),
         onSuccess: () => {
             invalidate();
-            toast.success("Transfer succeeded");
+            toast.success("Payment sent");
         },
         onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
@@ -425,8 +421,7 @@ export function usePayInvoice() {
             /** Raw units, the most the payer will be drawn. */
             maxSpend: string;
             requestId: number;
-        }) =>
-            favorCall("payInv", [p.route, p.maxSpend, p.requestId]),
+        }) => favorCall("payInv", [p.route, p.maxSpend, p.requestId]),
         onSuccess: () => {
             invalidate();
             toast.success("Invoice paid");
@@ -564,7 +559,7 @@ function validSwapQuote(q: SwapQuote, expectedIn: bigint, maxHops: number) {
     const positiveRaw = (s: string) =>
         typeof s === "string" &&
         /^[1-9]\d{0,19}$/.test(s) &&
-        BigInt(s) < (1n << 64n);
+        BigInt(s) < 1n << 64n;
     // Exact-in has no slippage: the output sum must also be the minimum.
     for (const part of [q, ...q.legs]) {
         if (
@@ -636,7 +631,12 @@ export function useQuoteSwap() {
                 ...q.legs.map((leg) => leg.expiresAt),
             );
             checkSwapExpiry(expiresAt);
-            return { ...q, fromAsset: p.fromAsset, toAsset: p.toAsset, expiresAt };
+            return {
+                ...q,
+                fromAsset: p.fromAsset,
+                toAsset: p.toAsset,
+                expiresAt,
+            };
         },
     });
 }
@@ -691,12 +691,7 @@ export function useSetForwardOffer() {
     });
 }
 
-export function useSetGlobalForwardOffer({
-    quiet = false,
-}: {
-    /** The caller shows its own success message. */
-    quiet?: boolean;
-} = {}) {
+export function useSetGlobalForwardOffer() {
     const invalidate = useInvalidateFavor();
     return useMutation({
         mutationFn: async (p: {
@@ -716,7 +711,7 @@ export function useSetGlobalForwardOffer({
         },
         onSuccess: () => {
             invalidate();
-            if (!quiet) toast.success("Forwarding saved");
+            toast.success("Forwarding saved");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -1163,11 +1158,16 @@ export function useDebitTokens() {
                 service: "tokens",
                 intf: "user",
                 method: "debit",
-                params: [p.tokenId, FAVOR_SERVICE, p.amount, "Claim from favor"],
+                params: [
+                    p.tokenId,
+                    FAVOR_SERVICE,
+                    p.amount,
+                    "Claim from favor",
+                ],
             }),
         onSuccess: () => {
             invalidate();
-            toast.success("Tokens debited to your wallet");
+            toast.success("Tokens claimed to your wallet");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -1406,16 +1406,34 @@ export function useSetRelay() {
             assetB: number;
             reserveA: string;
             reserveB: string;
+            feePpm: number;
         }) =>
             favorCall("setRelay", [
                 p.assetA,
                 p.assetB,
                 p.reserveA,
                 p.reserveB,
+                p.feePpm,
             ]),
         onSuccess: () => {
             invalidate();
             toast.success("Pool posted");
+        },
+        onError: (e: Error) => toast.error(e.message),
+    });
+}
+
+export function useSetRelayFee() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            assetA: number;
+            assetB: number;
+            feePpm: number;
+        }) => favorCall("setRelayFee", [p.assetA, p.assetB, p.feePpm]),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Swap fee updated");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -1442,6 +1460,7 @@ export function useSetTokenRelay() {
             tokenId: number;
             reserveFavor: string;
             reserveTokens: string;
+            feePpm: number;
         }) =>
             // The service debits this credit into `{sender}/{asset}/{token}`.
             withTokenCredit(
@@ -1457,11 +1476,28 @@ export function useSetTokenRelay() {
                         p.tokenId,
                         p.reserveFavor,
                         p.reserveTokens,
+                        p.feePpm,
                     ]),
             ),
         onSuccess: () => {
             invalidate();
             toast.success("Token pool posted");
+        },
+        onError: (e: Error) => toast.error(e.message),
+    });
+}
+
+export function useSetTokenRelayFee() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: async (p: {
+            assetId: number;
+            tokenId: number;
+            feePpm: number;
+        }) => favorCall("setTokenRelayFee", [p.assetId, p.tokenId, p.feePpm]),
+        onSuccess: () => {
+            invalidate();
+            toast.success("Swap fee updated");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -1530,9 +1566,13 @@ export function useTokenSale() {
             const message = favorErrorMessage(e.message);
             if (
                 plan.legs.length &&
-                /split pool no longer available|split favor below min_favor|insufficient path capacity|relay swap produced nothing|spread reduced amount to zero/i.test(message)
+                /split pool no longer available|split favor below min_favor|insufficient path capacity|relay swap produced nothing|spread reduced amount to zero/i.test(
+                    message,
+                )
             ) {
-                toast.error("The price or available credit changed. Review the new quote before swapping again.");
+                toast.error(
+                    "The price or available credit changed. Review the new quote before swapping again.",
+                );
                 return;
             }
             toast.error(message);
@@ -1567,4 +1607,3 @@ export function usePathCash() {
         onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
-

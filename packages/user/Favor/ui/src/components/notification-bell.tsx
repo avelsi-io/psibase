@@ -159,7 +159,7 @@ export function NotificationBell() {
                         className="w-full"
                         onClick={() => setOpen(false)}
                     >
-                        <Link to="/history">See history</Link>
+                        <Link to="/history">See all activity</Link>
                     </Button>
                 </div>
             </PopoverContent>

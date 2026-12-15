@@ -1,4 +1,4 @@
-import { formatRawAmount, humanToRaw } from "@/lib/amount";
+import { humanToRaw } from "@/lib/amount";
 import type {
     BookAuth,
     CreditLine,
@@ -156,13 +156,6 @@ export function drawableRaw(
     return room;
 }
 
-/**
- * The limit of a line extended to you, as text for the credit-line form, so
- * you can offer the same one back.
- */
-export function returnLineLimit(line: CreditLine, precision: number): string {
-    return formatRawAmount(line.limit, precision).replace(/,/g, "");
-}
 
 /** Currencies other than `selected` in which you have an open balance. */
 export function otherCurrenciesWithBalance(

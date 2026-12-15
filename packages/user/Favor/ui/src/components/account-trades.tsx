@@ -1,35 +1,92 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 
 import { formatExpiresAt } from "@/components/expires-at-picker";
+import { QueryError } from "@/components/query-error";
 import {
-    TakeTradeDialog,
     type TakeTrade,
+    TakeTradeDialog,
 } from "@/components/take-trade-dialog";
+
 import { useAssetMap } from "@/hooks/use-assets";
-import {
-    useCashQuotes,
-    usePosterFxOffers,
-} from "@/hooks/use-favor-data";
+import { useCashQuotes, usePosterFxOffers } from "@/hooks/use-favor-data";
 import { useTokenDisplayMap } from "@/hooks/use-token-display";
 import { displayAmount, formatFxToRate } from "@/lib/amount";
-
+import { QueryKey } from "@/lib/query-keys";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { Button } from "@shared/shadcn/ui/button";
-import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from "@shared/shadcn/ui/table";
 
-/**
- * Orders posted by this account, so another person can find them, and the
- * offers you have posted that apply to your debts with them. Renders nothing
- * when there is neither.
- */
+type Unit = { symbol: string; precision: number | undefined };
+
+function offerLabel(trade: TakeTrade) {
+    if (trade.kind === "cash") {
+        return trade.quote.isOut
+            ? "They buy IOUs with tokens"
+            : "They sell IOUs for tokens";
+    }
+    if (!trade.policy.posterIsCreditor) return "Convert balances they owe";
+    return trade.policy.rebookOnly
+        ? "Convert balances owed to them"
+        : "Public rate: convert balances owed to them or open a new trade";
+}
+
+function OfferRow({
+    trade,
+    from,
+    to,
+    onFill,
+}: {
+    trade: TakeTrade;
+    from: Unit;
+    to: Unit;
+    onFill?: (trade: TakeTrade) => void;
+}) {
+    const offer = trade.kind === "policy" ? trade.policy : trade.quote;
+    const label = offerLabel(trade);
+    const rate =
+        from.precision === undefined || to.precision === undefined
+            ? null
+            : formatFxToRate(offer.fxRate, from.precision, to.precision);
+
+    return (
+        <li className="space-y-1 py-3 tabular-nums">
+            <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                    <p className="font-medium">
+                        {rate === null
+                            ? `${from.symbol} → ${to.symbol} · Rate unavailable`
+                            : `1 ${from.symbol} → ${rate} ${to.symbol}`}
+                    </p>
+                    <p>{label}</p>
+                </div>
+                {onFill && (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-9"
+                        aria-label={`Fill ${from.symbol} to ${to.symbol} offer: ${label}`}
+                        onClick={() => onFill(trade)}
+                    >
+                        Fill
+                    </Button>
+                )}
+            </div>
+            <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                <span>
+                    Remaining: {displayAmount(offer.remaining)} {from.symbol}
+                </span>
+                <span>
+                    Flat fee: {displayAmount(offer.feeFixed)} {from.symbol}
+                </span>
+                <span>Expires: {formatExpiresAt(offer.expiresAt)}</span>
+            </div>
+        </li>
+    );
+}
+
 export function AccountTrades({
     account,
     display,
@@ -40,232 +97,137 @@ export function AccountTrades({
     /** Your own offers that apply here. `onEdit` opens them. */
     mine?: { key: string; text: string; onEdit?: () => void }[];
 }) {
-    const { data: user } = useCurrentUser();
-    const taker = user ?? "";
+    const client = useQueryClient();
+    const currentUser = useCurrentUser();
+    const taker = currentUser.data ?? "";
     const canTake =
         taker !== "" && taker.toLowerCase() !== account.trim().toLowerCase();
     const [take, setTake] = useState<TakeTrade | null>(null);
-    const { byId, symbolOf, precisionOf } = useAssetMap();
-    const {
-        data: policies = [],
-        isLoading: policiesLoading,
-        isError: policiesError,
-    } = usePosterFxOffers(account);
-    const {
-        data: quotes = [],
-        isLoading: quotesLoading,
-        isError: quotesError,
-    } = useCashQuotes(account);
+    const assets = useAssetMap();
+    const fx = usePosterFxOffers(account);
+    const cash = useCashQuotes(account);
+    const policies = fx.data ?? [];
+    const quotes = cash.data ?? [];
     const tokens = useTokenDisplayMap(quotes.map((q) => q.tokenId));
-    const loading = policiesLoading || quotesLoading;
-    const error = policiesError || quotesError;
-    const empty = policies.length === 0 && quotes.length === 0;
+    const posted = policies.length + quotes.length;
+    const count = mine.length + posted;
 
-    // Fees are rare, so they ride along in the price cell instead of taking a
-    // column of zeros.
-    const feeNote = (feeFixed: string, symbol: string) =>
-        Number(feeFixed || "0") !== 0 ? (
-            <div className="text-muted-foreground text-xs">
-                + {displayAmount(feeFixed)} {symbol} fee
-            </div>
+    const queries = posted ? [fx, cash, assets, currentUser] : [fx, cash];
+    const failed = queries.filter((query) => query.isError);
+    const error =
+        failed.length > 0 || tokens.failed.size > 0 ? (
+            <QueryError
+                what={count ? "some trade offer details" : "trade offers"}
+                onRetry={() => {
+                    for (const query of failed) void query.refetch();
+                    for (const id of tokens.failed) {
+                        void client.refetchQueries({
+                            queryKey: QueryKey.tokenPrecision(id),
+                            exact: true,
+                        });
+                    }
+                }}
+            />
         ) : null;
+    if (count === 0) return error;
 
-    if (loading) return null;
-    if (!error && empty && mine.length === 0) return null;
+    const asset = (id: number): Unit => ({
+        symbol: assets.symbolOf(id),
+        precision: assets.byId.get(id)?.precision,
+    });
+    const onFill = canTake ? setTake : undefined;
 
     return (
-        <section className="space-y-3">
-            <h2 className="text-sm font-medium">Trades with {display}</h2>
-            {mine.length > 0 ? (
-                <div className="space-y-1">
-                    <p className="text-muted-foreground text-sm">
-                        Your offers that apply here.
+        <section className="min-w-0 space-y-2">
+            {error}
+            <details className="group rounded-xl border text-sm [overflow-wrap:anywhere]">
+                <summary className="hover:bg-muted/40 cursor-pointer list-none rounded-xl px-4 py-3 [&::-webkit-details-marker]:hidden">
+                    <h2 className="flex items-center gap-2 font-semibold">
+                        Trade offers
+                        <span className="text-muted-foreground font-normal tabular-nums">
+                            ({count})
+                        </span>
+                        <ChevronDown
+                            aria-hidden
+                            className="text-muted-foreground ml-auto size-4 transition-transform group-open:rotate-180"
+                        />
+                    </h2>
+                </summary>
+                {(mine.length > 0 || policies.length > 0) && (
+                    <p className="text-muted-foreground px-4 pb-3">
+                        A conversion changes the currency of a balance. It isn’t
+                        a payment.
                     </p>
-                    <ul className="divide-y overflow-hidden rounded-md border text-sm">
-                        {mine.map((offer) => (
-                            <li
-                                key={offer.key}
-                                className="flex items-center justify-between gap-3 px-3 py-2"
-                            >
-                                <span>{offer.text}</span>
-                                {offer.onEdit ? (
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={offer.onEdit}
-                                    >
-                                        Edit
-                                    </Button>
-                                ) : null}
-                            </li>
-                        ))}
-                    </ul>
-                </div>
-            ) : null}
-            {!error && empty ? null : (
-                <p className="text-muted-foreground text-sm">
-                    {canTake
-                        ? `Orders ${display} has posted. Fill one to take it up.`
-                        : `Orders ${display} has posted.`}
-                </p>
-            )}
-            {error ? (
-                <p className="text-destructive text-sm">
-                    Couldn't load trades.
-                </p>
-            ) : empty ? null : (
-                <div className="overflow-x-auto rounded-md border">
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Type</TableHead>
-                                <TableHead>Pair</TableHead>
-                                <TableHead className="text-right">
-                                    Price
-                                </TableHead>
-                                <TableHead className="text-right">
-                                    Quantity
-                                </TableHead>
-                                <TableHead className="text-right">
-                                    Expires
-                                </TableHead>
-                                {canTake ? <TableHead /> : null}
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {policies.map((p) => (
-                                <TableRow
-                                    key={`${p.fromAsset}-${p.toAsset}-${p.posterIsCreditor ? 1 : 0}`}
+                )}
+                {mine.length > 0 && (
+                    <div className="border-t px-4 pt-3">
+                        <h3 className="text-muted-foreground text-xs font-medium">
+                            Your offers
+                        </h3>
+                        <ul className="divide-y">
+                            {mine.map((offer) => (
+                                <li
+                                    key={offer.key}
+                                    className="flex items-center justify-between gap-3 py-3"
                                 >
-                                    <TableCell
-                                        title={
-                                            !p.posterIsCreditor
-                                                ? "Settles debts they owe"
-                                                : p.rebookOnly
-                                                  ? "Settles debts owed to them"
-                                                  : "Debts owed to them, and new trades"
-                                        }
-                                    >
-                                        {!p.posterIsCreditor
-                                            ? "Repay"
-                                            : p.rebookOnly
-                                              ? "Convert"
-                                              : "Public"}
-                                    </TableCell>
-                                    <TableCell>
-                                        {symbolOf(p.fromAsset)} /{" "}
-                                        {symbolOf(p.toAsset)}
-                                    </TableCell>
-                                    <TableCell className="text-right font-mono">
-                                        {formatFxToRate(
-                                            p.fxRate,
-                                            precisionOf(p.fromAsset),
-                                            precisionOf(p.toAsset),
-                                        )}{" "}
-                                        {symbolOf(p.toAsset)}
-                                        {feeNote(
-                                            p.feeFixed,
-                                            symbolOf(p.fromAsset),
-                                        )}
-                                    </TableCell>
-                                    <TableCell className="text-right font-mono">
-                                        {displayAmount(p.remaining)}{" "}
-                                        {symbolOf(p.fromAsset)}
-                                    </TableCell>
-                                    <TableCell className="text-right text-sm">
-                                        {formatExpiresAt(p.expiresAt)}
-                                    </TableCell>
-                                    {canTake ? (
-                                        <TableCell className="text-right">
-                                            <Button
-                                                type="button"
-                                                variant="outline"
-                                                size="sm"
-                                                onClick={() =>
-                                                    setTake({
-                                                        kind: "policy",
-                                                        policy: p,
-                                                    })
-                                                }
-                                            >
-                                                Fill
-                                            </Button>
-                                        </TableCell>
-                                    ) : null}
-                                </TableRow>
-                            ))}
-                            {quotes.map((q) => {
-                                const favorPrec = byId.has(q.assetId)
-                                    ? precisionOf(q.assetId)
-                                    : undefined;
-                                const tokenPrec = tokens.precisionOf(q.tokenId);
-                                const tokenLabel = tokens.labelOf(q.tokenId);
-                                const favorLabel = symbolOf(q.assetId);
-                                const price =
-                                    favorPrec === undefined ||
-                                    tokenPrec === undefined
-                                        ? "…"
-                                        : q.isOut
-                                          ? `${formatFxToRate(q.fxRate, favorPrec, tokenPrec)} ${tokenLabel}`
-                                          : `${formatFxToRate(q.fxRate, tokenPrec, favorPrec)} ${favorLabel}`;
-                                return (
-                                    <TableRow
-                                        key={`cash-${q.isOut ? 1 : 0}-${q.assetId}-${q.tokenId}`}
-                                    >
-                                        <TableCell
-                                            title={
-                                                q.isOut
-                                                    ? "They buy IOUs with tokens"
-                                                    : "They sell IOUs for tokens"
-                                            }
+                                    <span className="min-w-0 tabular-nums">
+                                        {offer.text}
+                                    </span>
+                                    {offer.onEdit && (
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            className="min-h-11 sm:min-h-9"
+                                            aria-label={`Edit offer: ${offer.text}`}
+                                            onClick={offer.onEdit}
                                         >
-                                            {q.isOut ? "Buys IOU" : "Sells IOU"}
-                                        </TableCell>
-                                        <TableCell>
-                                            {q.isOut
-                                                ? `${favorLabel} / ${tokenLabel}`
-                                                : `${tokenLabel} / ${favorLabel}`}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono">
-                                            {price}
-                                            {feeNote(
-                                                q.feeFixed,
-                                                q.isOut ? favorLabel : tokenLabel,
-                                            )}
-                                        </TableCell>
-                                        <TableCell className="text-right font-mono">
-                                            {displayAmount(q.remaining)}{" "}
-                                            {q.isOut ? favorLabel : tokenLabel}
-                                        </TableCell>
-                                        <TableCell className="text-right text-sm">
-                                            {formatExpiresAt(q.expiresAt)}
-                                        </TableCell>
-                                        {canTake ? (
-                                            <TableCell className="text-right">
-                                                <Button
-                                                    type="button"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    onClick={() =>
-                                                        setTake({
-                                                            kind: "cash",
-                                                            quote: q,
-                                                        })
-                                                    }
-                                                >
-                                                    Fill
-                                                </Button>
-                                            </TableCell>
-                                        ) : null}
-                                    </TableRow>
+                                            Edit
+                                        </Button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
+                {posted > 0 && (
+                    <div className="border-t px-4 pt-3">
+                        <h3 className="text-muted-foreground text-xs font-medium">
+                            Posted by {display}
+                        </h3>
+                        <ul className="divide-y">
+                            {policies.map((policy) => (
+                                <OfferRow
+                                    key={`${policy.fromAsset}-${policy.toAsset}-${policy.posterIsCreditor}`}
+                                    trade={{ kind: "policy", policy }}
+                                    from={asset(policy.fromAsset)}
+                                    to={asset(policy.toAsset)}
+                                    onFill={onFill}
+                                />
+                            ))}
+                            {quotes.map((quote) => {
+                                const favor = asset(quote.assetId);
+                                const token = {
+                                    symbol: tokens.labelOf(quote.tokenId),
+                                    precision: tokens.precisionOf(
+                                        quote.tokenId,
+                                    ),
+                                };
+                                return (
+                                    <OfferRow
+                                        key={`cash-${quote.isOut}-${quote.assetId}-${quote.tokenId}`}
+                                        trade={{ kind: "cash", quote }}
+                                        from={quote.isOut ? favor : token}
+                                        to={quote.isOut ? token : favor}
+                                        onFill={onFill}
+                                    />
                                 );
                             })}
-                        </TableBody>
-                    </Table>
-                </div>
-            )}
-            {canTake ? (
+                        </ul>
+                    </div>
+                )}
+            </details>
+            {canTake && (
                 <TakeTradeDialog
                     trade={take}
                     taker={taker}
@@ -275,7 +237,7 @@ export function AccountTrades({
                         if (!open) setTake(null);
                     }}
                 />
-            ) : null}
+            )}
         </section>
     );
 }

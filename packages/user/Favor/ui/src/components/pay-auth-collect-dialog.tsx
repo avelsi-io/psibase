@@ -20,6 +20,12 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 
+function hasAmounts(quote: PathQuote) {
+    return [quote.amountIn, quote.amountOut].every(
+        (amount) => /^\d+$/.test(amount) && BigInt(amount) > 0n,
+    );
+}
+
 export function PayAuthCollectDialog({
     row,
     nowSec,
@@ -43,12 +49,14 @@ export function PayAuthCollectDialog({
     const [quote, setQuote] = useState<PathQuote | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [stoppedAfter, setStoppedAfter] = useState<number | null>(null);
+    const [busy, setBusy] = useState(false);
 
     const unpaid = row ? dueCount(row, nowSec) : 0;
     // The payer's run sends what delivers the amount, fees included, up to
     // max spend, so it needs an exact-out quote. The payee's run sends
     // exactly the amount, and the path's fees come out of what arrives.
     const asPayer = row !== null && user === row.payer;
+    const action = asPayer ? "Pay" : "Collect";
     const precision = row ? precisionOf(row.assetId) : 0;
     const symbol = row ? symbolOf(row.assetId) : "";
     const maxSpendRaw = row ? humanToRaw(row.maxSpend, precision) : 0n;
@@ -58,11 +66,11 @@ export function PayAuthCollectDialog({
     const overMaxSpend = (q: PathQuote) =>
         asPayer && BigInt(q.amountIn) > maxSpendRaw;
     const overMaxSpendMessage = (q: PathQuote) =>
-        `This path costs ${sendLabel(q)}, above your ${maxSpendLabel} max spend.`;
+        `This payment would cost ${sendLabel(q)}, above your ${maxSpendLabel} limit.`;
 
     useEffect(() => {
         // The quote mode depends on who is signed in.
-        if (!row || !user) {
+        if (!row || (user !== row.payer && user !== row.payee)) {
             setQuote(null);
             setError(null);
             setStoppedAfter(null);
@@ -76,14 +84,16 @@ export function PayAuthCollectDialog({
             {
                 fromAccount: row.payer,
                 toAccount: row.payee,
-                amount: displayAmount(row.amount),
+                amount: row.amount,
                 fromAsset: row.assetId,
                 toAsset: row.assetId,
                 exactOut: asPayer,
             },
             {
                 onSuccess: (next) => {
-                    if (!cancelled) setQuote(next);
+                    if (cancelled) return;
+                    if (hasAmounts(next)) setQuote(next);
+                    else setError("The payment amount is unavailable.");
                 },
                 onError: (e: Error) => {
                     if (!cancelled) setError(e.message);
@@ -98,7 +108,8 @@ export function PayAuthCollectDialog({
     }, [row?.id, row?.amount, row?.assetId, row?.payer, row?.payee, user]);
 
     const collect = async () => {
-        if (!row || !quote || unpaid < 1) return;
+        if (!row || !quote || unpaid < 1 || busy) return;
+        setBusy(true);
         setError(null);
         setStoppedAfter(null);
         let paid = 0;
@@ -107,11 +118,14 @@ export function PayAuthCollectDialog({
                 const next = await quotePath.mutateAsync({
                     fromAccount: row.payer,
                     toAccount: row.payee,
-                    amount: displayAmount(row.amount),
+                    amount: row.amount,
                     fromAsset: row.assetId,
                     toAsset: row.assetId,
                     exactOut: asPayer,
                 });
+                if (!hasAmounts(next)) {
+                    throw new Error("The payment amount is unavailable.");
+                }
                 if (overMaxSpend(next)) {
                     throw new Error(overMaxSpendMessage(next));
                 }
@@ -122,25 +136,37 @@ export function PayAuthCollectDialog({
         } catch (e) {
             setStoppedAfter(paid);
             setError(e instanceof Error ? e.message : "Payment failed");
+        } finally {
+            setBusy(false);
         }
     };
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-lg">
-                <DialogHeader>
-                    <DialogTitle>Collect repeating payment</DialogTitle>
+        <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
+            <DialogContent
+                className="grid-cols-1 p-4 [overflow-wrap:anywhere] sm:max-w-md sm:p-6"
+                showCloseButton={!busy}
+            >
+                <DialogHeader className="text-left">
+                    <DialogTitle className="pr-6">Repeating payment</DialogTitle>
                     <DialogDescription>
-                        {row
-                            ? `${displayAmount(row.amount)} ${symbolOf(row.assetId)} from ${label(row.payer)} to ${label(row.payee)}.`
-                            : "Collect a due period."}
+                        {row && (
+                            <>
+                                {displayAmount(row.amount)} {symbol}{" "}
+                                {asPayer
+                                    ? `to ${label(row.payee)}`
+                                    : `from ${label(row.payer)}`} per payment.
+                            </>
+                        )}
                     </DialogDescription>
                 </DialogHeader>
-                {row && unpaid > 1 ? (
-                    <p className="text-muted-foreground text-sm">
-                        {unpaid} periods are due. Collect pays them one at a
-                        time and stops if a payment fails.
+                {unpaid > 1 ? (
+                    <p className="text-sm">
+                        {unpaid} payments are due. They go through one at a time
+                        and stop if a payment fails.
                     </p>
+                ) : unpaid === 0 ? (
+                    <p className="text-sm">Nothing is due now.</p>
                 ) : null}
                 {quote && row && overMaxSpend(quote) ? (
                     <p className="text-destructive text-sm">
@@ -149,20 +175,22 @@ export function PayAuthCollectDialog({
                 ) : quote && row ? (
                     <p className="text-muted-foreground text-sm">
                         {quote.amountOut === quote.amountIn
-                            ? "No fees on this path."
+                            ? "No fees."
                             : asPayer
-                              ? `You send ${sendLabel(quote)}, fees included, within your ${maxSpendLabel} max spend.`
-                              : `You receive ${formatRawAmount(quote.amountOut, precision)} ${symbol} after path fees.`}{" "}
-                        A new quote is sealed for each period.
+                              ? `You send ${sendLabel(quote)} including fees. Your limit is ${maxSpendLabel}.`
+                              : `You receive ${formatRawAmount(quote.amountOut, precision)} ${symbol} after fees.`}{" "}
+                        Fees are checked again before each payment.
                     </p>
                 ) : null}
                 {quotePath.isPending && !quote && !error ? (
-                    <p className="text-muted-foreground text-sm">
-                        Finding a path…
+                    <p role="status" className="text-muted-foreground text-sm">
+                        Checking fees…
                     </p>
                 ) : null}
                 {error ? (
-                    <p className="text-destructive text-sm">{error}</p>
+                    <p role="alert" className="text-destructive text-sm">
+                        {error}
+                    </p>
                 ) : null}
                 {stoppedAfter !== null && stoppedAfter > 0 ? (
                     <p className="text-sm">
@@ -171,10 +199,11 @@ export function PayAuthCollectDialog({
                         went through.
                     </p>
                 ) : null}
-                <DialogFooter>
+                <DialogFooter className="*:min-h-11 sm:*:min-h-9">
                     <Button
                         type="button"
                         variant="outline"
+                        disabled={busy}
                         onClick={() => onOpenChange(false)}
                     >
                         Close
@@ -185,16 +214,16 @@ export function PayAuthCollectDialog({
                             !quote ||
                             overMaxSpend(quote) ||
                             unpaid < 1 ||
-                            run.isPending ||
+                            busy ||
                             !row
                         }
                         onClick={() => void collect()}
                     >
-                        {run.isPending
-                            ? "Collecting…"
+                        {busy
+                            ? "Processing…"
                             : unpaid > 1
-                              ? `Collect ${unpaid}`
-                              : "Collect"}
+                              ? `${action} all ${unpaid}`
+                              : action}
                     </Button>
                 </DialogFooter>
             </DialogContent>

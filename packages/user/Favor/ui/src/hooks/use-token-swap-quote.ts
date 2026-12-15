@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { humanToRaw, rawToFixed } from "@/lib/amount";
 import { NO_ROUTE_MESSAGE, favorErrorMessage } from "@/lib/favor-errors";
 import {
-    fetchTokenSwapPlan,
     type TokenSwapLeg,
     type TokenSwapPlanResult,
+    fetchTokenSwapPlan,
 } from "@/lib/graphql";
-import { tokenLabel } from "@/lib/token";
 
 /** Percent below the quote that still fills, for a pool that moves meanwhile. */
-const SLIPPAGE_PERCENT = 1n;
+export const SLIPPAGE_PERCENT = 1n;
+export const NO_REACHABLE_POOL = "No reachable pool for this swap";
 
 export type TokenSwapSide = "buy" | "sell";
 
@@ -60,7 +60,8 @@ export type TokenSalePlan = {
 // Exactly `precision` fraction digits: the chain rejects a longer fraction.
 const plain = (raw: bigint, precision: number) => rawToFixed(raw, precision);
 
-const floorForSlippage = (raw: bigint) => (raw * (100n - SLIPPAGE_PERCENT)) / 100n;
+const floorForSlippage = (raw: bigint) =>
+    (raw * (100n - SLIPPAGE_PERCENT)) / 100n;
 
 function validSale(
     plan: TokenSwapPlanResult,
@@ -79,12 +80,7 @@ function validSale(
             ? owner !== user && route === null && hopCount === 0
             : route !== null && hopCount > 0;
     }
-    if (
-        owner !== null ||
-        route !== null ||
-        hopCount !== 0 ||
-        legs.length < 2
-    ) {
+    if (owner !== null || route !== null || hopCount !== 0 || legs.length < 2) {
         return false;
     }
     // For a fixed pair each owner identifies one pool, excluding our own.
@@ -100,13 +96,13 @@ function validSale(
     return tokens === amountRaw && owed === BigInt(plan.owed);
 }
 
-function planErrorMessage(message: string, tokenId: number): string {
+function planErrorMessage(message: string): string {
     const text = favorErrorMessage(message);
-    if (/^no pool you can reach\b/i.test(text)) {
-        return `No pool swaps this IOU for ${tokenLabel(tokenId)}.`;
+    if (text === NO_ROUTE_MESSAGE || /^no pool you can reach\b/i.test(text)) {
+        return NO_REACHABLE_POOL;
     }
-    if (/^no pool can fill that many tokens/i.test(text)) {
-        return "No pool can fill that many tokens.";
+    if (/^no pool can fill\b/i.test(text)) {
+        return "No pool can fill this amount. Try a different amount.";
     }
     return text;
 }
@@ -149,7 +145,9 @@ export function useTokenSwapQuote(draft: {
         plan: TokenSwapPlan;
     } | null>(null);
     const [searching, setSearching] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<{ key: string; message: string } | null>(
+        null,
+    );
     const generation = useRef(0);
 
     useEffect(() => {
@@ -184,8 +182,17 @@ export function useTokenSwapQuote(draft: {
                 maxHops,
             );
             if (side === "buy") {
-                if (!found.route || found.owner !== null || found.legs.length) {
-                    throw new Error(NO_ROUTE_MESSAGE);
+                if (
+                    !found.route ||
+                    found.owner !== null ||
+                    found.legs.length ||
+                    found.hopCount < 1 ||
+                    found.hopCount > maxHops ||
+                    BigInt(found.amountIn) !== amountRaw ||
+                    BigInt(found.owed) < amountRaw ||
+                    (found.hopCount > 1 && BigInt(found.owed) !== amountRaw)
+                ) {
+                    throw new Error("Invalid swap quote. Try again.");
                 }
                 const tokensOut = BigInt(found.tokens);
                 return {
@@ -195,7 +202,10 @@ export function useTokenSwapQuote(draft: {
                     amountIn: found.amountIn,
                     owed: found.owed,
                     tokensOut: tokensOut.toString(),
-                    minTokens: plain(floorForSlippage(tokensOut), tokenPrecision),
+                    minTokens: plain(
+                        floorForSlippage(tokensOut),
+                        tokenPrecision,
+                    ),
                 };
             }
             if (!validSale(found, amountRaw, user)) {
@@ -229,12 +239,12 @@ export function useTokenSwapQuote(draft: {
                 .catch((e: unknown) => {
                     if (generation.current !== id) return;
                     setQuote(null);
-                    setError(
-                        planErrorMessage(
+                    setError({
+                        key,
+                        message: planErrorMessage(
                             e instanceof Error ? e.message : String(e),
-                            tokenId,
                         ),
-                    );
+                    });
                 })
                 .finally(() => {
                     if (generation.current === id) setSearching(false);
@@ -256,7 +266,7 @@ export function useTokenSwapQuote(draft: {
     return {
         plan: quote?.key === key ? quote.plan : null,
         searching,
-        error,
+        error: error?.key === key ? error.message : null,
         refresh: () => setRevision((n) => n + 1),
     };
 }

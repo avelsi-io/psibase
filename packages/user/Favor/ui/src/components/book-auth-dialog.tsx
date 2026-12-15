@@ -1,19 +1,7 @@
-import { useEffect } from "react";
-
-import { AssetField, ExpiresField } from "@/components/form-fields";
-import {
-    useRemoveBookAuth,
-    useSetBookAuth,
-} from "@/hooks/use-favor-mutations";
-import { displayAmount } from "@/lib/amount";
-import {
-    amountFieldValidator,
-    existingAccountValidators,
-    useAppForm,
-} from "@/lib/form";
 import type { Asset, BookAuth } from "@/lib/graphql";
 
-import { Button } from "@shared/shadcn/ui/button";
+import { useEffect } from "react";
+
 import {
     Dialog,
     DialogContent,
@@ -23,6 +11,16 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 
+import { AssetField, ExpiresField } from "@/components/form-fields";
+
+import { useRemoveBookAuth, useSetBookAuth } from "@/hooks/use-favor-mutations";
+import {
+    amountFieldValidator,
+    existingAccountValidators,
+    useAppForm,
+} from "@/lib/form";
+
+import { Button } from "@shared/shadcn/ui/button";
 
 export function BookAuthDialog({
     open,
@@ -49,7 +47,7 @@ export function BookAuthDialog({
         defaultValues: {
             creditor: "",
             assetId: undefined as number | undefined,
-            remaining: "100",
+            remaining: "",
             expiresAtSeconds: 0,
         },
         onSubmit: async ({ value }) => {
@@ -74,7 +72,7 @@ export function BookAuthDialog({
             form.reset({
                 creditor: existing.creditor,
                 assetId: existing.assetId,
-                remaining: displayAmount(existing.remaining),
+                remaining: existing.remaining,
 
                 expiresAtSeconds: existing.expiresAt,
             });
@@ -82,7 +80,7 @@ export function BookAuthDialog({
             form.reset({
                 creditor: prefill?.creditor ?? "",
                 assetId: prefill?.assetId,
-                remaining: "100",
+                remaining: "",
                 expiresAtSeconds: 0,
             });
         }
@@ -94,11 +92,13 @@ export function BookAuthDialog({
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
                     <DialogTitle>
-                        {existing ? "Edit book-auth" : "Let them book expenses"}
+                        {existing
+                            ? "Edit expense permission"
+                            : "Allow expenses"}
                     </DialogTitle>
                     <DialogDescription>
-                        Authorise party to approve deposits on your behalf up to
-                        this remaining budget.
+                        {lockedCreditor || "This person"} can record expenses
+                        you owe them up to this limit without asking you first.
                     </DialogDescription>
                 </DialogHeader>
                 <form
@@ -115,7 +115,7 @@ export function BookAuthDialog({
                             validators={existingAccountValidators()}
                             children={(field) => (
                                 <field.TextField
-                                    label="Who may book"
+                                    label="Who can record expenses?"
                                     placeholder="bob"
                                     required
                                 />
@@ -159,7 +159,7 @@ export function BookAuthDialog({
                                     }
                                     children={(field) => (
                                         <field.TextField
-                                            label="Remaining they may book"
+                                            label={`Remaining allowance${aid !== undefined ? ` (${assets.find((a) => a.id === aid)?.symbol ?? `#${aid}`})` : ""}`}
                                             inputMode="decimal"
                                             required
                                         />
@@ -178,7 +178,7 @@ export function BookAuthDialog({
                             />
                         )}
                     />
-                    <DialogFooter>
+                    <DialogFooter className="*:min-h-11 sm:*:min-h-9">
                         {existing ? (
                             <Button
                                 type="button"
@@ -197,9 +197,7 @@ export function BookAuthDialog({
                                     );
                                 }}
                             >
-                                {removeAuth.isPending
-                                    ? "Removing…"
-                                    : "Revoke"}
+                                {removeAuth.isPending ? "Removing…" : "Revoke"}
                             </Button>
                         ) : null}
                         <Button
@@ -214,7 +212,7 @@ export function BookAuthDialog({
                                 labels={
                                     existing
                                         ? ["Update", "Saving…"]
-                                        : ["Allow booking", "Saving…"]
+                                        : ["Allow expenses", "Saving…"]
                                 }
                                 loading={setAuth.isPending}
                             />

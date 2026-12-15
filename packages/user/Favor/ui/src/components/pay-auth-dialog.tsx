@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { defaultAssetId } from "@/components/asset-select";
+
 import { AssetField } from "@/components/form-fields";
 import { useSetPayAuth } from "@/hooks/use-favor-mutations";
 import { humanToRaw } from "@/lib/amount";
@@ -33,12 +33,14 @@ export function PayAuthDialog({
     open,
     onOpenChange,
     payee,
+    defaultAsset,
     assets,
     precisionOf,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     payee: string;
+    defaultAsset: number;
     assets: Asset[];
     precisionOf: (id: number) => number;
 }) {
@@ -116,7 +118,7 @@ export function PayAuthDialog({
         if (!open) return;
         setFormError(null);
         form.reset({
-            assetId: defaultAssetId(assets),
+            assetId: defaultAsset,
             amount: "",
             maxSpend: "",
             periodDays: 30,
@@ -125,13 +127,13 @@ export function PayAuthDialog({
         });
         // form.reset identity changes every render
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [open, payee, assets]);
+    }, [open, payee, defaultAsset]);
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="sm:max-w-md">
                 <DialogHeader>
-                    <DialogTitle>Repeating payment</DialogTitle>
+                    <DialogTitle>Schedule a payment</DialogTitle>
                     <DialogDescription>
                         Let {payee} collect this amount from you every period.
                         It is paid through your credit lines.
@@ -209,7 +211,7 @@ export function PayAuthDialog({
                                 }
                                 children={(field) => (
                                     <field.TextField
-                                        label="Max you can be drawn"
+                                        label="Most you’ll spend per payment"
                                         inputMode="decimal"
                                         placeholder="Same as the amount"
                                     />
@@ -218,10 +220,9 @@ export function PayAuthDialog({
                         )}
                     />
                     <p className="text-muted-foreground -mt-2 text-xs">
-                        Raise the max when hop fees make the draw larger than
-                        the amount they receive. {payee} can only collect
-                        through someone you have a line to or owe, so add a
-                        line (even a limit of 0) to a hub first.
+                        The limit includes any fees. Leave it blank to allow only
+                        payments without fees. {payee} can collect only through
+                        someone you’ve offered credit to or already owe.
                     </p>
 
                     <form.AppField

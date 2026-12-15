@@ -1,25 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Plus } from "lucide-react";
-
-import { AddAssetForm } from "@/components/add-asset-dialog";
-import { defaultAssetId } from "@/components/asset-select";
-
-import { useAccountGroups } from "@/hooks/use-account-groups";
-import { useActivityFeed } from "@/hooks/use-favor-data";
-import { currencyGlyph, formatRawAmount } from "@/lib/amount";
-import { tokenLabel } from "@/lib/token";
-import {
-    currencyMatches,
-    currencyNet,
-    currencyUsage,
-    precisionLabel,
-    splitCurrencyUsage,
-    type CurrencyUsage,
-} from "@/lib/currency-usage";
 import type { Asset } from "@/lib/graphql";
 
-import { cn } from "@shared/lib/utils";
-import { Button } from "@shared/shadcn/ui/button";
+import { Check, ChevronsUpDown, Plus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+
 import {
     Dialog,
     DialogContent,
@@ -27,6 +10,25 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
+
+import { AddAssetForm } from "@/components/add-asset-dialog";
+import { defaultAssetId } from "@/components/asset-select";
+
+import { useAccountGroups } from "@/hooks/use-account-groups";
+import { useActivityFeed } from "@/hooks/use-favor-data";
+import { currencyGlyph, formatRawAmount } from "@/lib/amount";
+import {
+    type CurrencyUsage,
+    currencyMatches,
+    currencyNet,
+    currencyUsage,
+    precisionLabel,
+    splitCurrencyUsage,
+} from "@/lib/currency-usage";
+import { tokenLabel } from "@/lib/token";
+
+import { cn } from "@shared/lib/utils";
+import { Button } from "@shared/shadcn/ui/button";
 import { Input } from "@shared/shadcn/ui/input";
 
 /** A token you can pick next to the IOUs. Tokens have an id, not a symbol. */
@@ -43,6 +45,8 @@ export function CurrencyPicker({
     tokenOptions,
     tokenId,
     onTokenId,
+    tokenDisabledReason,
+    pickerLabel,
     variant = "summary",
     disabled = false,
 }: {
@@ -54,6 +58,9 @@ export function CurrencyPicker({
     /** The chosen token. When set, no IOU is chosen. */
     tokenId?: number;
     onTokenId?: (id: number) => void;
+    /** Hide incompatible tokens and explain why, without changing the selection. */
+    tokenDisabledReason?: string;
+    pickerLabel?: string;
     /** `summary` is the accounts header. `field` matches a form control. `pill` sits in an amount row. */
     variant?: "summary" | "field" | "pill";
     disabled?: boolean;
@@ -72,8 +79,7 @@ export function CurrencyPicker({
     const fallbackId = useMemo(() => defaultAssetId(assets), [assets]);
     const valueInList =
         assetId !== undefined && assets.some((asset) => asset.id === assetId);
-    const shownId =
-        variant === "field" && !valueInList ? fallbackId : assetId;
+    const shownId = variant === "field" && !valueInList ? fallbackId : assetId;
     const pushedFallback = useRef<number | undefined>(undefined);
     const selectedToken =
         tokenId === undefined
@@ -87,13 +93,19 @@ export function CurrencyPicker({
         ? undefined
         : assets.find((asset) => asset.id === shownId);
     const needle = query.trim().toLowerCase();
-    const tokenRows = (tokenOptions ?? []).filter(
+    const availableTokens = tokenDisabledReason ? [] : (tokenOptions ?? []);
+    const tokenRows = availableTokens.filter(
         (option) =>
             !needle ||
             option.label.toLowerCase().includes(needle) ||
             String(option.id) === needle.replace(/^#/, ""),
     );
     const glyph = selected ? currencyGlyph(selected.symbol) : null;
+    const selection = selectedToken
+        ? selectedToken.label
+        : selected
+          ? `Currency, ${selected.symbol.toUpperCase()}, ${selected.description}`
+          : "Choose a currency";
     const usage = useMemo(
         () => currencyUsage(assets, savings, loans, events),
         [assets, savings, loans, events],
@@ -144,18 +156,15 @@ export function CurrencyPicker({
                 disabled={disabled}
                 className={
                     variant === "pill"
-                        ? "h-8 w-auto shrink-0 gap-1 px-2.5 font-normal"
+                        ? "ml-auto h-10 max-w-full gap-1 rounded-full px-3 font-normal"
                         : variant === "field"
                           ? "h-9 w-full justify-between px-3 font-normal"
                           : "h-auto w-full justify-between gap-3 px-3 py-2 text-left sm:w-56"
                 }
                 aria-haspopup="dialog"
+                aria-expanded={open}
                 aria-label={
-                    selectedToken
-                        ? `Token, ${selectedToken.label}`
-                        : selected
-                          ? `Currency, ${selected.symbol.toUpperCase()}, ${selected.description}`
-                          : "Choose a currency"
+                    pickerLabel ? `${pickerLabel}: ${selection}` : selection
                 }
                 onClick={() => setOpen(true)}
             >
@@ -171,6 +180,7 @@ export function CurrencyPicker({
                                 "truncate font-mono text-sm font-medium",
                                 variant === "pill" &&
                                     !selected &&
+                                    !selectedToken &&
                                     "text-muted-foreground italic",
                             )}
                         >
@@ -229,11 +239,12 @@ export function CurrencyPicker({
                         <>
                             <div className="flex items-start gap-3 pr-8">
                                 <DialogHeader className="min-w-0 flex-1">
-                                    <DialogTitle>Currency</DialogTitle>
+                                    <DialogTitle>
+                                        {pickerLabel ?? "Currency"}
+                                    </DialogTitle>
                                     <DialogDescription>
-                                        Currencies you hold, owe, or have a
-                                        line in come first. The rest have no
-                                        history on your account.
+                                        {tokenDisabledReason ??
+                                            "Currencies you hold, owe, or have a line in come first."}
                                     </DialogDescription>
                                 </DialogHeader>
                                 <Button
@@ -251,7 +262,11 @@ export function CurrencyPicker({
                                 onChange={(event) =>
                                     setQuery(event.target.value)
                                 }
-                                placeholder="Search name or description"
+                                placeholder={
+                                    availableTokens.length > 0
+                                        ? "Search currencies or token number"
+                                        : "Search name or description"
+                                }
                                 aria-label="Search currencies"
                             />
                             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
@@ -264,7 +279,9 @@ export function CurrencyPicker({
                                             title="Currencies"
                                             rows={filtered}
                                             selectedId={
-                                                selectedToken ? undefined : shownId
+                                                selectedToken
+                                                    ? undefined
+                                                    : shownId
                                             }
                                             onChoose={choose}
                                         />
@@ -285,7 +302,9 @@ export function CurrencyPicker({
                                             title="In use"
                                             rows={active}
                                             selectedId={
-                                                selectedToken ? undefined : shownId
+                                                selectedToken
+                                                    ? undefined
+                                                    : shownId
                                             }
                                             onChoose={choose}
                                         />
@@ -293,7 +312,9 @@ export function CurrencyPicker({
                                             title="No activity"
                                             rows={unused}
                                             selectedId={
-                                                selectedToken ? undefined : shownId
+                                                selectedToken
+                                                    ? undefined
+                                                    : shownId
                                             }
                                             onChoose={choose}
                                             quiet
@@ -326,7 +347,7 @@ function TokenSection({
     if (rows.length === 0) return null;
     return (
         <section>
-            <h3 className="text-muted-foreground mb-1.5 px-1 text-[10px] font-medium tracking-wide uppercase sm:text-xs">
+            <h3 className="text-muted-foreground mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wide sm:text-xs">
                 Tokens
                 <span className="ml-1.5 font-normal tabular-nums">
                     {rows.length}
@@ -340,7 +361,7 @@ function TokenSection({
                             <button
                                 type="button"
                                 className={cn(
-                                    "flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left",
+                                    "flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left",
                                     selected ? "bg-muted" : "hover:bg-muted/60",
                                 )}
                                 aria-pressed={selected}
@@ -350,9 +371,11 @@ function TokenSection({
                                     <span className="font-mono text-sm font-semibold tracking-tight">
                                         {row.label}
                                     </span>
-                                    <span className="text-muted-foreground mt-0.5 block text-xs leading-snug">
-                                        {row.detail}
-                                    </span>
+                                    {row.detail ? (
+                                        <span className="text-muted-foreground mt-0.5 block text-xs leading-snug">
+                                            {row.detail}
+                                        </span>
+                                    ) : null}
                                 </span>
                                 {selected ? (
                                     <Check
@@ -390,7 +413,7 @@ function CurrencySection({
     if (rows.length === 0) return null;
     return (
         <section>
-            <h3 className="text-muted-foreground mb-1.5 px-1 text-[10px] font-medium tracking-wide uppercase sm:text-xs">
+            <h3 className="text-muted-foreground mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wide sm:text-xs">
                 {title}
                 <span className="ml-1.5 font-normal tabular-nums">
                     {rows.length}
@@ -431,8 +454,7 @@ function CurrencyRow({
             : net > 0n
               ? `+${formatRawAmount(net.toString(), row.asset.precision)}`
               : formatRawAmount(net.toString(), row.asset.precision);
-    const description =
-        row.asset.description.trim() || "No description";
+    const description = row.asset.description.trim() || "No description";
     return (
         <button
             type="button"
@@ -444,7 +466,7 @@ function CurrencyRow({
             onClick={() => onChoose(row.asset.id)}
         >
             <span className="min-w-0 flex-1">
-                <span className="flex items-baseline justify-between gap-3">
+                <span className="flex flex-wrap items-baseline justify-between gap-x-3 [overflow-wrap:anywhere]">
                     <span
                         className={cn(
                             "font-mono text-sm font-semibold tracking-tight",

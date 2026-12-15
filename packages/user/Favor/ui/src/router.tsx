@@ -45,9 +45,13 @@ export const router = createBrowserRouter([
             },
             {
                 path: "payees",
+                element: <Navigate to="/accounts?view=all" replace />,
+            },
+            {
+                path: "settings",
                 lazy: async () => {
-                    const { PayeesPage } = await import("@/pages/payees");
-                    return { element: withGate(<PayeesPage />) };
+                    const { SettingsPage } = await import("@/pages/settings");
+                    return { element: withGate(<SettingsPage />) };
                 },
             },
             {

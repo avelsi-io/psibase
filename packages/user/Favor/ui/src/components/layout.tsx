@@ -1,7 +1,7 @@
-import { Link, Outlet, useLocation } from "react-router-dom";
+import { Link, Outlet, useMatch, useSearchParams } from "react-router-dom";
 
 import { AppSidebar } from "@/components/app-sidebar";
-import { ForwardNudge } from "@/components/forward-nudge";
+import { MobileNav } from "@/components/nav-main";
 import { NotificationBell } from "@/components/notification-bell";
 import { RoutingKeyBanner } from "@/components/routing-key-banner";
 
@@ -21,11 +21,12 @@ import {
 } from "@shared/shadcn/ui/sidebar";
 
 export const Layout = () => {
-    const { pathname } = useLocation();
-    const accountMatch = pathname.match(/^\/accounts\/([^/]+)$/);
-    const accountName = accountMatch
-        ? decodeURIComponent(accountMatch[1])
-        : null;
+    const accountName = useMatch("/accounts/:account")?.params.account;
+    const [params] = useSearchParams();
+    const view = params.get("view");
+    const back = new URLSearchParams();
+    if (view === "all" || view === "credit") back.set("view", view);
+    if (params.has("asset")) back.set("asset", params.get("asset")!);
 
     return (
         <SidebarProvider>
@@ -34,7 +35,7 @@ export const Layout = () => {
                 so a wide table widened the whole page instead of scrolling
                 in its own box. */}
             <SidebarInset className="min-w-0">
-                <header className="flex h-14 shrink-0 items-center gap-2 transition-[width,height] ease-linear sm:h-16 group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">
+                <header className="flex h-14 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12 sm:h-16">
                     <div className="flex items-center gap-2 px-3 sm:px-4">
                         <SidebarTrigger className="-ml-1" />
                         {/* A page's own heading names it. The trail only
@@ -51,7 +52,10 @@ export const Layout = () => {
                                         <BreadcrumbItem>
                                             <BreadcrumbLink asChild>
                                                 <Link
-                                                    to="/accounts"
+                                                    to={{
+                                                        pathname: "/accounts",
+                                                        search: back.toString(),
+                                                    }}
                                                     viewTransition
                                                 >
                                                     Accounts
@@ -73,12 +77,12 @@ export const Layout = () => {
                         <NotificationBell />
                     </div>
                 </header>
-                <div className="mx-auto flex w-full max-w-screen-xl flex-1 flex-col gap-4 p-3 sm:p-4">
+                <div className="mx-auto flex w-full max-w-screen-xl flex-1 flex-col gap-4 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:px-4 md:pb-4">
                     <RoutingKeyBanner />
                     <Outlet />
                 </div>
             </SidebarInset>
-            <ForwardNudge />
+            <MobileNav />
         </SidebarProvider>
     );
 };

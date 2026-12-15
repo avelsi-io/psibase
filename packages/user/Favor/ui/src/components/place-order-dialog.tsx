@@ -1,5 +1,3 @@
-import { useEffect, useState, type ComponentType } from "react";
-
 import {
     ArrowLeft,
     ArrowLeftRight,
@@ -7,20 +5,9 @@ import {
     Handshake,
     ReceiptText,
 } from "lucide-react";
+import { type ComponentType, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
-import { OfferRepayDialog } from "@/components/currency-deal-dialog";
-import {
-    SettleDebtPicker,
-    type Debt,
-} from "@/components/order-forms/settle-debt-picker";
-
-import { TokenOrderForm } from "@/components/order-forms/token-order-form";
-import { TwoWayRateForm } from "@/components/order-forms/two-way-rate-form";
-import { useAssetMap } from "@/hooks/use-assets";
-import { useFavorContacts } from "@/hooks/use-favor-contacts";
-import { useFxOffers } from "@/hooks/use-favor-data";
-
-import { Button } from "@shared/shadcn/ui/button";
 import {
     Dialog,
     DialogContent,
@@ -28,6 +15,20 @@ import {
     DialogHeader,
     DialogTitle,
 } from "@/components/ui/dialog";
+
+import { OfferRepayDialog } from "@/components/currency-deal-dialog";
+import {
+    type Debt,
+    SettleDebtPicker,
+} from "@/components/order-forms/settle-debt-picker";
+import { TokenOrderForm } from "@/components/order-forms/token-order-form";
+import { TwoWayRateForm } from "@/components/order-forms/two-way-rate-form";
+
+import { useAssetMap } from "@/hooks/use-assets";
+import { useFavorContacts } from "@/hooks/use-favor-contacts";
+import { useFxOffers } from "@/hooks/use-favor-data";
+
+import { Button } from "@shared/shadcn/ui/button";
 
 type Step = "choose" | "two-way" | "settle" | "token" | "claims";
 
@@ -39,39 +40,39 @@ const CHOICES: {
 }[] = [
     {
         step: "two-way",
-        title: "Offer a rate",
+        title: "Offer an IOU exchange rate",
         description:
-            "Swap between two IOUs at a rate you set, like AUD and USD. Both ways, or one way only.",
+            "Set a fixed price and a limit for one or both directions.",
         icon: ArrowLeftRight,
     },
 
     {
         step: "settle",
-        title: "Settle a debt in another asset",
+        title: "Convert a balance to another currency",
         description:
-            "Let someone pay what they owe you, or let yourself pay what you owe, in a different asset. Good for a quick deal.",
+            "Offer to convert a debt you owe or a balance owed to you.",
         icon: Handshake,
     },
     {
         step: "token",
         title: "Trade an IOU for tokens",
-        description: "Buy or sell an IOU for tokens.",
+        description:
+            "Buy or sell an IOU at a fixed price. Tokens move through your trading vault.",
         icon: Coins,
     },
     {
         step: "claims",
         title: "Buy claims",
         description:
-            "Offer to buy other people's claims on anyone, at a fee or a discount you set.",
+            "Buy the right to collect an IOU. You set the fee or discount.",
         icon: ReceiptText,
     },
 ];
 
 const TITLES: Record<Step, string> = {
-    choose: "Place an order",
-    "two-way": "Offer a rate",
-
-    settle: "Settle a debt",
+    choose: "Post a fixed offer",
+    "two-way": "Offer an IOU exchange rate",
+    settle: "Offer a conversion",
     token: "IOU for tokens",
     claims: "Buy claims",
 };
@@ -108,7 +109,7 @@ export function PlaceOrderDialog({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                className="text-muted-foreground -ml-2 w-fit gap-1.5"
+                                className="text-muted-foreground -ml-2 min-h-10 w-fit gap-1.5"
                                 onClick={() => setStep("choose")}
                             >
                                 <ArrowLeft className="size-4" />
@@ -117,10 +118,12 @@ export function PlaceOrderDialog({
                         ) : null}
                         <DialogTitle>{TITLES[step]}</DialogTitle>
                         <DialogDescription
-                            className={step === "choose" ? undefined : "sr-only"}
+                            className={
+                                step === "choose" ? undefined : "sr-only"
+                            }
                         >
                             {step === "choose"
-                                ? "What do you want to offer?"
+                                ? "Choose what people can trade with you at your price."
                                 : TITLES[step]}
                         </DialogDescription>
                     </DialogHeader>
@@ -159,13 +162,27 @@ export function PlaceOrderDialog({
                     ) : null}
 
                     {step === "two-way" ? (
-                        <TwoWayRateForm
-                            assets={assets}
-                            precisionOf={precisionOf}
-                            onDone={done}
-                        />
+                        <>
+                            <p className="text-muted-foreground text-sm">
+                                Direct trades don’t need forwarding. “Turn on
+                                forwarding” also enables other payments in those
+                                currencies, with no fee or expiry, and replaces
+                                expired terms. To choose your own terms, use{" "}
+                                <Link
+                                    to="/settings"
+                                    className="underline underline-offset-4"
+                                >
+                                    Settings
+                                </Link>
+                                .
+                            </p>
+                            <TwoWayRateForm
+                                assets={assets}
+                                precisionOf={precisionOf}
+                                onDone={done}
+                            />
+                        </>
                     ) : null}
-
 
                     {step === "settle" ? (
                         <SettleDebtPicker

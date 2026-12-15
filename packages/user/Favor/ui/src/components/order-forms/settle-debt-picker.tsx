@@ -1,6 +1,7 @@
+import { ChevronRight } from "lucide-react";
 import { useMemo } from "react";
 
-import { ChevronRight } from "lucide-react";
+import { QueryError } from "@/components/query-error";
 
 import { useAssetMap } from "@/hooks/use-assets";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
@@ -22,14 +23,12 @@ export type Debt = {
  * The debts you are part of, one row per person, asset and direction. Pick
  * one to offer a way to settle it in another asset.
  */
-export function SettleDebtPicker({
-    onPick,
-}: {
-    onPick: (debt: Debt) => void;
-}) {
+export function SettleDebtPicker({ onPick }: { onPick: (debt: Debt) => void }) {
     const { user, label } = useFavorContacts("/trade");
-    const { symbolOf, precisionOf } = useAssetMap();
-    const { data: obligations = [], isLoading, isError } = useObligations();
+    const currencies = useAssetMap();
+    const { symbolOf, precisionOf } = currencies;
+    const balances = useObligations();
+    const { data: obligations = [] } = balances;
 
     const debts = useMemo(() => {
         if (!user) return [];
@@ -68,15 +67,20 @@ export function SettleDebtPicker({
     return (
         <div className="grid gap-3">
             <p className="text-muted-foreground text-sm">
-                Offer to settle a debt in another asset, at your rate. Pick the
-                debt. For example, a friend who owes you 12 weetbix can turn
-                that into AUD.
+                Choose a balance to convert at your rate. This changes the
+                currency of the debt, not who owes whom.
             </p>
-            {isLoading ? (
-                <p className="text-muted-foreground text-sm">Loading debts…</p>
-            ) : isError ? (
-                <p className="text-destructive text-sm">
-                    Couldn't load your debts.
+            {currencies.isError || balances.isError ? (
+                <QueryError
+                    what="your balances"
+                    onRetry={() => {
+                        if (currencies.isError) void currencies.refetch();
+                        if (balances.isError) void balances.refetch();
+                    }}
+                />
+            ) : currencies.isPending || balances.isPending ? (
+                <p className="text-muted-foreground text-sm">
+                    Loading balances…
                 </p>
             ) : debts.length === 0 ? (
                 <p className="text-muted-foreground rounded-xl border border-dashed p-4 text-sm">

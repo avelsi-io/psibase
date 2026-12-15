@@ -27,8 +27,7 @@ export function NicknameContactField({
                 disabled={disabled}
             />
             <p className="text-muted-foreground text-xs">
-                If they aren't in your contacts yet, a nickname adds them to
-                Payees.
+                A nickname saves them to your contacts so you can find them in People.
             </p>
         </div>
     );

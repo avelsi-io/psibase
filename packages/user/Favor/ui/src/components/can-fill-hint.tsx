@@ -1,5 +1,7 @@
 import { CircleCheck, TriangleAlert } from "lucide-react";
 
+import { QueryError } from "@/components/query-error";
+
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useCreditLines, useObligations } from "@/hooks/use-favor-data";
 import { tokenBuyFillers, twoWayFillers } from "@/lib/fillers";
@@ -30,9 +32,8 @@ type Props =
  */
 export function CanFillHint(props: Props) {
     const { user, label } = useFavorContacts("/trade");
-    const { data: lines = [], isLoading, isError } = useCreditLines();
-    const { data: obligations = [], isLoading: debtsLoading } =
-        useObligations();
+    const credit = useCreditLines();
+    const balances = useObligations();
 
     if (props.kind === "token-sell") {
         return (
@@ -42,16 +43,33 @@ export function CanFillHint(props: Props) {
             </Note>
         );
     }
-    if (!user || isLoading || isError || debtsLoading) return null;
+    if (credit.isError || balances.isError) {
+        return (
+            <QueryError
+                what="your balances and credit lines"
+                onRetry={() => {
+                    if (credit.isError) void credit.refetch();
+                    if (balances.isError) void balances.refetch();
+                }}
+            />
+        );
+    }
+    if (!user || !credit.isSuccess || !balances.isSuccess) return null;
+    const lines = credit.data;
+    const obligations = balances.data;
 
     let accounts: string[] = [];
     let empty: string;
     if (props.kind === "two-way") {
         if (props.a === undefined || props.b === undefined) return null;
         if (props.a === props.b) return null;
-        accounts = twoWayFillers(lines, obligations, user, props.a, props.b).map(
-            (f) => f.account,
-        );
+        accounts = twoWayFillers(
+            lines,
+            obligations,
+            user,
+            props.a,
+            props.b,
+        ).map((f) => f.account);
         empty = `Nobody can fill this yet. It needs someone who owes you, or is owed by you, in ${props.symbols.a} or ${props.symbols.b}. Or a pair of credit lines: yours to them in one asset and theirs to you in the other.`;
     } else {
         if (props.asset === undefined) return null;

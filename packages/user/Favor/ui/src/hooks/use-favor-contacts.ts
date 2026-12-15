@@ -1,16 +1,16 @@
 import { useCallback, useMemo } from "react";
 
 import {
+    contactNickname,
     displayAccount,
     isSavedContact,
-    contactNickname,
 } from "@/lib/contacts";
 
 import { useContacts } from "@shared/hooks/use-contacts";
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useHasProfilesReadPermission } from "@shared/hooks/use-has-profiles-read-permission";
-import { type PluginCall } from "@shared/lib/plugins/lib/call-plugin-function";
 import { profiles } from "@shared/lib/plugins";
+import { type PluginCall } from "@shared/lib/plugins/lib/call-plugin-function";
 
 /** Profiles owns this. Favor has no contacts plugin, so the hosting-app default fails. */
 export const profilesReadPermission = profiles.api
@@ -19,11 +19,11 @@ export const profilesContactsGet = profiles.contacts.get;
 
 export function useFavorContacts(returnPath: string) {
     const { data: user } = useCurrentUser();
-    const { data: hasReadPermission, isPending: permissionPending } =
-        useHasProfilesReadPermission({
-            enabled: !!user,
-            call: profilesReadPermission,
-        });
+    const permission = useHasProfilesReadPermission({
+        enabled: !!user,
+        call: profilesReadPermission,
+    });
+    const hasReadPermission = !!permission.data;
     const contactsQuery = useContacts(
         user,
         {
@@ -33,8 +33,8 @@ export function useFavorContacts(returnPath: string) {
         { enabled: true, returnPath },
     );
     const contacts = useMemo(
-        () => contactsQuery.data ?? [],
-        [contactsQuery.data],
+        () => (hasReadPermission && contactsQuery.data) || [],
+        [hasReadPermission, contactsQuery.data],
     );
 
     const label = useCallback(
@@ -53,11 +53,17 @@ export function useFavorContacts(returnPath: string) {
     return {
         user,
         contacts,
-        hasReadPermission: !!hasReadPermission,
+        hasReadPermission,
         isLoading:
             !!user &&
-            (permissionPending ||
-                (!!hasReadPermission && contactsQuery.isLoading)),
+            (permission.isPending ||
+                (hasReadPermission && contactsQuery.isLoading)),
+        isError:
+            permission.isError || (hasReadPermission && contactsQuery.isError),
+        retry: () => {
+            if (permission.isError) void permission.refetch();
+            else if (hasReadPermission) void contactsQuery.refetch();
+        },
         label,
         nicknameOf,
         isContact,

@@ -1,28 +1,17 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 
 import NumberFlow from "@number-flow/react";
 
-import { isIsoCurrency, moneyFormatOptions, rawToNumber } from "@/lib/amount";
+import {
+    formatMoney,
+    isIsoCurrency,
+    moneyFormatOptions,
+    rawToNumber,
+} from "@/lib/amount";
 
 import { cn } from "@shared/lib/utils";
 
-/**
- * `NumberFlow` only animates when its value changes, never when it first
- * appears, so a figure that mounts with its final value just sits there. This
- * mounts it at 0 and sets the real value on the next frame, so it counts up
- * on first show and rolls on every later change. People who ask their system
- * for reduced motion get no animation, which `NumberFlow` handles itself.
- */
-function useRollIn(value: number): number {
-    const [shown, setShown] = useState(0);
-    useEffect(() => {
-        const frame = requestAnimationFrame(() => setShown(value));
-        return () => cancelAnimationFrame(frame);
-    }, [value]);
-    return shown;
-}
-
-/** A number that counts up when it appears and rolls when it changes. */
+/** Animate changes, never display a fictitious zero on first render. */
 export function RollNumber({
     value,
     format,
@@ -32,10 +21,9 @@ export function RollNumber({
     format: ComponentProps<typeof NumberFlow>["format"];
     className?: string;
 }) {
-    const shown = useRollIn(value);
     return (
         <NumberFlow
-            value={shown}
+            value={value}
             locales="en"
             format={format}
             className={className}
@@ -59,6 +47,19 @@ export function Money({
     symbol: string;
     className?: string;
 }) {
+    const text = formatMoney(raw, precision, symbol);
+    if (text.length > 11) {
+        return (
+            <span
+                className={cn(
+                    "text-sm tabular-nums [overflow-wrap:anywhere]",
+                    className,
+                )}
+            >
+                {text}
+            </span>
+        );
+    }
     return (
         <>
             <RollNumber

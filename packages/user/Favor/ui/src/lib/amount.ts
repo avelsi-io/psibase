@@ -156,6 +156,10 @@ export function moneyFormatOptions(symbol: string, precision: number): MoneyForm
 
 /** Header amount, with an ISO symbol when the code is a currency. */
 export function formatMoney(raw: bigint, precision: number, symbol: string): string {
+    // Avoid rounding a large ledger balance through a floating-point number.
+    if (raw >= 1_000_000_000_000_000n || raw <= -1_000_000_000_000_000n) {
+        return `${formatRawAmount(raw.toString(), precision)} ${symbol}`.trim();
+    }
     const text = new Intl.NumberFormat("en", moneyFormatOptions(symbol, precision)).format(
         rawToNumber(raw, precision),
     );

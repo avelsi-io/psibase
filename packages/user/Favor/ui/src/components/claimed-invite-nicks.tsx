@@ -60,8 +60,8 @@ export function ClaimedInviteNicks({
                             </CardTitle>
                             <CardDescription>
                                 {known
-                                    ? "They are in your balances."
-                                    : "Nickname them to add them to Payees. Skip if you do not need them as a contact."}
+                                    ? "They are already in your contacts."
+                                    : "Give them a nickname to save them in People, or skip for now."}
                             </CardDescription>
                         </CardHeader>
                         <CardContent className="space-y-3">

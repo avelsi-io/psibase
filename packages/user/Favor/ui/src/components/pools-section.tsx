@@ -1,11 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import type {
+    Asset,
+    FavorRelay,
+    ForwardOffer,
+    TokenRelay,
+} from "@/lib/graphql";
 
 import { useStore } from "@tanstack/react-form";
 import { Plus } from "lucide-react";
+import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle,
+} from "@/components/ui/dialog";
+
+import { ClaimToWallet } from "@/components/amount-row";
+import { BalanceLabel } from "@/components/balance-label";
+import { formatExpiresAt } from "@/components/expires-at-picker";
 import { AssetField } from "@/components/form-fields";
 import { PoolPriceFields } from "@/components/pool-price-fields";
 import { QueryError } from "@/components/query-error";
+
 import { useAssetMap } from "@/hooks/use-assets";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
@@ -16,44 +35,35 @@ import {
     useTokenRelays,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
-import { DEFAULT_FORWARD } from "@/hooks/use-enable-forwarding";
 import {
     useDebitTokens,
     useRemoveRelay,
     useRemoveTokenRelay,
-    useSetGlobalForwardOffer,
     useSetRelay,
+    useSetRelayFee,
     useSetTokenRelay,
+    useSetTokenRelayFee,
 } from "@/hooks/use-favor-mutations";
-import { liveGlobalForward } from "@/lib/account-groups";
 import { amountPlaceholder, displayAmount, humanToRaw } from "@/lib/amount";
-import { amountFieldValidator, useAppForm } from "@/lib/form";
-import type { Asset, FavorRelay, TokenRelay } from "@/lib/graphql";
+import { ppmToPercent } from "@/lib/constants";
+import {
+    MAX_HOP_FEE_PERCENT,
+    MAX_HOP_FEE_PPM,
+    MIN_PERCENT_STEP,
+    amountFieldValidator,
+    percentFieldValidator,
+    percentStringToPpm,
+    ppmToPercentInput,
+    useAppForm,
+} from "@/lib/form";
 import { tokenLabel, tokenPrecisionMessage } from "@/lib/token";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
-
 import { Button } from "@shared/shadcn/ui/button";
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogHeader,
-    DialogTitle,
-} from "@/components/ui/dialog";
-import { toast } from "@shared/shadcn/ui/sonner";
-import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from "@shared/shadcn/ui/table";
 
 function parseTokenId(raw: string): number | undefined {
     const n = Number(raw.trim());
-    if (!Number.isInteger(n) || n <= 0) return undefined;
+    if (!/^\d+$/.test(raw.trim()) || n <= 0 || n > 0xffffffff) return undefined;
     return n;
 }
 
@@ -72,6 +82,187 @@ function prefillAmount(amount: string, precision: number): string {
     return frac ? `${whole}.${frac}` : whole;
 }
 
+// Check the written decimal too: percentFieldValidator accepts exponents
+// and ignores trailing zeros beyond the fourth place.
+const validateFeeDecimal = amountFieldValidator(4);
+const validateFeePercent = percentFieldValidator(MAX_HOP_FEE_PERCENT);
+function validateSwapFee(field: { value: string }) {
+    if (validateFeeDecimal(field) || validateFeePercent(field)) {
+        return "Enter 0 to 99.9999, with up to 4 decimal places";
+    }
+}
+
+const swapFeeField = {
+    name: "feePct",
+    validators: { onChange: validateSwapFee, onSubmit: validateSwapFee },
+} as const;
+
+const swapFeeInput = {
+    label: "Swap fee (%)",
+    "aria-label": "Swap fee (%)",
+    inputMode: "decimal",
+    min: 0,
+    max: MAX_HOP_FEE_PERCENT,
+    step: MIN_PERCENT_STEP,
+    required: true,
+    description:
+        "Taken from what people send in either direction. You keep IOU fees as part of your claim.",
+} as const;
+
+const tokenFeeInput = {
+    ...swapFeeInput,
+    description: `${swapFeeInput.description} Favor credits token fees to your wallet or pending balance.`,
+};
+
+function swapFeePpm(percent: string) {
+    return percentStringToPpm(percent, MAX_HOP_FEE_PPM);
+}
+
+function PoolHeading({ pair, feePpm }: { pair: string; feePpm: number }) {
+    return (
+        <div className="flex flex-wrap items-baseline gap-x-3">
+            <h4 className="font-medium">{pair}</h4>
+            <span className="text-sm tabular-nums">
+                Swap fee: {ppmToPercent(feePpm)}
+            </span>
+        </div>
+    );
+}
+
+function feeText(offer: ForwardOffer, symbol: string) {
+    const percent = ppmToPercent(offer.feePercentPpm);
+    if (!/[1-9]/.test(offer.feeFixed)) return percent;
+    const fixed = `${displayAmount(offer.feeFixed)} ${symbol}`;
+    return offer.feePercentPpm ? `${percent} + ${fixed}` : fixed;
+}
+
+/** A pool never sets forwarding terms. IOU routes can use specific rules;
+ * the token exchange itself uses only the live currency-wide rule. */
+function PoolEarnings({
+    assetIds,
+    symbolOf,
+    token = false,
+    compact = false,
+}: {
+    assetIds: (number | undefined)[];
+    symbolOf: (id: number) => string;
+    token?: boolean;
+    compact?: boolean;
+}) {
+    const forwards = useForwardOffers();
+    const ids = [...new Set(assetIds.filter((id) => id !== undefined))];
+    if (!ids.length) return null;
+    if (forwards.isError) {
+        return (
+            <QueryError
+                what="your forwarding fees"
+                onRetry={() => void forwards.refetch()}
+            />
+        );
+    }
+    if (!forwards.isSuccess) {
+        return (
+            <p className="text-muted-foreground text-sm" role="status">
+                Checking forwarding fees…
+            </p>
+        );
+    }
+    const now = Math.floor(Date.now() / 1000);
+    return (
+        <div
+            className={
+                compact
+                    ? "text-sm"
+                    : "bg-muted/40 space-y-2 rounded-lg p-3 text-sm"
+            }
+        >
+            {!compact ? (
+                <>
+                    <h3 className="font-medium">Forwarding fees</h3>
+                    <p className="text-muted-foreground">
+                        {token
+                            ? "Your optional currency-wide fee is added to a direct buyer’s IOU cost and deducted from a seller’s IOU payout. Routed token delivery adds no forwarding fee."
+                            : "You keep the forwarding fee on the outgoing IOU. The pool can only pay out where you allow forwarding."}
+                    </p>
+                </>
+            ) : null}
+            <ul className="divide-y">
+                {ids.map((id) => {
+                    const symbol = symbolOf(id);
+                    const terms = forwards.data.filter(
+                        (offer) => offer.assetId === id,
+                    );
+                    const live = terms.filter(
+                        (offer) => !offer.expiresAt || offer.expiresAt >= now,
+                    );
+                    const global = live.find((offer) => offer.isGlobal);
+                    const off = terms.some((offer) => offer.isGlobal)
+                        ? "Expired"
+                        : "Off";
+                    const custom = token
+                        ? []
+                        : [
+                              ...new Set(
+                                  live
+                                      .filter((offer) => !offer.isGlobal)
+                                      .map((offer) => feeText(offer, symbol)),
+                              ),
+                          ];
+                    return (
+                        <li
+                            key={id}
+                            className="flex flex-wrap items-center justify-between gap-x-3 py-1"
+                        >
+                            <div className="min-w-0 [overflow-wrap:anywhere]">
+                                <p className="tabular-nums">
+                                    <span className="font-medium">
+                                        {token
+                                            ? `Currency-wide ${symbol} forwarding`
+                                            : `Forwarding ${symbol} out`}
+                                        :{" "}
+                                    </span>
+                                    {global ? (
+                                        <>
+                                            {feeText(global, symbol)}
+                                            {global.expiresAt
+                                                ? ` until ${formatExpiresAt(global.expiresAt)}`
+                                                : null}
+                                        </>
+                                    ) : token ? (
+                                        off
+                                    ) : custom.length ? (
+                                        "Custom rules only"
+                                    ) : (
+                                        `${off} — no ${symbol} payouts`
+                                    )}
+                                </p>
+                                {custom.length ? (
+                                    <p className="text-muted-foreground">
+                                        Custom forwarding fees take priority:{" "}
+                                        {custom.join("; ")}.
+                                    </p>
+                                ) : null}
+                            </div>
+                            <Link
+                                className="text-primary inline-flex min-h-10 items-center underline underline-offset-4"
+                                to={`/settings?asset=${id}`}
+                            >
+                                {global || custom.length ? "Manage" : "Set up"}{" "}
+                                {symbol} forwarding
+                            </Link>
+                        </li>
+                    );
+                })}
+            </ul>
+            {!compact ? (
+                <p className="text-muted-foreground">
+                    Pool changes don’t affect your forwarding settings.
+                </p>
+            ) : null}
+        </div>
+    );
+}
+
 function IouPoolForm({
     assets,
     symbolOf,
@@ -86,68 +277,34 @@ function IouPoolForm({
     onPosted: () => void;
 }) {
     const setRelay = useSetRelay();
-    const { data: user, isPending: userPending } = useCurrentUser();
-    const {
-        data: forwardOffers,
-        isLoading: forwardsLoading,
-        isError: forwardsError,
-        refetch: refetchForwards,
-    } = useForwardOffers();
-    const setForward = useSetGlobalForwardOffer({ quiet: true });
-    // A swap through this pool draws on you in the currency it pays out, which
-    // needs a live global forward, and the pool pays out either currency.
-    // useAppForm keeps the first onSubmit, so it reads these through a ref.
-    // `undefined` means the list has not loaded: that is not "already on".
-    const latest = useRef({ forwardOffers, setForward, symbolOf });
-    latest.current = { forwardOffers, setForward, symbolOf };
-    const forwardsKnown = forwardOffers !== undefined;
-    const withoutForwarding = (ids: number[]): number[] | null => {
-        const offers = latest.current.forwardOffers;
-        if (!offers) return null;
-        const nowSec = Math.floor(Date.now() / 1000);
-        return ids.filter((id) => !liveGlobalForward(offers, id, nowSec));
-    };
-    const turnOnForwarding = async (ids: number[]) => {
-        const missing = withoutForwarding(ids);
-        if (!missing) {
-            toast.error(
-                "Pool posted, but forwarding could not be checked. Swaps through your pool fail until you turn it on.",
-            );
-            return;
-        }
-        const { setForward, symbolOf } = latest.current;
-        const turnedOn: string[] = [];
-        for (const id of missing) {
-            const symbol = symbolOf(id).toUpperCase();
-            try {
-                await setForward.mutateAsync({
-                    assetId: id,
-                    ...DEFAULT_FORWARD,
-                });
-                turnedOn.push(symbol);
-            } catch {
-                toast.error(
-                    `Pool posted, but forwarding is off for ${symbol}. Swaps through your pool fail until you turn it on.`,
-                );
-            }
-        }
-        if (turnedOn.length > 0) {
-            toast.success(
-                `Forwarding is on for ${turnedOn.join(" and ")}, so swaps can pass through your pool. It starts with no fee.`,
-            );
-        }
+    const setFee = useSetRelayFee();
+    const { data: user } = useCurrentUser();
+    const [initial] = useState(() => ({
+        assetA: existing?.assetLo,
+        assetB: existing?.assetHi,
+        reserveA: existing
+            ? prefillAmount(existing.reserveLo, precisionOf(existing.assetLo))
+            : "",
+        reserveB: existing
+            ? prefillAmount(existing.reserveHi, precisionOf(existing.assetHi))
+            : "",
+        feePct: ppmToPercentInput(existing?.feePpm ?? 0),
+    }));
+    // Compare to the opening snapshot, not live reserves that may have moved
+    // during the edit. A change in decimal formatting isn't a reserve edit.
+    const changeFor = (values: typeof initial) => {
+        if (
+            !existing ||
+            prefillAmount(values.reserveA, precisionOf(existing.assetLo)) !==
+                initial.reserveA ||
+            prefillAmount(values.reserveB, precisionOf(existing.assetHi)) !==
+                initial.reserveB
+        )
+            return "pool";
+        return swapFeePpm(values.feePct) === existing.feePpm ? "none" : "fee";
     };
     const form = useAppForm({
-        defaultValues: {
-            assetA: existing?.assetLo as number | undefined,
-            assetB: existing?.assetHi as number | undefined,
-            reserveA: existing
-                ? prefillAmount(existing.reserveLo, precisionOf(existing.assetLo))
-                : "",
-            reserveB: existing
-                ? prefillAmount(existing.reserveHi, precisionOf(existing.assetHi))
-                : "",
-        },
+        defaultValues: initial,
         onSubmit: async ({ value }) => {
             if (
                 value.assetA === undefined ||
@@ -158,54 +315,29 @@ function IouPoolForm({
             ) {
                 return;
             }
-            if (!latest.current.forwardOffers) {
-                toast.error(
-                    "Could not check whether forwarding is on. Try again once it has loaded.",
-                );
-                return;
+            const change = changeFor(value);
+            if (change === "none") return;
+            const pool = {
+                assetA: value.assetA,
+                assetB: value.assetB,
+                feePpm: swapFeePpm(value.feePct),
+            };
+            if (change === "fee") {
+                await setFee.mutateAsync(pool);
+            } else {
+                await setRelay.mutateAsync({
+                    ...pool,
+                    reserveA: value.reserveA.trim(),
+                    reserveB: value.reserveB.trim(),
+                });
             }
-            await new Promise<void>((resolve, reject) => {
-                setRelay.mutate(
-                    {
-                        assetA: value.assetA!,
-                        assetB: value.assetB!,
-                        reserveA: value.reserveA.trim(),
-                        reserveB: value.reserveB.trim(),
-                    },
-                    {
-                        onSuccess: () => resolve(),
-                        onError: (e: Error) => reject(e),
-                    },
-                );
-            });
-            await turnOnForwarding([value.assetA, value.assetB]);
             onPosted();
         },
     });
 
-    useEffect(() => {
-        if (!existing) return;
-        form.reset({
-            assetA: existing.assetLo,
-            assetB: existing.assetHi,
-            reserveA: prefillAmount(
-                existing.reserveLo,
-                precisionOf(existing.assetLo),
-            ),
-            reserveB: prefillAmount(
-                existing.reserveHi,
-                precisionOf(existing.assetHi),
-            ),
-        });
-        // Prefill once per pool. form.reset identity is stable enough.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [existing?.assetLo, existing?.assetHi]);
-
-
-
     return (
         <form
-            className="grid gap-4"
+            className="grid min-w-0 grid-cols-1 gap-4 [&_button[type=submit]]:min-h-11"
             onSubmit={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -223,15 +355,12 @@ function IouPoolForm({
                         values.assetB !== undefined
                             ? precisionOf(values.assetB)
                             : 0;
-                    const forwardingOff = withoutForwarding(
-                        [values.assetA, values.assetB].filter(
-                            (id): id is number => id !== undefined,
-                        ),
-                    );
+
                     const assetsDiffer =
                         values.assetA !== undefined &&
                         values.assetB !== undefined &&
                         values.assetA !== values.assetB;
+                    const change = changeFor(values);
                     return (
                         <>
                             <div className="grid gap-4 sm:grid-cols-2">
@@ -266,7 +395,7 @@ function IouPoolForm({
                             </div>
                             {values.assetA !== undefined &&
                             values.assetA === values.assetB ? (
-                                <p className="text-sm text-destructive">
+                                <p className="text-destructive text-sm">
                                     Pick two different assets.
                                 </p>
                             ) : null}
@@ -285,11 +414,7 @@ function IouPoolForm({
                                 precisionB={precB}
                                 reserveA={values.reserveA}
                                 reserveB={values.reserveB}
-                                disabled={
-                                    values.assetA === undefined ||
-                                    values.assetB === undefined ||
-                                    values.assetA === values.assetB
-                                }
+                                disabled={!assetsDiffer}
                                 onReserves={(reserveA, reserveB) => {
                                     form.setFieldValue("reserveA", reserveA);
                                     form.setFieldValue("reserveB", reserveB);
@@ -347,56 +472,36 @@ function IouPoolForm({
                                     )}
                                 />
                             </div>
-                            {userPending || forwardsLoading ? (
-                                <p className="text-muted-foreground text-sm">
-                                    Checking whether forwarding is on…
-                                </p>
-                            ) : null}
-                            {!user && !userPending ? (
-                                <p className="text-muted-foreground text-sm">
-                                    Sign in to post a pool.
-                                </p>
-                            ) : null}
-                            {forwardsError && !forwardsKnown ? (
-                                <p className="text-destructive text-sm">
-                                    Could not check forwarding.{" "}
-                                    <button
-                                        type="button"
-                                        className="underline"
-                                        onClick={() => void refetchForwards()}
-                                    >
-                                        Retry
-                                    </button>
-                                </p>
-                            ) : null}
-                            {forwardingOff &&
-                            forwardingOff.length > 0 &&
-                            assetsDiffer ? (
-                                <p className="text-muted-foreground text-sm">
-                                    Swaps pass through you, so forwarding has to
-                                    be on in both currencies. It is off for{" "}
-                                    {forwardingOff
-                                        .map((id) => symbolOf(id).toUpperCase())
-                                        .join(" and ")}
-                                    . Posting turns it on with no fee.
-                                </p>
+                            <form.AppField {...swapFeeField}>
+                                {(field) => (
+                                    <field.TextField {...swapFeeInput} />
+                                )}
+                            </form.AppField>
+                            {assetsDiffer ? (
+                                <PoolEarnings
+                                    assetIds={[values.assetA, values.assetB]}
+                                    symbolOf={symbolOf}
+                                />
                             ) : null}
                             <form.AppForm>
                                 <form.SubmitButton
                                     labels={
                                         existing
-                                            ? ["Save", "Saving…"]
+                                            ? [
+                                                  change === "fee"
+                                                      ? "Save fee"
+                                                      : "Save",
+                                                  "Saving…",
+                                              ]
                                             : ["Post pool", "Posting…"]
                                     }
                                     loading={
-                                        setRelay.isPending ||
-                                        setForward.isPending
+                                        setRelay.isPending || setFee.isPending
                                     }
                                     disabled={
-                                        !forwardsKnown ||
-                                        values.assetA === undefined ||
-                                        values.assetB === undefined ||
-                                        values.assetA === values.assetB ||
+                                        !user ||
+                                        change === "none" ||
+                                        !assetsDiffer ||
                                         !values.reserveA.trim() ||
                                         !values.reserveB.trim()
                                     }
@@ -410,24 +515,54 @@ function IouPoolForm({
     );
 }
 
+function PendingTokenCredit({
+    tokenId,
+    claim,
+    disabled,
+}: {
+    tokenId: number;
+    claim: ReturnType<typeof useDebitTokens>;
+    disabled: boolean;
+}) {
+    const pending = usePendingTokenBalance(tokenId);
+    if (pending.isError) {
+        return (
+            <QueryError
+                what={`your pending ${tokenLabel(tokenId)} balance`}
+                onRetry={() => void pending.refetch()}
+            />
+        );
+    }
+    return (
+        <ClaimToWallet
+            amount={pending.data}
+            tokenId={tokenId}
+            claiming={claim.isPending && claim.variables.tokenId === tokenId}
+            disabled={disabled || claim.isPending || pending.isFetching}
+            onClaim={(amount) => claim.mutate({ tokenId, amount })}
+        />
+    );
+}
+
 function TokenPoolForm({
     assets,
     symbolOf,
     precisionOf,
+    pools,
     onPosted,
 }: {
     assets: Asset[];
+    pools: TokenRelay[];
     symbolOf: (id: number) => string;
     precisionOf: (id: number) => number;
     onPosted: () => void;
 }) {
     const setRelay = useSetTokenRelay();
-    // useAppForm keeps the first onSubmit. The ref is current when precision arrives.
+    // useAppForm keeps the first onSubmit. Re-check the current funding state
+    // before the mutation credits tokens from the wallet.
     const tokenState = useRef({
         tokenId: undefined as number | undefined,
-        precision: undefined as number | undefined,
-        pending: false,
-        failed: false,
+        canFund: false,
     });
     const form = useAppForm({
         defaultValues: {
@@ -435,6 +570,7 @@ function TokenPoolForm({
             tokenId: "",
             reserveFavor: "",
             reserveTokens: "",
+            feePct: "0",
         },
         onSubmit: async ({ value }) => {
             const tokenId = parseTokenId(value.tokenId);
@@ -442,80 +578,65 @@ function TokenPoolForm({
             if (
                 value.assetId === undefined ||
                 tokenId === undefined ||
-                state.precision === undefined ||
+                state.tokenId !== tokenId ||
+                !state.canFund ||
                 !value.reserveFavor.trim() ||
                 !value.reserveTokens.trim()
             ) {
                 return;
             }
-            await new Promise<void>((resolve, reject) => {
-                setRelay.mutate(
-                    {
-                        assetId: value.assetId!,
-                        tokenId,
-                        reserveFavor: value.reserveFavor.trim(),
-                        reserveTokens: value.reserveTokens.trim(),
-                    },
-                    {
-                        onSuccess: () => resolve(),
-                        onError: (e: Error) => reject(e),
-                    },
-                );
+            await setRelay.mutateAsync({
+                assetId: value.assetId,
+                tokenId,
+                reserveFavor: value.reserveFavor.trim(),
+                reserveTokens: value.reserveTokens.trim(),
+                feePpm: swapFeePpm(value.feePct),
             });
             onPosted();
         },
     });
+    const assetId = useStore(form.store, (s) => s.values.assetId);
     const tokenIdRaw = useStore(form.store, (s) => s.values.tokenId);
-    const reserveTokensRaw = useStore(form.store, (s) => s.values.reserveTokens);
+    const reserveTokensRaw = useStore(
+        form.store,
+        (s) => s.values.reserveTokens,
+    );
     const tokenId = parseTokenId(tokenIdRaw);
     const {
         precision: tokenPrecisions,
-        pending: tokenPending,
+
         failed: tokenFailed,
     } = useTokenPrecisionMap(tokenId === undefined ? [] : [tokenId]);
     const tokenPrecision =
         tokenId === undefined ? undefined : tokenPrecisions.get(tokenId);
-    tokenState.current = {
-        tokenId,
-        precision: tokenPrecision,
-        pending: tokenId !== undefined && tokenPending.has(tokenId),
-        failed: tokenId !== undefined && tokenFailed.has(tokenId),
-    };
-    // The reserve is taken from your wallet: the UI credits Favor from it, and
-    // the service moves that credit into the pool. It is not the cash vault.
-    const { data: walletBalance, isSuccess: walletReady } =
-        useWalletBalance(tokenId);
-    const { data: pendingBalance } = usePendingTokenBalance(tokenId);
+    const duplicate = pools.some(
+        (p) => p.assetId === assetId && p.tokenId === tokenId,
+    );
+    const wallet = useWalletBalance(tokenId);
     const debitTokens = useDebitTokens();
 
-    const tokenReserveError = ({
-        value,
-    }: {
-        value: string;
-    }): string | undefined => {
-        const state = tokenState.current;
-        if (state.tokenId === undefined) return undefined;
-        if (state.precision === undefined) {
-            return tokenPrecisionMessage(state.tokenId, state.failed);
-        }
-        const invalid = amountFieldValidator(state.precision, {
-            allowZero: false,
-        })({ value });
-        if (invalid) return invalid;
-        const have = walletBalance
-            ? humanToRaw(walletBalance, state.precision)
-            : 0n;
-        if (walletReady && humanToRaw(value, state.precision) > have) {
-            return have > 0n
-                ? `More than your balance (${displayAmount(walletBalance!)}).`
-                : `You have none of ${tokenLabel(state.tokenId)}.`;
-        }
-        return undefined;
-    };
+    // A claim changes the wallet without editing the amount. Don't leave a
+    // stale field error blocking a newly funded reserve.
+    const walletShort =
+        wallet.isSuccess &&
+        tokenPrecision !== undefined &&
+        humanToRaw(reserveTokensRaw, tokenPrecision) >
+            humanToRaw(wallet.data, tokenPrecision);
+    const canFund =
+        tokenPrecision !== undefined &&
+        wallet.isSuccess &&
+        !walletShort &&
+        !duplicate &&
+        !debitTokens.isPending;
+    tokenState.current = { tokenId, canFund };
+    const validateTokens =
+        tokenPrecision === undefined
+            ? undefined
+            : amountFieldValidator(tokenPrecision, { allowZero: false });
 
     return (
         <form
-            className="grid gap-4"
+            className="grid min-w-0 grid-cols-1 gap-4 [&_button[type=submit]]:min-h-11"
             onSubmit={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -529,10 +650,7 @@ function TokenPoolForm({
                         values.assetId !== undefined
                             ? precisionOf(values.assetId)
                             : 0;
-                    const reserveBlocked =
-                        tokenId !== undefined &&
-                        tokenReserveError({ value: reserveTokensRaw }) !==
-                            undefined;
+
                     return (
                         <>
                             <div className="grid gap-4 sm:grid-cols-2">
@@ -566,6 +684,16 @@ function TokenPoolForm({
                                     )}
                                 />
                             </div>
+                            {duplicate ? (
+                                <p
+                                    className="text-destructive text-sm"
+                                    role="status"
+                                >
+                                    You already have this pool. Edit its fee
+                                    while it’s open, or close it to change
+                                    reserves.
+                                </p>
+                            ) : null}
                             <PoolPriceFields
                                 symbolA={
                                     values.assetId !== undefined
@@ -610,7 +738,7 @@ function TokenPoolForm({
                                     }}
                                     children={(field) => (
                                         <field.TextField
-                                            label="IOU reserve"
+                                            label="Virtual IOU reserve"
                                             inputMode="decimal"
                                             placeholder={amountPlaceholder(
                                                 prec,
@@ -622,12 +750,12 @@ function TokenPoolForm({
                                 <form.AppField
                                     name="reserveTokens"
                                     validators={{
-                                        onChange: tokenReserveError,
-                                        onSubmit: tokenReserveError,
+                                        onChange: validateTokens,
+                                        onSubmit: validateTokens,
                                     }}
                                     children={(field) => (
                                         <field.TextField
-                                            label="Token reserve"
+                                            label="Tokens from wallet"
                                             inputMode="decimal"
                                             placeholder={
                                                 tokenPrecision === undefined
@@ -637,62 +765,51 @@ function TokenPoolForm({
                                                       )
                                             }
                                             rightLabel={
-                                                tokenId === undefined ||
-                                                tokenPrecision === undefined ||
-                                                !walletReady ? null : walletBalance &&
-                                                  humanToRaw(
-                                                      walletBalance,
-                                                      tokenPrecision,
-                                                  ) > 0n ? (
-                                                    <button
-                                                        type="button"
-                                                        className="text-muted-foreground hover:text-foreground cursor-pointer text-xs hover:underline"
-                                                        onClick={() =>
-                                                            form.setFieldValue(
-                                                                "reserveTokens",
-                                                                walletBalance,
-                                                            )
-                                                        }
-                                                    >
-                                                        Balance:{" "}
-                                                        {displayAmount(
-                                                            walletBalance,
-                                                        )}
-                                                    </button>
-                                                ) : (
-                                                    <span className="text-muted-foreground text-xs">
-                                                        Balance: 0
-                                                    </span>
-                                                )
+                                                <BalanceLabel
+                                                    balance={
+                                                        wallet.isSuccess
+                                                            ? wallet.data
+                                                            : undefined
+                                                    }
+                                                    precision={tokenPrecision}
+                                                    onUse={(amount) =>
+                                                        field.handleChange(
+                                                            amount,
+                                                        )
+                                                    }
+                                                />
                                             }
                                             required
                                         />
                                     )}
                                 />
                             </div>
-                            {tokenId !== undefined &&
-                            pendingBalance &&
-                            /[1-9]/.test(pendingBalance) ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    disabled={debitTokens.isPending || setRelay.isPending}
-                                    onClick={() =>
-                                        debitTokens.mutate({
-                                            tokenId,
-                                            amount: pendingBalance,
-                                        })
-                                    }
+                            {walletShort ? (
+                                <p
+                                    className="text-destructive text-sm"
+                                    role="status"
                                 >
-                                    {debitTokens.isPending
-                                        ? "Claiming…"
-                                        : `Claim ${displayAmount(pendingBalance)} ${tokenLabel(tokenId)} to wallet`}
-                                </Button>
+                                    The token reserve exceeds your wallet
+                                    balance.
+                                </p>
+                            ) : wallet.isError &&
+                              tokenPrecision !== undefined ? (
+                                <QueryError
+                                    what="your wallet balance"
+                                    onRetry={() => void wallet.refetch()}
+                                />
+                            ) : null}
+                            {tokenId !== undefined ? (
+                                <PendingTokenCredit
+                                    tokenId={tokenId}
+                                    claim={debitTokens}
+                                    disabled={setRelay.isPending}
+                                />
                             ) : null}
                             {tokenId !== undefined &&
                             tokenPrecision === undefined ? (
                                 <p
-                                    className="text-sm text-destructive"
+                                    className="text-destructive text-sm"
                                     role="status"
                                 >
                                     {tokenPrecisionMessage(
@@ -701,6 +818,16 @@ function TokenPoolForm({
                                     )}
                                 </p>
                             ) : null}
+                            <form.AppField {...swapFeeField}>
+                                {(field) => (
+                                    <field.TextField {...tokenFeeInput} />
+                                )}
+                            </form.AppField>
+                            <PoolEarnings
+                                assetIds={[values.assetId]}
+                                symbolOf={symbolOf}
+                                token
+                            />
                             <form.AppForm>
                                 <form.SubmitButton
                                     labels={["Post pool", "Posting…"]}
@@ -710,8 +837,7 @@ function TokenPoolForm({
                                         tokenId === undefined ||
                                         !values.reserveFavor.trim() ||
                                         !values.reserveTokens.trim() ||
-                                        debitTokens.isPending ||
-                                        reserveBlocked
+                                        !canFund
                                     }
                                 />
                             </form.AppForm>
@@ -737,10 +863,23 @@ function IouPools({
     precisionOf: (id: number) => number;
 }) {
     const removeRelay = useRemoveRelay();
+    const { confirm, confirmDialog } = useConfirm();
     const [editing, setEditing] = useState<FavorRelay | null>(null);
+    const remove = async (pool: FavorRelay) => {
+        const ok = await confirm({
+            title: `Remove your ${symbolOf(pool.assetLo)} / ${symbolOf(pool.assetHi)} pool?`,
+            description:
+                "This stops swaps through the pool. Balances and forwarding settings won’t change.",
+            confirmLabel: "Remove pool",
+            cancelLabel: "Keep pool",
+            destructive: true,
+        });
+        if (ok)
+            removeRelay.mutate({ assetA: pool.assetLo, assetB: pool.assetHi });
+    };
     return (
-        <section className="grid gap-3">
-            <h2 className="font-medium">IOU pools</h2>
+        <section className="grid min-w-0 gap-3">
+            <h3 className="font-medium">IOU pools</h3>
             {loading ? (
                 <p className="text-muted-foreground text-sm">Loading pools…</p>
             ) : mine.length === 0 ? (
@@ -748,66 +887,56 @@ function IouPools({
                     You have not posted an IOU pool.
                 </p>
             ) : (
-                <div className="overflow-x-auto rounded-md border">
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Pair</TableHead>
-                                <TableHead className="text-right">
-                                    Reserves
-                                </TableHead>
-                                <TableHead />
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {mine.map((row) => (
-                                <TableRow
-                                    key={poolKey(
-                                        row.owner,
-                                        row.assetLo,
-                                        row.assetHi,
-                                    )}
-                                >
-                                    <TableCell>
-                                        {symbolOf(row.assetLo)} /{" "}
+                <ul className="grid min-w-0 gap-3">
+                    {mine.map((row) => (
+                        <li
+                            key={poolKey(row.owner, row.assetLo, row.assetHi)}
+                            className="min-w-0 space-y-2 rounded-xl border p-4"
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="min-w-0 [overflow-wrap:anywhere]">
+                                    <PoolHeading
+                                        pair={`${symbolOf(row.assetLo)} / ${symbolOf(row.assetHi)}`}
+                                        feePpm={row.feePpm}
+                                    />
+                                    <p className="text-muted-foreground text-sm tabular-nums">
+                                        Virtual reserves:{" "}
+                                        {displayAmount(row.reserveLo)}{" "}
+                                        {symbolOf(row.assetLo)} ·{" "}
+                                        {displayAmount(row.reserveHi)}{" "}
                                         {symbolOf(row.assetHi)}
-                                    </TableCell>
-                                    <TableCell className="text-right font-mono text-sm">
-                                        {displayAmount(row.reserveLo)} /{" "}
-                                        {displayAmount(row.reserveHi)}
-                                    </TableCell>
-                                    <TableCell className="text-right">
-                                        <div className="flex justify-end gap-2">
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() => setEditing(row)}
-                                            >
-                                                Adjust
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                disabled={removeRelay.isPending}
-                                                onClick={() =>
-                                                    removeRelay.mutate({
-                                                        assetA: row.assetLo,
-                                                        assetB: row.assetHi,
-                                                    })
-                                                }
-                                            >
-                                                Remove
-                                            </Button>
-                                        </div>
-                                    </TableCell>
-                                </TableRow>
-                            ))}
-                        </TableBody>
-                    </Table>
-                </div>
+                                    </p>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        className="min-h-10 sm:min-h-9"
+                                        onClick={() => setEditing(row)}
+                                    >
+                                        Adjust
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        className="min-h-10 sm:min-h-9"
+                                        disabled={removeRelay.isPending}
+                                        onClick={() => void remove(row)}
+                                    >
+                                        Remove
+                                    </Button>
+                                </div>
+                            </div>
+                            <PoolEarnings
+                                assetIds={[row.assetLo, row.assetHi]}
+                                symbolOf={symbolOf}
+                                compact
+                            />
+                        </li>
+                    ))}
+                </ul>
             )}
+            {confirmDialog}
             <Dialog
                 open={editing !== null}
                 onOpenChange={(next) => {
@@ -818,9 +947,9 @@ function IouPools({
                     <DialogHeader className="pr-8">
                         <DialogTitle>Adjust pool</DialogTitle>
                         <DialogDescription>
-                            Change the reserves so the price matches the market.
-                            The pair stays the same. Saving replaces the
-                            reserves. It does not pay anyone.
+                            Changing just the fee keeps the current reserves.
+                            Editing the price or reserves replaces both reserves
+                            without moving funds.
                         </DialogDescription>
                     </DialogHeader>
                     {editing ? (
@@ -843,6 +972,51 @@ function IouPools({
     );
 }
 
+function TokenFeeForm({
+    pool,
+    onSaved,
+}: {
+    pool: TokenRelay;
+    onSaved: () => void;
+}) {
+    const setFee = useSetTokenRelayFee();
+    const form = useAppForm({
+        defaultValues: { feePct: ppmToPercentInput(pool.feePpm) },
+        onSubmit: async ({ value }) => {
+            const feePpm = swapFeePpm(value.feePct);
+            if (feePpm === pool.feePpm) return;
+            await setFee.mutateAsync({
+                assetId: pool.assetId,
+                tokenId: pool.tokenId,
+                feePpm,
+            });
+            onSaved();
+        },
+    });
+    const feePct = useStore(form.store, (s) => s.values.feePct);
+    return (
+        <form
+            className="grid gap-4 [&_button[type=submit]]:min-h-11"
+            onSubmit={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void form.handleSubmit();
+            }}
+        >
+            <form.AppField {...swapFeeField}>
+                {(field) => <field.TextField {...tokenFeeInput} />}
+            </form.AppField>
+            <form.AppForm>
+                <form.SubmitButton
+                    labels={["Save fee", "Saving…"]}
+                    loading={setFee.isPending}
+                    disabled={swapFeePpm(feePct) === pool.feePpm}
+                />
+            </form.AppForm>
+        </form>
+    );
+}
+
 function TokenPools({
     pools,
     loading,
@@ -854,6 +1028,13 @@ function TokenPools({
 }) {
     const removeRelay = useRemoveTokenRelay();
     const { confirm, confirmDialog } = useConfirm();
+    const [editing, setEditing] = useState<TokenRelay | null>(null);
+    const claim = useDebitTokens();
+    // Pending credits from Favor are per token, not per pool. A close can
+    // leave a credit even after the last pool for that token disappears.
+    const pendingTokenIds = new Set(pools.map((pool) => pool.tokenId));
+    if (removeRelay.isSuccess)
+        pendingTokenIds.add(removeRelay.variables.tokenId);
     const pair = (pool: TokenRelay) =>
         `${symbolOf(pool.assetId)} / ${tokenLabel(pool.tokenId)}`;
 
@@ -861,7 +1042,7 @@ function TokenPools({
         const ok = await confirm({
             title: `Close your ${pair(pool)} pool?`,
             description:
-                "All remaining tokens will be credited back to you. Outstanding claims will not change.",
+                "You’ll get the tokens left after swaps, which may differ from what you put in. Claim them to your wallet if they’re pending. Outstanding IOUs won’t change.",
             confirmLabel: "Close pool",
             cancelLabel: "Keep pool",
             destructive: true,
@@ -871,8 +1052,16 @@ function TokenPools({
     };
 
     return (
-        <section className="grid gap-3">
-            <h2 className="font-medium">Your token pools</h2>
+        <section className="grid min-w-0 gap-3">
+            <h3 className="font-medium">Token pools</h3>
+            {Array.from(pendingTokenIds, (tokenId) => (
+                <PendingTokenCredit
+                    key={tokenId}
+                    tokenId={tokenId}
+                    claim={claim}
+                    disabled={removeRelay.isPending}
+                />
+            ))}
             {loading ? (
                 <p className="text-muted-foreground text-sm">Loading pools…</p>
             ) : pools.length === 0 ? (
@@ -882,7 +1071,8 @@ function TokenPools({
             ) : (
                 <>
                     <p className="text-muted-foreground text-sm">
-                        To resize a pool, close it and repost it with new reserves.
+                        Edit fees or claim pending credits without closing a
+                        pool. To change reserves, close and repost.
                     </p>
                     <ul className="grid gap-3">
                         {pools.map((pool) => (
@@ -892,31 +1082,81 @@ function TokenPools({
                                     pool.assetId,
                                     pool.tokenId,
                                 )}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3"
+                                className="min-w-0 space-y-2 rounded-xl border p-4"
                             >
-                                <div className="min-w-0">
-                                    <p className="font-medium">{pair(pool)}</p>
-                                    <p className="text-muted-foreground font-mono text-xs">
-                                        {displayAmount(pool.reserveFavor)}{" "}
-                                        {symbolOf(pool.assetId)} ·{" "}
-                                        {displayAmount(pool.tokenReserve)} tokens
-                                    </p>
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                                        <PoolHeading
+                                            pair={pair(pool)}
+                                            feePpm={pool.feePpm}
+                                        />
+                                        <p className="text-muted-foreground text-sm tabular-nums">
+                                            Virtual:{" "}
+                                            {displayAmount(pool.reserveFavor)}{" "}
+                                            {symbolOf(pool.assetId)} · Held:{" "}
+                                            {displayAmount(pool.tokenReserve)}{" "}
+                                            {tokenLabel(pool.tokenId)}
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        <Button
+                                            type="button"
+                                            className="min-h-10 sm:min-h-9"
+                                            variant="outline"
+                                            disabled={removeRelay.isPending}
+                                            onClick={() => setEditing(pool)}
+                                        >
+                                            Edit fee
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            className="min-h-10 sm:min-h-9"
+                                            variant="outline"
+                                            disabled={
+                                                removeRelay.isPending ||
+                                                claim.isPending
+                                            }
+                                            onClick={() => void closePool(pool)}
+                                        >
+                                            Close pool
+                                        </Button>
+                                    </div>
                                 </div>
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={removeRelay.isPending}
-                                    onClick={() => void closePool(pool)}
-                                >
-                                    Close pool
-                                </Button>
+                                <PoolEarnings
+                                    assetIds={[pool.assetId]}
+                                    symbolOf={symbolOf}
+                                    token
+                                    compact
+                                />
                             </li>
                         ))}
                     </ul>
                 </>
             )}
             {confirmDialog}
+            <Dialog
+                open={editing !== null}
+                onOpenChange={(next) => {
+                    if (!next) setEditing(null);
+                }}
+            >
+                {editing ? (
+                    <DialogContent className="w-[calc(100vw-1.5rem)] sm:max-w-md">
+                        <DialogHeader className="pr-8">
+                            <DialogTitle>Edit swap fee</DialogTitle>
+                            <DialogDescription>
+                                Your {pair(editing)} pool stays open. Changing
+                                the fee doesn’t move tokens or change
+                                forwarding.
+                            </DialogDescription>
+                        </DialogHeader>
+                        <TokenFeeForm
+                            pool={editing}
+                            onSaved={() => setEditing(null)}
+                        />
+                    </DialogContent>
+                ) : null}
+            </Dialog>
         </section>
     );
 }
@@ -929,7 +1169,7 @@ export function PoolsSection() {
         isLoading: relaysLoading,
         isError: relaysError,
         refetch: refetchRelays,
-    } = useFavorRelays();
+    } = useFavorRelays(user ?? null);
     const {
         data: tokenRelays = [],
         isLoading: tokenLoading,
@@ -941,28 +1181,26 @@ export function PoolsSection() {
     const mine = relays.filter((row) => row.owner === user);
 
     return (
-        <section id="pools" className="scroll-mt-4 space-y-8">
-            <div className="flex items-end justify-between gap-3">
-                <div className="min-w-0">
-                    <h2 className="text-base font-semibold tracking-tight sm:text-lg">
+        <section id="pools" className="scroll-mt-4 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 basis-64">
+                    <h2 className="text-lg font-semibold tracking-tight">
                         Pools
                     </h2>
                     <p className="text-muted-foreground text-sm">
-                        Post a pool to price the swaps you forward. Pools have
-                        no fee of their own.
+                        Set reserves and a swap fee for each pool. The price
+                        changes as people swap.
                     </p>
                 </div>
                 <Button
                     type="button"
-                    size="icon"
-                    className="size-11 shrink-0 rounded-full bg-emerald-700 text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 sm:size-9"
-                    aria-label="Post a pool"
+                    className="min-h-11 sm:min-h-9"
                     onClick={() => {
                         setKind("iou");
                         setOpen(true);
                     }}
                 >
-                    <Plus className="size-5" />
+                    <Plus aria-hidden /> Post a pool
                 </Button>
             </div>
             {relaysError || tokenError ? (
@@ -974,55 +1212,61 @@ export function PoolsSection() {
                     }}
                 />
             ) : null}
-            <IouPools
-                mine={mine}
-                loading={relaysLoading}
-                assets={assets}
-                symbolOf={symbolOf}
-                precisionOf={precisionOf}
-            />
-            <TokenPools
-                pools={tokenRelays}
-                loading={tokenLoading}
-                symbolOf={symbolOf}
-            />
+            {!relaysError ? (
+                <IouPools
+                    mine={mine}
+                    loading={relaysLoading}
+                    assets={assets}
+                    symbolOf={symbolOf}
+                    precisionOf={precisionOf}
+                />
+            ) : null}
+            {!tokenError ? (
+                <TokenPools
+                    pools={tokenRelays}
+                    loading={tokenLoading}
+                    symbolOf={symbolOf}
+                />
+            ) : null}
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
                     <DialogHeader className="pr-8">
                         <DialogTitle>Post a pool</DialogTitle>
                         {kind === "iou" ? (
                             <DialogDescription>
-                                Type a market price and the other reserve follows.
-                                You can also type both reserves. Posting creates
-                                no debt. A payment you forward pays your forwarding fee.
+                                Both reserves are virtual. Posting creates no
+                                debt. Swaps can change what you owe and what
+                                you’re owed. Posting again replaces both
+                                reserves and the swap fee. You can’t also post a
+                                public fixed rate for this pair.
                             </DialogDescription>
                         ) : (
                             <DialogDescription>
-                                The IOU reserve is virtual. You fund the token
-                                reserve from your wallet. Others can post their
-                                own pools for the same pair. A direct swap with
-                                you pays your forwarding fee on that IOU. A
-                                payment that only delivers the tokens does not
-                                pay it again.
+                                The IOU reserve sets the price. Tokens move from
+                                your wallet into this pool, not your trading
+                                vault. When people sell tokens to the pool, you
+                                can owe them IOUs.
                             </DialogDescription>
                         )}
                     </DialogHeader>
-                    <div className="flex gap-2">
+                    <div className="grid grid-cols-2 gap-2">
                         <Button
                             type="button"
+                            className="min-h-10"
                             variant={kind === "iou" ? "default" : "outline"}
                             aria-pressed={kind === "iou"}
                             onClick={() => setKind("iou")}
                         >
-                            IOU
+                            Two IOUs
                         </Button>
                         <Button
                             type="button"
+                            className="min-h-10"
                             variant={kind === "token" ? "default" : "outline"}
                             aria-pressed={kind === "token"}
                             onClick={() => setKind("token")}
                         >
-                            Token
+                            IOU + token
                         </Button>
                     </div>
                     {kind === "iou" ? (
@@ -1034,6 +1278,7 @@ export function PoolsSection() {
                         />
                     ) : (
                         <TokenPoolForm
+                            pools={tokenRelays}
                             assets={assets}
                             symbolOf={symbolOf}
                             precisionOf={precisionOf}

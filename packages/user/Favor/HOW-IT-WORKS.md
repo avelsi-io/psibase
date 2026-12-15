@@ -29,44 +29,32 @@ The rest of Favor is machinery around that:
 | **FX offer** | Posted from→to FX quote. Path pay uses it only to **size** the next hop. `convert` actually rebooks. |
 | **Request** | Invoice or please-book. Consent around who may write or pull. |
 
-Alice paying Carol $1 via Bob:
+Alice uses **Send** to pay Carol $1. Suppose everyone starts even and Favor finds a fee-free path through Bob:
 
-1. Alice draws on Bob → Alice owes Bob $1.
-2. Bob forwards to Carol (Bob has a live path-forward offer; Carol lined Bob, **or** Bob already owes Carol) → Bob owes Carol $1.
+1. Alice draws on Bob’s line → Alice owes Bob $1.
+2. Bob’s live path-forward offer allows forwarding to Carol. He draws on Carol’s line → Bob owes Carol $1.
 
 Carol is paid because she holds a claim. Bob is the middle book.
 
-If Carol later pays Alice $1 the same way, those two claims **auto-net** to zero. Carol does **not** need Bob to have lined her, and Alice does not need to have lined Bob, as long as the reverse obligations are still there.
+If Bob also allows fee-free forwarding to Alice, Carol can send Alice $1 back through Bob. Those two claims **auto-net** to zero. Carol does **not** need Bob to have lined her, and Alice does not need to have lined Bob, as long as the reverse obligations are still there.
 
 ---
 
 ## Stories
 
+The routes below assume enough capacity and that each intermediary has explicitly agreed to forward for free. Offering credit alone never enables forwarding.
+
 ### 1. Alice and Bob (direct friends)
 
 They split dinners, petrol, concert tickets. No one else is involved.
 
-**Bob pays the whole dinner, $60.** Alice’s share is $30.
+**Bob pays the whole dinner, $60.** Alice opens Bob’s page and chooses **Record** for her $30 share. That’s a **deposit**: Alice owes Bob $30. No credit line needed.
 
-Alice records it. Favor writes:
+**Next week Alice pays $40 for both of them.** Bob uses **Record** for his $20 share. Favor **nets** that $20 against the $30. Now Alice owes Bob $10.
 
-> Alice owes Bob $30.
+**Alice hands Bob $10 in cash.** Bob received the cash, so **Bob** uses **Record** on Alice’s page. Alternatively, Alice chooses **I already paid** on Bob’s page and Bob chooses **Requests → Incoming → Review → Confirm**. The request alone doesn’t change their balance. Either way, one $10 deposit leaves them even.
 
-That’s a **deposit**: real life happened (Bob paid the restaurant), and the book remembers.
-
-**Next week Alice pays for both of them, $40.** Bob’s share is $20.
-
-Bob records it:
-
-> Bob owes Alice $20.
-
-Favor sees both claims and **nets**. Now Alice only owes Bob $10.
-
-That’s Splitwise. Deposit when someone covers you. The book shrinks by itself.
-
-To “pay it off” in cash, Alice hands Bob $10 and records that she received $10 of value from him — the last claim nets away. They’re even.
-
-No paths. No middle people. Just two friends and the notebook.
+**Send** would do the opposite here. A direct send first reduces what the recipient owes you. Any extra increases what you owe them. If Alice owes Bob $10 and has enough credit to send him another $10 directly in Favor, she’ll owe him $20, not $0.
 
 ### 2. Pippa, Oli, and Jo (a little triangle)
 
@@ -74,24 +62,22 @@ No paths. No middle people. Just two friends and the notebook.
 - Pippa and **Jo** shop together.
 - **Oli and Jo** are engaged. They have a **deep credit line** between them.
 
-They each fill their own trolley. At the till, **Pippa pays for both baskets**. Jo’s share was $70. Pippa sends Jo a **please-book**:
+They each fill their own trolley. At the till, **Pippa pays for both baskets**. Jo’s share was $70. Pippa chooses **Request → I already paid** and names Jo (a **please-book**):
 
-> I just paid $70 for your groceries. Please accept.
+> I just paid $70 for your groceries. Please confirm.
 
-Jo hits **accept**. That is Jo’s **deposit**. Favor writes:
+In **Requests → Incoming**, Jo chooses **Review**, checks the amount and selects **Confirm**. That is Jo’s **deposit**. Favor writes:
 
 > Jo owes Pippa $70.
 
-Pippa now holds a **claim on Jo**.
+Pippa now holds a **claim on Jo**. To cover the full rent without borrowing, Pippa gives Jo another $730 in cash. **Jo** uses **Record** for the $730. Jo now owes Pippa $800.
 
-When rent is due, **Oli invoices Pippa $800**. Pippa pays **through Jo**:
+When rent is due, Oli chooses **Request → Ask for a payment** to invoice Pippa $800. Pippa opens it with **Requests → Incoming → Pay**, reviews the quote and chooses **Pay invoice**. Suppose Favor routes the payment **through Jo**:
 
-1. **Pippa to Jo.** She already has a claim on Jo, so this hop **shrinks** it. No new line needed.
-2. **Jo to Oli.** Jo draws on Oli’s line. Jo has a **path-forward offer**. Favor books Jo’s debt to Oli and nets whatever they already owe each other.
+1. **Pippa to Jo.** This hop cancels the $800 Jo owes Pippa. No new line needed.
+2. **Jo to Oli.** Jo has a **path-forward offer** and draws on Oli’s line. Favor books Jo’s debt to Oli and nets whatever they already owe each other.
 
 The invoice is paid because the last hop is Oli. Oli never “sees” money from Pippa. What he notices is that **Jo owes him more** (or he owes Jo less).
-
-If Pippa’s claim on Jo is short of $800, she can hand Jo cash and Jo records a deposit. That tops up Jo’s debt to Pippa so the path will go through.
 
 ### 3. John needs a tradie, and nobody has cash
 
@@ -179,7 +165,7 @@ There is no separate `net` action for a pair.
 
 ### Circular settlement (`settle`)
 
-John owes Brandon $5, Brandon owes Mike $5, and Mike owes John $5. No two people owe each other, so the ordinary netting rule does nothing. But if **each person allows settlement with both of the others**, any of them can choose **Clear debts** to leave all three even.
+John owes Brandon $5, Brandon owes Mike $5, and Mike owes John $5. No two people owe each other, so the ordinary netting rule does nothing. But if **each person allows settlement with both of the others** in that currency, any of them can clear $5 to leave all three even.
 
 For unequal debts, Favor subtracts the smallest balance from each one:
 
@@ -191,9 +177,9 @@ For unequal debts, Favor subtracts the smallest balance from each one:
 
 Each person gives up exactly as much of a claim as they lose in debt. There are no new IOUs, conversions, token transfers or fees. Credit lines are not required. Lower exposure frees up revolving headroom as usual; a depleting budget is neither spent nor refilled.
 
-1. **Choose who can participate.** On Accounts, **Allow circular settlement** sets your default for the selected currency (initially off). Under **More → Circular settlement** on a person’s currency row, choose the default, always allow or never allow. Exceptions override the default even if you change it later. `st_netting` stores this choice separately from forwarding terms on the same `RoutingPolicy` row. A line or a forwarding offer is not consent.
-2. **Find a match.** For the selected currency, Accounts checks `settlementOpportunities` for the signed-in person. Favor looks for someone you owe who in turn owes someone who owes you. It offers only the largest eligible reduction and only if all six permissions are in place. It shows the amount, not the other names or balances. Neither the lookup nor a regular payment clears the circle.
-3. **Clear it.** Anyone in the circle can sign their own proposal. It expires after 60 seconds and is bound to that account, the currency, the three exact balances and the current routing key epoch. If any balance differs, anyone has opted out, or the signed reduction is not the minimum, nothing changes. Otherwise all three reductions happen together.
+1. **Choose who can participate.** In **Settings**, choose a currency and set its circular settlement default (initially off). On a person’s page, open **Credit & permissions → Circular settlement** to use the default, always allow or never allow. Exceptions override the default even if you change it later. `st_netting` stores this choice separately from forwarding terms on the same `RoutingPolicy` row. A line or a forwarding offer is not consent.
+2. **Find a match.** For the selected currency, **Accounts** checks `settlementOpportunities` for the signed-in person. Favor looks for someone you owe who in turn owes someone who owes you. It offers only the largest eligible reduction and only if all six permissions are in place. Choose **Review** to see the amount, not the other people’s names or balances. Neither the lookup nor a regular payment clears the circle.
+3. **Clear it.** Choose **Clear [amount]** to sign. Anyone in the circle can sign their own proposal. It expires after 60 seconds and is bound to that account, the currency, the three exact balances and the current routing key epoch. If any balance differs, anyone has opted out, or the signed reduction is not the minimum, nothing changes. Otherwise all three reductions happen together.
 
 **Privacy:** Your history shows the two debts that changed for you. Each `cycle_net` entry names just one counterparty; the actor is that pair’s debtor, not necessarily the signer. A match or the pattern of changes can still tell you something about the other two people’s relationship. The seal keeps details out of the app and plugin, not out of chain state and history.
 
@@ -201,13 +187,13 @@ Each person gives up exactly as much of a claim as they lose in debt. There are 
 
 The creditor drops some or all of what a debtor owes them. One-sided: the debtor does not sign. Capped at what is owed; an already-zero balance succeeds and does nothing.
 
-UI: write-off on a savings/deposit row.
+On the debtor’s page, select the currency and choose **Advanced → Write off**.
 
 ### Disowning a debt (`disown`)
 
 The debtor reduces what **they** owe one account, for the rare case where something went wrong, such as a deposit booked by mistake. One-sided: the creditor does not sign, and it cannot be undone. It only touches the direct pair between the signer and the named creditor, in one asset. It can take the debt to zero and no further: it never books a claim the other way, and an amount above the debt is capped at the debt. Owing nothing is an error, so a mistyped account does not pass quietly. An optional memo (up to 80 bytes, like `book`) says why. It is stored on the `disown` row, so both parties see it in their history. Wallets treat it as a high-trust action.
 
-UI: "Disown debt" under the red "Danger zone" in a currency card's More menu, behind a confirmation.
+On the creditor’s page, select the currency and choose **Advanced → Disown debt**, then confirm. This is not how to record a repayment.
 
 ### Credit lines
 
@@ -251,6 +237,8 @@ The **sender** draws `amount` on the first hop. No hop fee. Needs a connection (
 
 ### Later hops
 
+Forwarding is optional. Set the currency default in **Settings → Payment forwarding** or set terms for forwarding **to** a person under **Credit & permissions** on their page. Posting a rate or pool does not enable forwarding.
+
 The current path debtor (the previous hop’s account) must have a **live path-forward offer**:
 
 - Live **specific** next hop if present; else live **global**.
@@ -290,20 +278,20 @@ The chain executes only sealed routes and re-prices every hop live. It never sea
 
 ### Deposit
 
-Off-graph value enters here: cash, dinner, groceries. The **receiver** (signer) books a liability to the **depositor**, then auto-nets. That is also how you **repay**: the creditor deposits the debtor (opposite claim + net).
+For cash, dinner or groceries outside Favor, the person who received the payment or had an expense covered uses **Record**. The **receiver** (signer) books a liability to the **depositor**, then auto-nets. For a repayment, the creditor records what the debtor paid (opposite claim + net).
 
-Optional `request_id` to fulfill a please-book.
+Alternatively, the payer can choose **Request → I already paid**. Only the named recipient can confirm. Confirmation records the same `deposit` with the optional `request_id` to fulfill the please-book; it doesn’t send money.
 
-**Deposit for someone not on Favor yet.** An invite can carry a deposit (and a credit line, or both). Nothing is booked when you create it. Whoever claims it first becomes your creditor for that amount, booked the same way as a `deposit` and netted against anything they already owed you. Revoke an unclaimed invite and nothing needs undoing. The link is a bearer token, so hand it over like cash.
+**Deposit for someone not on Favor yet.** Use **Accounts → Add → Invite someone**. Include an expense they covered, starting credit or both. At least one amount must be positive. Nothing is booked until someone claims the link. The first claimant gets the offered credit line, if any. Only the expense creates a `deposit`: you owe them that amount, net of anything they already owed you. Revoke an unclaimed invite and nothing needs undoing. The link is a bearer token, so hand it over like cash.
 
 ### Two request kinds (`st_req`)
 
-Counterparty, amount, memo (80 bytes), optional expiry. Fulfillment is partial (`remaining` declines). Poster can `rm_req` while still open. Canceling or fully paying a request erases its row.
+Counterparty, amount, memo (80 bytes), optional expiry. The protocol allows partial fulfillment (`remaining` declines). Poster can `rm_req` while still open. Canceling or fully paying a request erases its row.
 
 | Kind | Poster | Who fulfills | Effect |
 |------|--------|----------------|--------|
 | **Invoice** (`1`) | Payee | Anyone with a path to the poster (`pay_inv`). `counterparty` is who was billed; `0` = anyone | Last hop must be the poster. Does not shrink a prior loan to that payee. |
-| **Please-book** (`2`) | Person who sent value off-graph | **Only** the named creditor, via `deposit` | Opposite claim + auto-net. The poster cannot book this themselves. |
+| **Please-book** (`2`) | Person who sent value off-graph | **Only** the named recipient (the creditor for a repayment), via `deposit` | Opposite claim + auto-net. The poster cannot book this themselves. |
 
 Invoice `counterparty` may be 0. Please-book requires a named, existing account.
 
@@ -352,7 +340,7 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 `tok_relay_out` draws Favor on the owner for tokens. `tok_relay_in` sells tokens from the sender’s credit to Favor, not the cash vault, for Favor the owner owes. A live global forward on the asset applies to direct swaps. `path_cash` ends a path by selling the last hop’s Favor for tokens from that account’s relay.
 
-Only the owner can close the pool (`rm_tok_relay`). Favor credits the owner with the tokens the pool holds **after trades**, not the amount originally posted. Closing does not change what anyone owes. To set new reserves, close the pool and post it again. If auto-debit is off, select the token in the posting form and claim the pending credit into your wallet first.
+Only the owner can close the pool (`rm_tok_relay`). Favor credits the owner with the tokens the pool holds **after trades**, not the amount originally posted. Closing does not change what anyone owes. To set new reserves, close the pool and post it again. If auto-debit is off, select the token in the posting form and choose **Claim to wallet** for the pending credit first.
 
 ### One credit relationship, several IOU pools
 
@@ -405,7 +393,7 @@ Kinds include `path_draw`, `path_pay`, `deposit`, `book`, `cycle_net`, `forgive`
 
 Hop draws write the adjacent pairs (Alice↔Bob, Bob↔Carol). A **multi-hop** `path_pay` / `pay_inv` also writes **sender↔payee** (`kind: path_pay`): `amount` is what was sent (`asset_id` = first hop), `netted` is what was delivered (`other_asset_id` = last hop). Direct (1-hop) pays are only `path_draw` on that pair — same two people.
 
-GraphQL `activity(account, counterparty?, assetId?)` is the pair view when both filters are set (matches `asset_id` **or** `other_asset_id`, so a USD delivery still shows on an AUD pair view). Omit them for the account feed (Accounts page). `asset_id` is interpolated as an integer in SQL (`?` would bind as text and miss). Claim-transfer `memo` is the **debtor**.
+GraphQL `activity(account, counterparty?, assetId?)` is the pair view when both filters are set (matches `asset_id` **or** `other_asset_id`, so a USD delivery still shows on an AUD pair view). Omit them for the account-wide feed on **Activity** (`/history`). `asset_id` is interpolated as an integer in SQL (`?` would bind as text and miss). Claim-transfer `memo` is the **debtor**.
 
 ---
 
@@ -422,13 +410,16 @@ The query service runs off-chain path search (`path_find`) and looks for eligibl
 
 ### UI surfaces
 
-- `/accounts` — claims you hold and liabilities you owe; offer/edit lines; transfer dialog; activity feed below. Old `/path-pay` links redirect here.
-- `/requests` — invoices, deposit requests
-- `/policies` — path-forward, claim offers, currency
+- **Accounts** (`/accounts`) — the selected currency’s **Owed to you** and **You owe** totals exclude credit limits. Use **Send**, **Request** or **Record**.
+  - Under **People**, choose **Balances**, **All people** (including contacts) or **Credit** (lines and expense permissions).
+  - **Add** offers **Record an expense**, **Offer credit** and **Invite someone**. Register currencies with **New asset** in the currency picker.
+- **Requests** (`/requests`) — **New request** offers **Ask for a payment** (invoice) and **I already paid** (please-book). Review **Incoming** and **Outgoing** requests and manage **Repeating payments** here.
+- **Swap** (`/swap`) — exchange two IOUs or trade an IOU for tokens in either direction.
+- **Activity** (`/history`) — your account-wide activity feed.
 
-New assets are registered from the currency picker on Accounts. `/assets` redirects there.
+Open a name in **People** (`/accounts/:account`) to **Send**, **Request** or **Record** in the selected currency. If you owe them, **I already paid** asks them to confirm an outside payment. **Credit & permissions** covers credit offers, expense permission, circular settlement and forwarding to that person. The **Advanced** menu groups conversions, claim trades, scheduling repeating payments, write-off and disowning debt.
 
-`/obligations` redirects to `/accounts`.
+**Provide liquidity** (`/trade`) is for pools and fixed offers. Its **Trading vault** (`/tokens`) holds tokens for fixed offers, not wallet balances or pool reserves. **Settings** (`/settings`) has the preferred currency and per-currency defaults for circular settlement and payment forwarding.
 
 ---
 
@@ -447,9 +438,9 @@ New assets are registered from the currency picker on Accounts. `/assets` redire
 
 ## The pieces the stories used
 
-**Deposit** — “Something real happened. Write it down.” Then net. Jo hitting accept *is* a deposit.
+**Deposit** — use **Record** for value received outside Favor. Jo choosing **Confirm** also records a deposit. Favor nets automatically.
 
-**Please-book** — “Please write down that I covered you.” Pippa cannot put Jo in debt by herself.
+**Please-book** — **I already paid** asks for confirmation. Pippa’s request alone cannot put Jo in debt.
 
 **Invoice** — “Please pay me this.” Paid with a claim or a path. Last hop is the payee.
 

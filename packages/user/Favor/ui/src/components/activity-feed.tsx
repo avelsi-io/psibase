@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 
 import { TriangleAlert } from "lucide-react";
 
+import { QueryError } from "@/components/query-error";
 import { useAssetMap } from "@/hooks/use-assets";
 import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { useActivityFeed, useActivityWith } from "@/hooks/use-favor-data";
@@ -41,7 +42,7 @@ const FILTERS: { id: ActivityFilter; label: string }[] = [
     { id: "all", label: "All" },
     { id: "payments", label: "Payments" },
     { id: "claims", label: "Debt trades" },
-    { id: "books", label: "Charges" },
+    { id: "books", label: "Expenses" },
     { id: "requests", label: "Requests" },
     { id: "lines", label: "Credit lines" },
 ];
@@ -101,7 +102,7 @@ export function ActivityFeed({
     showFilters?: boolean;
 } = {}) {
     const { data: user } = useCurrentUser();
-    const { symbolOf, precisionOf } = useAssetMap();
+    const { byId, symbolOf, precisionOf } = useAssetMap();
     const { label } = useFavorContacts("/accounts");
     // Who a row is with. A token buy through the network names no one.
     const withLabel = (e: ActivityEvent) =>
@@ -112,10 +113,9 @@ export function ActivityFeed({
               : label(e.counterparty);
     const feed = useActivityFeed();
     const withParty = useActivityWith(counterparty);
-    const { data: fetched = [], isLoading, isError } = counterparty
+    const { data: fetched = [], isLoading, isError, refetch } = counterparty
         ? withParty
         : feed;
-    const { byId } = useAssetMap();
     // Your whole history shows a forwarded payment once. A feed for one person
     // only holds one of its two rows, so it is shown as it is.
     const events = useMemo(
@@ -161,6 +161,7 @@ export function ActivityFeed({
                             type="button"
                             size="sm"
                             variant={filter === f.id ? "default" : "outline"}
+                            aria-pressed={filter === f.id}
                             onClick={() => setFilter(f.id)}
                         >
                             {f.label}
@@ -169,18 +170,15 @@ export function ActivityFeed({
                 </div>
             ) : null}
             {isLoading ? (
-                <p className="text-muted-foreground text-sm">Loading history…</p>
+                <p className="text-muted-foreground text-sm">Loading activity…</p>
             ) : isError ? (
-                <p className="text-destructive text-sm">
-                    Could not load history. Reinstall Favor if event indexes are
-                    missing (call init again).
-                </p>
+                <QueryError what="activity" onRetry={() => void refetch()} />
             ) : rows.length === 0 ? (
                 <p className="text-muted-foreground text-sm">
                     {events.length === 0
                         ? counterparty
                             ? "No activity with this account yet."
-                            : "No activity yet. Path pays, invoices, booked expenses, and claim transfers show up here."
+                            : "No activity yet. Payments, requests and expenses will appear here."
                         : currencyEmpty
                           ? "Nothing in this currency yet."
                           : "Nothing in this filter."}

@@ -1,5 +1,5 @@
-import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
 
 import { fetchAssets } from "@/lib/graphql";
 import { QueryKey } from "@/lib/query-keys";
@@ -24,7 +24,13 @@ export function useAssetMap() {
         [raw],
     );
     const byId = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
-    const symbolOf = (id: number) => byId.get(id)?.symbol ?? `#${id}`;
-    const precisionOf = (id: number) => byId.get(id)?.precision ?? 0;
+    const symbolOf = useCallback(
+        (id: number) => byId.get(id)?.symbol ?? `#${id}`,
+        [byId],
+    );
+    const precisionOf = useCallback(
+        (id: number) => byId.get(id)?.precision ?? 0,
+        [byId],
+    );
     return { assets, byId, symbolOf, precisionOf, ...rest };
 }
