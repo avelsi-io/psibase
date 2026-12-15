@@ -297,6 +297,7 @@ add_rs_component_workspace(packages/:Plugins
     permissions
     sites
     host-accounts
+    host-callstack
     host-client
     host-http
     host-db
@@ -472,6 +473,7 @@ psibase_package(
     ACCOUNTS wasi # This name would be overshadowed
     SERVICE host
         DATA ${Plugins_OUTPUT_FILE_host_accounts} /accounts.wasm
+        DATA ${Plugins_OUTPUT_FILE_host_callstack} /callstack.wasm
         DATA ${Plugins_OUTPUT_FILE_host_client} /client.wasm
         DATA ${Plugins_OUTPUT_FILE_host_http} /http.wasm
         DATA ${Plugins_OUTPUT_FILE_host_db} /db.wasm

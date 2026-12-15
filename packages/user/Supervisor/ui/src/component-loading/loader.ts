@@ -396,6 +396,11 @@ function exportsFunctions({ interfaces, funcs }: Functions): boolean {
     return funcs.length > 0 || interfaces.some((intf) => intf.funcs.length > 0);
 }
 
+// Holds the frames tracers push, so it is never traced itself.
+export function isCallstackLeaf(service: string, plugin: string): boolean {
+    return service === "host" && plugin === "callstack";
+}
+
 async function wrapWithTracer(
     wasmBytes: Uint8Array,
     service: string,
@@ -428,7 +433,9 @@ export async function compilePlugin(
     api: ComponentAPI,
     services: ServiceMap | null,
 ): Promise<PluginCompilation> {
-    const traced = exportsFunctions(api.exportedFuncs);
+    const traced =
+        exportsFunctions(api.exportedFuncs) &&
+        !isCallstackLeaf(service, plugin);
     const imports: PluginImports = {
         ...getWasiImports(),
         ...(privileged ? pluginHost.bridge : {}),
