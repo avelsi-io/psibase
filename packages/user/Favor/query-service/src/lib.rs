@@ -7,8 +7,8 @@ mod service {
         Asset, AssetTable, BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer,
         ClaimOfferTab, Connection, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
         ForwardOffer, ForwardOfferTab, FxOffer, FxOfferTab, Line, Pair, PairTable, PayAuth,
-        PayAuthTab, PayRequest, PoolShare, PoolShareTab, RequestTab, TokenRelay, TokenRelayTable,
-        VaultTokenTab, PPM_SCALE, RATE_SCALE,
+        PayAuthTab, PayRequest, RequestTab, TokenRelay, TokenRelayTable, VaultTokenTab, PPM_SCALE,
+        RATE_SCALE,
     };
     use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
     use psibase::*;
@@ -156,17 +156,9 @@ mod service {
             .is_some()
     }
 
-    /// A token pool `user` may see: their own, an immediate neighbour's, or
-    /// one they hold a stake in (a provider stays able to see a pool they are
-    /// in, even if the owner later drops the line). Pools are not listed to
-    /// the rest of the network.
-    fn pool_visible(user: AccountNumber, owner: AccountNumber, asset_id: u16, token_id: u32) -> bool {
-        user == owner
-            || are_neighbours(user, owner)
-            || PoolShareTab::with_service(favor::SERVICE)
-                .get_index_pk()
-                .get(&(owner, asset_id, token_id, user))
-                .is_some()
+    /// Only the owner and their immediate neighbours can see a token pool.
+    fn pool_visible(user: AccountNumber, owner: AccountNumber) -> bool {
+        user == owner || are_neighbours(user, owner)
     }
 
     fn pool_tokens(relay: &TokenRelay) -> u64 {
@@ -176,48 +168,14 @@ mod service {
             .value
     }
 
-    fn relay_view(user: AccountNumber, r: TokenRelay) -> TokenRelayView {
+    fn relay_view(r: TokenRelay) -> TokenRelayView {
         let tokens = pool_tokens(&r);
-        let open = r.open.unwrap_or(false);
         TokenRelayView {
             owner: r.owner,
             assetId: r.asset_id,
             tokenId: r.token_id,
             reserveFavor: Decimal::new(r.reserve_favor, asset_precision(r.asset_id)),
             tokenReserve: Decimal::new(Quantity::new(tokens), token_precision(r.token_id)),
-            totalShares: r.total_shares.map(|s| s.to_string()),
-            open,
-            feeFavor: Decimal::new(
-                Quantity::new(r.fee_favor.unwrap_or(0)),
-                asset_precision(r.asset_id),
-            ),
-            canAdd: open && r.owner != user && Connection::knows(r.owner, user, r.asset_id),
-            youLinedOwner: r.owner != user
-                && Connection::get_live(user, r.owner, r.asset_id).line().is_some(),
-        }
-    }
-
-    fn stake_view(relay: &TokenRelay, held: u64, stake: PoolShare) -> PoolStakeView {
-        let total = relay.total_shares.unwrap_or(0);
-        let precision = asset_precision(relay.asset_id);
-        let pool_favor = relay
-            .reserve_favor
-            .value
-            .saturating_add(relay.fee_favor.unwrap_or(0));
-        let slice = |amount: u64| favor::math::pool_slice(amount, stake.shares, total).unwrap_or(0);
-        let favor_slice = slice(pool_favor);
-        PoolStakeView {
-            owner: stake.owner,
-            assetId: stake.asset_id,
-            tokenId: stake.token_id,
-            provider: stake.provider,
-            shares: stake.shares.to_string(),
-            totalShares: total.to_string(),
-            tokens: Decimal::new(Quantity::new(slice(held)), token_precision(relay.token_id)),
-            favorSlice: Decimal::new(Quantity::new(favor_slice), precision),
-            settledSlice: Decimal::new(Quantity::new(stake.settled_slice), precision),
-            position: (favor_slice as i128 - stake.settled_slice as i128).to_string(),
-            booked: stake.booked.to_string(),
         }
     }
 
@@ -255,17 +213,6 @@ mod service {
                 owed: owed.value.to_string(),
             })
         }
-    }
-
-    /// Every stake in one pool.
-    fn pool_stakes(relay: &TokenRelay) -> Vec<PoolShare> {
-        PoolShareTab::with_service(favor::SERVICE)
-            .get_index_pk()
-            .range(
-                (relay.owner, relay.asset_id, relay.token_id, FIRST_ACCOUNT)
-                    ..=(relay.owner, relay.asset_id, relay.token_id, LAST_ACCOUNT),
-            )
-            .collect()
     }
 
     #[derive(Clone, Copy)]
@@ -481,46 +428,6 @@ mod service {
         tokenId: u32,
         reserveFavor: Decimal,
         tokenReserve: Decimal,
-        /// Every share in the pool, as a raw integer string. Null until the
-        /// pool is first opened or added to: the owner holds it all.
-        totalShares: Option<String>,
-        /// The owner lets accounts they have lined add tokens.
-        open: bool,
-        /// The owner's kept forward fees, held with the shares.
-        feeFavor: Decimal,
-        /// You may add tokens: the pool is open, the owner has lined you, and
-        /// it is not yours.
-        canAdd: bool,
-        /// You have a credit line to the owner in the pool's asset, so you
-        /// already agree to be owed by them in it. What a settle can leave
-        /// you holding.
-        youLinedOwner: bool,
-    }
-
-    /// One provider's stake in a token pool, valued now.
-    #[derive(SimpleObject)]
-    struct PoolStakeView {
-        owner: AccountNumber,
-        assetId: u16,
-        tokenId: u32,
-        provider: AccountNumber,
-        /// Raw integer string.
-        shares: String,
-        /// Raw integer string: the pool's total, to show a percentage.
-        totalShares: String,
-        /// The stake's slice of the pool's tokens.
-        tokens: Decimal,
-        /// The stake's slice of the pool's Favor.
-        favorSlice: Decimal,
-        /// Its Favor slice when the provider and the owner were last square.
-        settledSlice: Decimal,
-        /// What a settle would book now, as a signed raw integer string in the
-        /// pool's asset: `favorSlice - settledSlice`. Positive: the owner owes
-        /// the provider. Negative: the provider owes the owner.
-        position: String,
-        /// Net the stake's settles have booked onto the pair, signed raw:
-        /// positive is the provider owing the owner.
-        booked: String,
     }
 
     #[derive(SimpleObject)]
@@ -1225,7 +1132,7 @@ mod service {
             }
             // A pool you cannot see does not exist, as far as you can tell.
             let missing = || async_graphql::Error::new("that pool does not exist");
-            if !pool_visible(user, owner, assetId, tokenId) {
+            if !pool_visible(user, owner) {
                 return Err(missing());
             }
             let relay = TokenRelayTable::with_service(favor::SERVICE)
@@ -1566,8 +1473,8 @@ mod service {
             };
             Ok(rows
                 .into_iter()
-                .filter(|r| pool_visible(user, r.owner, r.asset_id, r.token_id))
-                .map(|r| relay_view(user, r))
+                .filter(|r| pool_visible(user, r.owner))
+                .map(relay_view)
                 .collect())
         }
 
@@ -1585,53 +1492,6 @@ mod service {
             Ok(pairs
                 .into_iter()
                 .map(|(assetId, tokenId)| TokenSwapPairView { assetId, tokenId })
-                .collect())
-        }
-
-        /// The stakes in one token pool. The owner sees every one; anyone
-        /// else sees only their own.
-        async fn poolStakes(
-            &self,
-            owner: AccountNumber,
-            assetId: u16,
-            tokenId: u32,
-        ) -> Result<Vec<PoolStakeView>> {
-            let user = self.user()?;
-            if !pool_visible(user, owner, assetId, tokenId) {
-                return Ok(vec![]);
-            }
-            let Some(relay) = TokenRelayTable::with_service(favor::SERVICE)
-                .get_index_pk()
-                .get(&(owner, assetId, tokenId))
-            else {
-                return Ok(vec![]);
-            };
-            let held = pool_tokens(&relay);
-            Ok(pool_stakes(&relay)
-                .into_iter()
-                .filter(|s| user == owner || s.provider == user)
-                .map(|s| stake_view(&relay, held, s))
-                .collect())
-        }
-
-        /// Your stakes in other people's token pools.
-        async fn myPoolStakes(&self) -> Result<Vec<PoolStakeView>> {
-            let user = self.user()?;
-            let stakes: Vec<PoolShare> = PoolShareTab::with_service(favor::SERVICE)
-                .get_index_by_provider()
-                .range((user, FIRST_ACCOUNT, 0, 0)..=(user, LAST_ACCOUNT, u16::MAX, u32::MAX))
-                .filter(|s| s.owner != user)
-                .collect();
-            let relays = TokenRelayTable::with_service(favor::SERVICE);
-            Ok(stakes
-                .into_iter()
-                .filter_map(|s| {
-                    let relay = relays
-                        .get_index_pk()
-                        .get(&(s.owner, s.asset_id, s.token_id))?;
-                    let held = pool_tokens(&relay);
-                    Some(stake_view(&relay, held, s))
-                })
                 .collect())
         }
 

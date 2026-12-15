@@ -99,33 +99,6 @@ const zTokenRelay = z.object({
     tokenId: z.number(),
     reserveFavor: z.string(),
     tokenReserve: z.string(),
-    /// Raw integer string. Null until the pool is first shared: the owner holds it all.
-    totalShares: z.string().nullable(),
-    open: z.boolean(),
-    feeFavor: z.string(),
-    /// Open, the owner has lined you, and not yours.
-    canAdd: z.boolean(),
-    /// You have a line to the owner in the pool's asset.
-    youLinedOwner: z.boolean(),
-});
-
-/** One provider's stake in a token pool, valued now. */
-const zPoolStake = z.object({
-    owner: z.string(),
-    assetId: z.number(),
-    tokenId: z.number(),
-    provider: z.string(),
-    /// Raw integer strings; can pass 2^53.
-    shares: z.string(),
-    totalShares: z.string(),
-    /// Human decimals.
-    tokens: z.string(),
-    favorSlice: z.string(),
-    settledSlice: z.string(),
-    /// Signed raw, pool's asset. Positive: the owner owes the provider.
-    position: z.string(),
-    /// Signed raw net booked by settles. Positive: the provider owed the owner.
-    booked: z.string(),
 });
 
 const zFxOffer = z.object({
@@ -226,7 +199,6 @@ export type CashQuote = z.infer<typeof zCashQuote>;
 export type CashVault = z.infer<typeof zCashVault>;
 export type FavorRelay = z.infer<typeof zFavorRelay>;
 export type TokenRelay = z.infer<typeof zTokenRelay>;
-export type PoolStake = z.infer<typeof zPoolStake>;
 export type FxOffer = z.infer<typeof zFxOffer>;
 export type PayRequest = z.infer<typeof zPayRequest>;
 export type PayAuth = z.infer<typeof zPayAuth>;
@@ -375,37 +347,13 @@ export async function fetchFavorRelays(owner?: string): Promise<FavorRelay[]> {
     return zFavorRelay.array().parse(data.favorRelays);
 }
 
-const tokenRelayFields = `owner assetId tokenId reserveFavor tokenReserve totalShares open feeFavor canAdd youLinedOwner`;
+const tokenRelayFields = `owner assetId tokenId reserveFavor tokenReserve`;
 
-/** Token pools you may see: your own and your immediate neighbours'. Signed in only. */
-export async function fetchTokenRelays(owner?: string): Promise<TokenRelay[]> {
-    const arg = owner?.trim() ? `(owner: "${owner.trim()}")` : "";
+export async function fetchTokenRelays(owner: string): Promise<TokenRelay[]> {
     const data = await gqlAuth<{ tokenRelays: TokenRelay[] }>(
-        `{ tokenRelays${arg} { ${tokenRelayFields} } }`,
+        `{ tokenRelays(owner: ${JSON.stringify(owner)}) { ${tokenRelayFields} } }`,
     );
     return zTokenRelay.array().parse(data.tokenRelays);
-}
-
-const poolStakeFields = `owner assetId tokenId provider shares totalShares tokens favorSlice settledSlice position booked`;
-
-/** Stakes in one pool. The owner sees every one (his own too); others only theirs. */
-export async function fetchPoolStakes(
-    owner: string,
-    assetId: number,
-    tokenId: number,
-): Promise<PoolStake[]> {
-    const data = await gqlAuth<{ poolStakes: PoolStake[] }>(
-        `{ poolStakes(owner: ${JSON.stringify(owner)}, assetId: ${assetId}, tokenId: ${tokenId}) { ${poolStakeFields} } }`,
-    );
-    return zPoolStake.array().parse(data.poolStakes);
-}
-
-/** Your stakes in other people's pools. */
-export async function fetchMyPoolStakes(): Promise<PoolStake[]> {
-    const data = await gqlAuth<{ myPoolStakes: PoolStake[] }>(
-        `{ myPoolStakes { ${poolStakeFields} } }`,
-    );
-    return zPoolStake.array().parse(data.myPoolStakes);
 }
 
 export async function fetchCashVault(poster: string): Promise<CashVault[]> {

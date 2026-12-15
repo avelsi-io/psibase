@@ -21,8 +21,6 @@ import {
     fetchRequests,
     fetchClaimOffers,
     fetchInvites,
-    fetchMyPoolStakes,
-    fetchPoolStakes,
     fetchTokenPrecision,
     fetchTokenSwapPairs,
     type TokenSwapPair,
@@ -40,7 +38,6 @@ import {
     type Obligation,
     type PayAuth,
     type PayRequest,
-    type PoolStake,
 } from "@/lib/graphql";
 import { QueryKey } from "@/lib/query-keys";
 
@@ -191,57 +188,22 @@ export function useFavorRelays(
     });
 }
 
-/**
- * Favor↔token relays you may see: yours and your neighbours'. Omit `owner`
- * for all of them. Signed in only.
- */
-export function useTokenRelays(
-    owner?: string | null,
-): UseQueryResult<TokenRelay[], Error> {
+/** Token pools posted by the signed-in account. */
+export function useTokenRelays(): UseQueryResult<TokenRelay[], Error> {
     const { data: user } = useCurrentUser();
-    const all = owner === undefined;
-    const key = all ? "*" : (owner ?? "");
     return useQuery({
-        queryKey: QueryKey.tokenRelays(user, key),
-        queryFn: () => fetchTokenRelays(all ? undefined : owner ?? undefined),
-        enabled: !!user && (all || !!owner?.trim()),
+        queryKey: QueryKey.tokenRelays(user),
+        queryFn: () => fetchTokenRelays(user!),
+        enabled: !!user,
     });
 }
 
-/**
- * IOU and token pairs some pool swaps, for the swap page. Unlike
- * `useTokenRelays`, this covers pools beyond your neighbours, and names none.
- */
+/** Pairs available across the network, without naming pool owners. */
 export function useTokenSwapPairs(): UseQueryResult<TokenSwapPair[], Error> {
     const { data: user } = useCurrentUser();
     return useQuery({
         queryKey: QueryKey.tokenSwapPairs(user),
         queryFn: fetchTokenSwapPairs,
-        enabled: !!user,
-    });
-}
-
-/** Stakes in one pool: every one if it is yours, else only your own. */
-export function usePoolStakes(
-    owner: string | undefined,
-    assetId: number,
-    tokenId: number,
-    enabled = true,
-): UseQueryResult<PoolStake[], Error> {
-    const { data: user } = useCurrentUser();
-    return useQuery({
-        queryKey: QueryKey.poolStakes(user, owner ?? "", assetId, tokenId),
-        queryFn: () => fetchPoolStakes(owner!, assetId, tokenId),
-        enabled: !!user && !!owner && enabled,
-    });
-}
-
-/** Your stakes in other people's token pools. */
-export function useMyPoolStakes(): UseQueryResult<PoolStake[], Error> {
-    const { data: user } = useCurrentUser();
-    return useQuery({
-        queryKey: QueryKey.myPoolStakes(user),
-        queryFn: fetchMyPoolStakes,
         enabled: !!user,
     });
 }
@@ -275,17 +237,6 @@ export function usePendingTokenBalance(
         queryKey: QueryKey.pendingTokenBalance(user, tokenId ?? 0),
         queryFn: () => fetchPendingTokenBalance(user!, tokenId!),
         enabled: !!user && tokenId !== undefined && tokenId > 0,
-    });
-}
-
-export function useTokenPrecision(
-    tokenId: number | undefined,
-): UseQueryResult<number, Error> {
-    return useQuery({
-        queryKey: QueryKey.tokenPrecision(tokenId ?? 0),
-        queryFn: () => fetchTokenPrecision(tokenId!),
-        enabled: tokenId !== undefined && tokenId > 0,
-        staleTime: 60_000,
     });
 }
 

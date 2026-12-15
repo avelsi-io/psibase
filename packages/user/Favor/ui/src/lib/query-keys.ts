@@ -19,18 +19,8 @@ export const QueryKey = {
         ["favor", "cashQuotes", poster ?? "*"] as const,
     favorRelays: (owner: string | null | undefined) =>
         ["favor", "favorRelays", owner ?? "*"] as const,
-    tokenRelays: (
-        user: string | null | undefined,
-        owner: string | null | undefined,
-    ) => ["favor", "tokenRelays", user ?? "", owner ?? "*"] as const,
-    poolStakes: (
-        user: string | null | undefined,
-        owner: string,
-        assetId: number,
-        tokenId: number,
-    ) => ["favor", "poolStakes", user ?? "", owner, assetId, tokenId] as const,
-    myPoolStakes: (user: string | null | undefined) =>
-        ["favor", "myPoolStakes", user ?? ""] as const,
+    tokenRelays: (owner: string | null | undefined) =>
+        ["favor", "tokenRelays", owner ?? ""] as const,
     tokenSwapPairs: (user: string | null | undefined) =>
         ["favor", "tokenSwapPairs", user ?? ""] as const,
     cashVault: (account: string | null | undefined) =>

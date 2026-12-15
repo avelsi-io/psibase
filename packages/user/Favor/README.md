@@ -136,7 +136,9 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 Path pay does **not** rebook. It only uses the middle man’s quote to size the next hop.
 
-A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee. `st_tok_relay` is the Favor↔token version (token reserve held in a Tokens sub-account).
+A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee.
+
+A **token pool** (`st_tok_relay`) pairs a virtual Favor reserve with real tokens funded by the owner. Each owner can post one pool per asset/token pair. Other accounts can trade with it or post their own pools for the same pair. To resize a pool, close it (`rm_tok_relay`) and post it again. Closing credits the entire remaining token reserve to the owner without changing outstanding claims.
 
 ## Amounts and units
 
@@ -147,7 +149,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | Layer | Role |
 |-------|------|
 | **service** | Tables and actions |
-| **r-favor** | GraphQL: caller-scoped lines, obligations, requests and history; public offers, FX, relays; `quotePath` returns a sealed route |
+| **r-favor** | GraphQL: caller-scoped lines, obligations, requests and history; public offers, FX and Favor relays; token pools listed to owners and their immediate neighbours; `quotePath` returns a sealed route |
 | **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `quotePath`, …) |
 | **ui** | React app on the `favor` subdomain |
 
@@ -180,7 +182,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `convert` | Take the counterparty’s FX offer and rebook |
 | `take_fx` | Take a posted FX order (rebook, or open both legs) |
 | `st_relay` / `rm_relay` | Post / remove a Favor↔Favor relay curve |
-| `st_tok_relay` / `rm_tok_relay` | Post / remove a Favor↔token relay |
+| `st_tok_relay` / `rm_tok_relay` | Fund a Favor↔token pool / close it and recover its token reserve |
 | `tok_relay_out` / `tok_relay_in` | Draw Favor on the owner for tokens / sell tokens (from the sender's credit to Favor, not the vault) for Favor owed by the owner |
 | `path_cash` | Path-pay that ends by selling the last hop’s Favor for tokens from their relay |
 | `st_csh_qte` / `rm_csh_qte` | Post / remove a Favor↔Tokens cash quote (`is_out` true = out). `st_csh_qte` takes `fund_tokens` for an out quote |

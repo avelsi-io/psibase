@@ -1,58 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useStore } from "@tanstack/react-form";
-import { Plus, TriangleAlert } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { AssetField } from "@/components/form-fields";
 import { PoolPriceFields } from "@/components/pool-price-fields";
 import { QueryError } from "@/components/query-error";
-import {
-    AddTokensDialog,
-    SettleStakeDialog,
-    WithdrawStakeDialog,
-} from "@/components/token-pool-dialogs";
 import { useAssetMap } from "@/hooks/use-assets";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
     useFavorRelays,
     useForwardOffers,
-    useMyPoolStakes,
-    usePoolStakes,
+    usePendingTokenBalance,
     useTokenPrecisionMap,
     useTokenRelays,
     useWalletBalance,
 } from "@/hooks/use-favor-data";
-import { useFavorContacts } from "@/hooks/use-favor-contacts";
 import { DEFAULT_FORWARD } from "@/hooks/use-enable-forwarding";
 import {
+    useDebitTokens,
     useRemoveRelay,
     useRemoveTokenRelay,
     useSetGlobalForwardOffer,
-    useSetPoolOpen,
     useSetRelay,
     useSetTokenRelay,
-    useSettlePool,
 } from "@/hooks/use-favor-mutations";
 import { liveGlobalForward } from "@/lib/account-groups";
-import {
-    amountPlaceholder,
-    displayAmount,
-    formatRawAmount,
-    humanToRaw,
-} from "@/lib/amount";
-import {
-    amountFieldValidator,
-    useAppForm,
-} from "@/lib/form";
-import type { Asset, FavorRelay, PoolStake, TokenRelay } from "@/lib/graphql";
-import { sharePercent } from "@/lib/pool-bounds";
+import { amountPlaceholder, displayAmount, humanToRaw } from "@/lib/amount";
+import { amountFieldValidator, useAppForm } from "@/lib/form";
+import type { Asset, FavorRelay, TokenRelay } from "@/lib/graphql";
 import { tokenLabel, tokenPrecisionMessage } from "@/lib/token";
 
 import { useCurrentUser } from "@shared/hooks/use-current-user";
 
 import { Button } from "@shared/shadcn/ui/button";
-import { Label } from "@shared/shadcn/ui/label";
-import { Switch } from "@shared/shadcn/ui/switch";
 import {
     Dialog,
     DialogContent,
@@ -504,6 +485,8 @@ function TokenPoolForm({
     // the service moves that credit into the pool. It is not the cash vault.
     const { data: walletBalance, isSuccess: walletReady } =
         useWalletBalance(tokenId);
+    const { data: pendingBalance } = usePendingTokenBalance(tokenId);
+    const debitTokens = useDebitTokens();
 
     const tokenReserveError = ({
         value,
@@ -688,6 +671,25 @@ function TokenPoolForm({
                                 />
                             </div>
                             {tokenId !== undefined &&
+                            pendingBalance &&
+                            /[1-9]/.test(pendingBalance) ? (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    disabled={debitTokens.isPending || setRelay.isPending}
+                                    onClick={() =>
+                                        debitTokens.mutate({
+                                            tokenId,
+                                            amount: pendingBalance,
+                                        })
+                                    }
+                                >
+                                    {debitTokens.isPending
+                                        ? "Claiming…"
+                                        : `Claim ${displayAmount(pendingBalance)} ${tokenLabel(tokenId)} to wallet`}
+                                </Button>
+                            ) : null}
+                            {tokenId !== undefined &&
                             tokenPrecision === undefined ? (
                                 <p
                                     className="text-sm text-destructive"
@@ -708,6 +710,7 @@ function TokenPoolForm({
                                         tokenId === undefined ||
                                         !values.reserveFavor.trim() ||
                                         !values.reserveTokens.trim() ||
+                                        debitTokens.isPending ||
                                         reserveBlocked
                                     }
                                 />
@@ -840,516 +843,79 @@ function IouPools({
     );
 }
 
-const tokenPoolKey = (row: { owner: string; assetId: number; tokenId: number }) =>
-    `${row.owner}:${row.assetId}:${row.tokenId}`;
-
-const absRaw = (raw: bigint) => (raw < 0n ? -raw : raw);
-
-/** A signed raw position, as the owner reads it. Positive: you owe them. */
-function ownerPositionText(position: bigint, name: string, amount: string) {
-    if (position > 0n) return `You owe ${name} ${amount}`;
-    if (position < 0n) return `${name} owes you ${amount}`;
-    return "Square";
-}
-
-/** A signed raw position, as the provider reads it. Positive: they owe you. */
-function providerPositionText(position: bigint, name: string, amount: string) {
-    if (position > 0n) return `${name} owes you ${amount}`;
-    if (position < 0n) return `You owe ${name} ${amount}`;
-    return "Square";
-}
-
-function PoolPair({
-    assetId,
-    tokenId,
-    symbolOf,
-}: {
-    assetId: number;
-    tokenId: number;
-    symbolOf: (id: number) => string;
-}) {
-    return (
-        <>
-            {symbolOf(assetId)} → {tokenLabel(tokenId)}
-        </>
-    );
-}
-
-function PoolReserves({
-    pool,
-    symbol,
-}: {
-    pool: TokenRelay;
-    symbol: string;
-}) {
-    return (
-        <span className="font-mono">
-            {displayAmount(pool.reserveFavor)} {symbol} ·{" "}
-            {displayAmount(pool.tokenReserve)} tokens
-        </span>
-    );
-}
-
-function OwnedTokenPool({
-    pool,
-    user,
-    symbolOf,
-    precisionOf,
-    label,
-    removing,
-    onTopUp,
-    onRemove,
-}: {
-    pool: TokenRelay;
-    user: string;
-    symbolOf: (id: number) => string;
-    precisionOf: (id: number) => number;
-    label: (account: string) => string;
-    removing: boolean;
-    onTopUp: () => void;
-    onRemove: (hasContributors: boolean) => void;
-}) {
-    const setOpen = useSetPoolOpen();
-    const settle = useSettlePool();
-    const shared = pool.totalShares !== null;
-    const {
-        data: stakes = [],
-        isLoading: stakesLoading,
-        isError: stakesError,
-        refetch: refetchStakes,
-    } = usePoolStakes(user, pool.assetId, pool.tokenId, shared);
-    const symbol = symbolOf(pool.assetId);
-    const precision = precisionOf(pool.assetId);
-    const others = stakes.filter((s) => s.provider !== user);
-    const rows = [
-        ...stakes.filter((s) => s.provider === user),
-        ...others,
-    ];
-    const switchId = `pool-open-${pool.assetId}-${pool.tokenId}`;
-    const open =
-        setOpen.isPending && setOpen.variables
-            ? setOpen.variables.open
-            : pool.open;
-
-    return (
-        <li className="grid gap-3 rounded-md border p-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
-                    <p className="font-medium">
-                        <PoolPair
-                            assetId={pool.assetId}
-                            tokenId={pool.tokenId}
-                            symbolOf={symbolOf}
-                        />
-                    </p>
-                    <p className="text-muted-foreground text-xs">
-                        <PoolReserves pool={pool} symbol={symbol} />
-                    </p>
-                </div>
-                <div className="flex gap-2">
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={onTopUp}
-                    >
-                        Top up
-                    </Button>
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        // Closing pays contributors out, so wait to know if
-                        // there are any. If that cannot be read, assume so.
-                        disabled={removing || (shared && stakesLoading)}
-                        onClick={() =>
-                            onRemove(
-                                shared && (stakesError || others.length > 0),
-                            )
-                        }
-                    >
-                        Remove
-                    </Button>
-                </div>
-            </div>
-            <div className="flex items-center gap-2">
-                <Switch
-                    id={switchId}
-                    checked={open}
-                    disabled={setOpen.isPending}
-                    onCheckedChange={(next) =>
-                        setOpen.mutate({
-                            assetId: pool.assetId,
-                            tokenId: pool.tokenId,
-                            open: next,
-                        })
-                    }
-                />
-                <Label htmlFor={switchId} className="text-sm font-normal">
-                    Open to people you've lined
-                </Label>
-            </div>
-            {shared ? (
-                <div className="grid gap-1.5">
-                    <p className="text-muted-foreground text-xs font-medium">
-                        Contributors
-                    </p>
-                    {stakesLoading ? (
-                        <p className="text-muted-foreground text-sm">
-                            Loading…
-                        </p>
-                    ) : stakesError ? (
-                        <QueryError
-                            what="contributors"
-                            onRetry={() => void refetchStakes()}
-                        />
-                    ) : others.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">
-                            Nobody else has added tokens yet.
-                        </p>
-                    ) : (
-                        <ul className="divide-y rounded-md border">
-                            {rows.map((s) => {
-                                const mine = s.provider === user;
-                                const name = mine ? "You" : label(s.provider);
-                                const position = BigInt(s.position);
-                                return (
-                                    <li
-                                        key={s.provider}
-                                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
-                                    >
-                                        <div className="min-w-0">
-                                            <p className="truncate text-sm font-medium">
-                                                {name}
-                                            </p>
-                                            <p className="text-muted-foreground text-xs">
-                                                {sharePercent(
-                                                    BigInt(s.shares),
-                                                    BigInt(s.totalShares),
-                                                )}{" "}
-                                                · {displayAmount(s.tokens)}{" "}
-                                                tokens
-                                            </p>
-                                            {mine ? null : (
-                                                <p className="text-sm">
-                                                    {ownerPositionText(
-                                                        position,
-                                                        name,
-                                                        `${formatRawAmount(absRaw(position).toString(), precision)} ${symbol}`,
-                                                    )}
-                                                </p>
-                                            )}
-                                        </div>
-                                        {mine ? null : (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                disabled={
-                                                    position === 0n ||
-                                                    settle.isPending
-                                                }
-                                                onClick={() =>
-                                                    settle.mutate({
-                                                        owner: user,
-                                                        provider: s.provider,
-                                                        assetId: pool.assetId,
-                                                        tokenId: pool.tokenId,
-                                                        // Ignored for the owner.
-                                                        maxShares: "0",
-                                                        maxDebt: "0",
-                                                    })
-                                                }
-                                            >
-                                                Settle
-                                            </Button>
-                                        )}
-                                    </li>
-                                );
-                            })}
-                        </ul>
-                    )}
-                </div>
-            ) : null}
-        </li>
-    );
-}
-
-function PoolStakeCard({
-    stake,
-    symbolOf,
-    precisionOf,
-    label,
-    onSettle,
-    onWithdraw,
-}: {
-    stake: PoolStake;
-    symbolOf: (id: number) => string;
-    precisionOf: (id: number) => number;
-    label: (account: string) => string;
-    onSettle: () => void;
-    onWithdraw: () => void;
-}) {
-    const symbol = symbolOf(stake.assetId);
-    const precision = precisionOf(stake.assetId);
-    const name = label(stake.owner);
-    const position = BigInt(stake.position);
-    const booked = BigInt(stake.booked);
-    const amount = (raw: bigint) =>
-        `${formatRawAmount(absRaw(raw).toString(), precision)} ${symbol}`;
-    return (
-        <li className="grid gap-2 rounded-md border p-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
-                    <p className="truncate font-medium">{name}'s pool</p>
-                    <p className="text-muted-foreground text-xs">
-                        <PoolPair
-                            assetId={stake.assetId}
-                            tokenId={stake.tokenId}
-                            symbolOf={symbolOf}
-                        />{" "}
-                        ·{" "}
-                        {sharePercent(
-                            BigInt(stake.shares),
-                            BigInt(stake.totalShares),
-                        )}{" "}
-                        · {displayAmount(stake.tokens)} tokens
-                    </p>
-                </div>
-                <div className="flex gap-2">
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={position === 0n}
-                        onClick={onSettle}
-                    >
-                        Settle
-                    </Button>
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={onWithdraw}
-                    >
-                        Withdraw
-                    </Button>
-                </div>
-            </div>
-            <p className="text-sm">
-                {providerPositionText(position, name, amount(position))}
-            </p>
-            {booked !== 0n ? (
-                <p className="text-muted-foreground text-xs">
-                    Already settled: {amount(booked)}{" "}
-                    {booked > 0n ? `to ${name}` : "to you"}
-                </p>
-            ) : null}
-        </li>
-    );
-}
-
-function JoinableTokenPool({
-    pool,
-    symbolOf,
-    label,
-    onAdd,
-}: {
-    pool: TokenRelay;
-    symbolOf: (id: number) => string;
-    label: (account: string) => string;
-    onAdd: () => void;
-}) {
-    const symbol = symbolOf(pool.assetId);
-    const name = label(pool.owner);
-    return (
-        <li className="grid gap-2 rounded-md border p-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
-                    <p className="truncate font-medium">{name}</p>
-                    <p className="text-muted-foreground text-xs">
-                        <PoolPair
-                            assetId={pool.assetId}
-                            tokenId={pool.tokenId}
-                            symbolOf={symbolOf}
-                        />{" "}
-                        · <PoolReserves pool={pool} symbol={symbol} />
-                    </p>
-                </div>
-                <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={onAdd}
-                >
-                    Add tokens
-                </Button>
-            </div>
-            {!pool.youLinedOwner ? (
-                <p className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
-                    <TriangleAlert
-                        aria-hidden
-                        className="mt-px size-3.5 shrink-0"
-                    />
-                    <span>
-                        You haven't lined {name} in {symbol} — you'd be
-                        holding their IOU
-                    </span>
-                </p>
-            ) : null}
-        </li>
-    );
-}
-
 function TokenPools({
     pools,
     loading,
     symbolOf,
-    precisionOf,
 }: {
     pools: TokenRelay[];
     loading: boolean;
     symbolOf: (id: number) => string;
-    precisionOf: (id: number) => number;
 }) {
-    const { user, label } = useFavorContacts("/swap");
     const removeRelay = useRemoveTokenRelay();
     const { confirm, confirmDialog } = useConfirm();
-    const {
-        data: stakes = [],
-        isLoading: stakesLoading,
-        isError: stakesError,
-        refetch: refetchStakes,
-    } = useMyPoolStakes();
-    const [adding, setAdding] = useState<TokenRelay | null>(null);
-    const [settling, setSettling] = useState<PoolStake | null>(null);
-    const [withdrawing, setWithdrawing] = useState<PoolStake | null>(null);
-    const mine = pools.filter((row) => row.owner === user);
-    const joinable = pools.filter((row) => row.canAdd);
+    const pair = (pool: TokenRelay) =>
+        `${symbolOf(pool.assetId)} / ${tokenLabel(pool.tokenId)}`;
 
-    const remove = async (pool: TokenRelay, hasContributors: boolean) => {
-        if (
-            hasContributors &&
-            !(await confirm({
-                title: "Close this pool?",
-                description:
-                    "Every contributor is paid out their tokens. What they owe you is booked as their debt, and what you owe them as yours.",
-                confirmLabel: "Close pool",
-                destructive: true,
-            }))
-        ) {
-            return;
-        }
+    const closePool = async (pool: TokenRelay) => {
+        const ok = await confirm({
+            title: `Close your ${pair(pool)} pool?`,
+            description:
+                "All remaining tokens will be credited back to you. Outstanding claims will not change.",
+            confirmLabel: "Close pool",
+            cancelLabel: "Keep pool",
+            destructive: true,
+        });
+        if (!ok) return;
         removeRelay.mutate({ assetId: pool.assetId, tokenId: pool.tokenId });
     };
 
     return (
-        <section className="grid gap-6">
-            <h2 className="font-medium">Token pools</h2>
-            <div className="grid gap-3">
-                <h3 className="text-sm font-medium">Your pools</h3>
-                {loading ? (
+        <section className="grid gap-3">
+            <h2 className="font-medium">Your token pools</h2>
+            {loading ? (
+                <p className="text-muted-foreground text-sm">Loading pools…</p>
+            ) : pools.length === 0 ? (
+                <p className="text-muted-foreground text-sm">
+                    You have not posted a token pool.
+                </p>
+            ) : (
+                <>
                     <p className="text-muted-foreground text-sm">
-                        Loading pools…
+                        To resize a pool, close it and repost it with new reserves.
                     </p>
-                ) : mine.length === 0 || !user ? (
-                    <p className="text-muted-foreground text-sm">
-                        You have not posted a token pool.
-                    </p>
-                ) : (
                     <ul className="grid gap-3">
-                        {mine.map((row) => (
-                            <OwnedTokenPool
-                                key={tokenPoolKey(row)}
-                                pool={row}
-                                user={user}
-                                symbolOf={symbolOf}
-                                precisionOf={precisionOf}
-                                label={label}
-                                removing={removeRelay.isPending}
-                                onTopUp={() => setAdding(row)}
-                                onRemove={(hasContributors) =>
-                                    void remove(row, hasContributors)
-                                }
-                            />
+                        {pools.map((pool) => (
+                            <li
+                                key={poolKey(
+                                    pool.owner,
+                                    pool.assetId,
+                                    pool.tokenId,
+                                )}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3"
+                            >
+                                <div className="min-w-0">
+                                    <p className="font-medium">{pair(pool)}</p>
+                                    <p className="text-muted-foreground font-mono text-xs">
+                                        {displayAmount(pool.reserveFavor)}{" "}
+                                        {symbolOf(pool.assetId)} ·{" "}
+                                        {displayAmount(pool.tokenReserve)} tokens
+                                    </p>
+                                </div>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={removeRelay.isPending}
+                                    onClick={() => void closePool(pool)}
+                                >
+                                    Close pool
+                                </Button>
+                            </li>
                         ))}
                     </ul>
-                )}
-            </div>
-            <div className="grid gap-3">
-                <h3 className="text-sm font-medium">Your stakes</h3>
-                {stakesLoading ? (
-                    <p className="text-muted-foreground text-sm">Loading…</p>
-                ) : stakesError ? (
-                    <QueryError
-                        what="your stakes"
-                        onRetry={() => void refetchStakes()}
-                    />
-                ) : stakes.length === 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                        You have no tokens in other people's pools.
-                    </p>
-                ) : (
-                    <ul className="grid gap-3">
-                        {stakes.map((s) => (
-                            <PoolStakeCard
-                                key={tokenPoolKey(s)}
-                                stake={s}
-                                symbolOf={symbolOf}
-                                precisionOf={precisionOf}
-                                label={label}
-                                onSettle={() => setSettling(s)}
-                                onWithdraw={() => setWithdrawing(s)}
-                            />
-                        ))}
-                    </ul>
-                )}
-            </div>
-            <div className="grid gap-3">
-                <h3 className="text-sm font-medium">Pools you can join</h3>
-                {loading ? (
-                    <p className="text-muted-foreground text-sm">
-                        Loading pools…
-                    </p>
-                ) : joinable.length === 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                        No pools are open to you yet.
-                    </p>
-                ) : (
-                    <ul className="grid gap-3">
-                        {joinable.map((row) => (
-                            <JoinableTokenPool
-                                key={tokenPoolKey(row)}
-                                pool={row}
-                                symbolOf={symbolOf}
-                                label={label}
-                                onAdd={() => setAdding(row)}
-                            />
-                        ))}
-                    </ul>
-                )}
-            </div>
-            <AddTokensDialog
-                pool={adding}
-                onOpenChange={(next) => {
-                    if (!next) setAdding(null);
-                }}
-                label={label}
-            />
-            <SettleStakeDialog
-                stake={settling}
-                onOpenChange={(next) => {
-                    if (!next) setSettling(null);
-                }}
-                label={label}
-            />
-            <WithdrawStakeDialog
-                stake={withdrawing}
-                onOpenChange={(next) => {
-                    if (!next) setWithdrawing(null);
-                }}
-                label={label}
-            />
+                </>
+            )}
             {confirmDialog}
         </section>
     );
@@ -1419,7 +985,6 @@ export function PoolsSection() {
                 pools={tokenRelays}
                 loading={tokenLoading}
                 symbolOf={symbolOf}
-                precisionOf={precisionOf}
             />
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent className="flex w-[calc(100vw-1.5rem)] flex-col overflow-y-auto sm:max-w-xl">
@@ -1433,12 +998,12 @@ export function PoolsSection() {
                             </DialogDescription>
                         ) : (
                             <DialogDescription>
-                                The IOU reserve is virtual. You deposit
-                                the token reserve into this pool from your
-                                wallet. A direct swap
-                                with you pays your forwarding fee on that IOU. A
-                                payment that only delivers the tokens does not pay
-                                it again.
+                                The IOU reserve is virtual. You fund the token
+                                reserve from your wallet. Others can post their
+                                own pools for the same pair. A direct swap with
+                                you pays your forwarding fee on that IOU. A
+                                payment that only delivers the tokens does not
+                                pay it again.
                             </DialogDescription>
                         )}
                     </DialogHeader>
