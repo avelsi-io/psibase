@@ -223,7 +223,7 @@ Not a table: a snapshot of one `Pair` row. For creditor C, debtor D, asset X:
 
 ## Path pay
 
-`path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed list of hops from `quotePath`; each hop is `(account, asset_id)` plus the exact amount it must draw, and execution fails if the live price of any hop differs.
+`path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed list of hops from the query service; each hop is `(account, asset_id)` plus the exact amount it must draw, and execution fails if the live price of any hop differs.
 
 ### Hop 0
 
@@ -262,7 +262,7 @@ An invoice fulfill **does not** shrink an existing debt to the payee. The books 
 
 `quotePath` (query service, signed-in payer or payee only) searches a **scoped subgraph** (lines + reverse claims + forward offers + FX), not the whole network, and returns a sealed route, not the hops. Same fee/FX formulas as chain. Exact-in: amount is what you send. Exact-out: amount is what the payee should receive; the quote finds the send.
 
-The chain executes only a route that `quotePath` sealed, and re-prices every hop live. It never searches.
+The chain executes only sealed routes and re-prices every hop live. It never searches.
 
 ---
 
@@ -334,6 +334,20 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 Only the owner can close the pool (`rm_tok_relay`). Favor credits the owner with the tokens the pool holds **after trades**, not the amount originally posted. Closing does not change what anyone owes. To set new reserves, close the pool and post it again. If auto-debit is off, select the token in the posting form and claim the pending credit into your wallet first.
 
+### One credit relationship, several IOU pools
+
+Zac has AUD and Favor lines with John, but none with James or Mike. John has lines with both of them. All three post AUD/Favor relays with 900 units on each side and forward for free. Swapping 300 AUD through just one pool returns 225 Favor. Sending 100 AUD to each pool returns **270 Favor**. Zac still deals only with John.
+
+- For John’s pool, Zac draws on John in AUD and John draws on Zac in Favor.
+- For James’s pool, John forwards AUD to James. James converts once and forwards Favor back to John, who forwards it to Zac. Mike’s leg works the same way.
+- The shared lines must carry **300 AUD in total and 270 Favor back**, not just one leg. Existing debts cancel first. Only new exposure uses line headroom or a one-time budget. Each remote leg must also fit both lines between John and that owner.
+
+With fees, John’s own pool pays his Favor forward once. Each remote leg pays John’s AUD forward, the owner’s Favor forward and John’s Favor forward, including fixed fees each time. A live specific forward takes precedence over a global one. All the usual consent rules apply.
+
+`quoteSwap` compares the best single path, including longer paths and fixed-rate FX, with groups of 2–4 distinct pools. It considers at most eight candidates per intermediary and checks rounded allocations against the shared return limit. If Zac also connects to Sarah, her group competes with John’s; the two are never combined. A tie stays on the single path. This is a bounded search, not a guarantee of the best possible split over the whole network.
+
+The swap page shows the combined return and the number of pools, not the route participants. The plugin submits all sealed legs as `path_pay` actions in one transaction. If any leg fails, all changes to balances, budgets and reserves roll back.
+
 ### One token sale, several pools
 
 Suppose three friends each have 900 TOK in a pool. Their virtual AUD reserves are 909, 900 and 900. With no fees, selling 300 TOK into just the first pool returns 227.25 AUD. Selling 100 into each returns 270.90 AUD. Shifting a little more to the first pool (about 103.32, 98.34 and 98.34 TOK) returns about **270.91 AUD**. The owners still fund and close their pools independently.
@@ -380,8 +394,8 @@ GraphQL `activity(account, counterparty?, assetId?)` is the pair view when both 
 | Layer | Role |
 |-------|------|
 | **service** (`favor`) | Tables and actions. Source of truth. |
-| **r-favor** | GraphQL: public assets, offers, FX and relays; your own lines, obligations, requests and `activity` (rows you are a party to); `quotePath`. |
-| **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `quotePath`, …). Human decimals in, raw out. |
+| **r-favor** | GraphQL: public assets, offers, FX and relays; your own lines, obligations, requests and `activity` (rows you are a party to); `quotePath` and `quoteSwap`. |
+| **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `iouSwap`, …). Human decimals in, raw out. |
 | **ui** | React app on the `favor` subdomain. |
 
 Off-chain path search lives in the service crate (`path_find`) and is called from the plugin. The query service only serves the subgraph.

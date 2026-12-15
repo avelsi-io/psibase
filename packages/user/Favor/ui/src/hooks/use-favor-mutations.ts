@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { TokenSalePlan } from "@/hooks/use-token-swap-quote";
+import { humanToRaw } from "@/lib/amount";
 import { FAVOR_SERVICE } from "@/lib/constants";
 import { favorAuthorized } from "@/lib/graphql";
 import { favorErrorMessage } from "@/lib/favor-errors";
@@ -484,6 +485,116 @@ export function useQuotePath() {
                 hopCount: q.hopCount,
             };
         },
+    });
+}
+
+type SwapQuote = Omit<PathQuote, "route" | "hopCount"> & {
+    legs: PathQuote[];
+};
+
+function validSwapQuote(q: SwapQuote, expectedIn: bigint, maxHops: number) {
+    if (!Array.isArray(q?.legs) || q.legs.length < 1 || q.legs.length > 4) {
+        return false;
+    }
+    const positiveRaw = (s: string) =>
+        typeof s === "string" &&
+        /^[1-9]\d{0,19}$/.test(s) &&
+        BigInt(s) < (1n << 64n);
+    // Exact-in has no slippage: the output sum must also be the minimum.
+    for (const part of [q, ...q.legs]) {
+        if (
+            !part ||
+            !positiveRaw(part.amountIn) ||
+            !positiveRaw(part.amountOut) ||
+            part.minReturn !== part.amountOut ||
+            !Number.isSafeInteger(part.expiresAt)
+        ) {
+            return false;
+        }
+    }
+
+    const routes = new Set<string>();
+    let totalIn = 0n;
+    let totalOut = 0n;
+    for (const leg of q.legs) {
+        if (
+            typeof leg.route !== "string" ||
+            !leg.route.trim() ||
+            routes.has(leg.route) ||
+            !Number.isInteger(leg.hopCount) ||
+            leg.hopCount < 2 ||
+            leg.hopCount > maxHops ||
+            (q.legs.length > 1 && ![2, 4].includes(leg.hopCount))
+        ) {
+            return false;
+        }
+        routes.add(leg.route);
+        totalIn += BigInt(leg.amountIn);
+        totalOut += BigInt(leg.amountOut);
+    }
+    return (
+        totalIn === expectedIn &&
+        totalIn === BigInt(q.amountIn) &&
+        totalOut === BigInt(q.amountOut)
+    );
+}
+
+function checkSwapExpiry(expiresAt: number) {
+    if (expiresAt * 1000 <= Date.now()) {
+        throw new Error("That quote expired. Try again.");
+    }
+}
+
+export function useQuoteSwap() {
+    return useMutation({
+        mutationFn: async (p: {
+            amount: string;
+            precision: number;
+            fromAsset: number;
+            toAsset: number;
+            maxHops: number;
+        }) => {
+            const data = await quoteGraphql<{ quoteSwap: SwapQuote }>(
+                favorAuthorized.authorized.graphql,
+                `{ quoteSwap(amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, maxHops: ${p.maxHops}) {
+                    amountIn amountOut minReturn expiresAt
+                    legs { route amountIn amountOut minReturn expiresAt hopCount }
+                } }`,
+            );
+            const q = data.quoteSwap;
+            const expectedIn = humanToRaw(p.amount, p.precision);
+            if (!validSwapQuote(q, expectedIn, p.maxHops)) {
+                throw new Error("Invalid swap quote. Try again.");
+            }
+            const expiresAt = Math.min(
+                q.expiresAt,
+                ...q.legs.map((leg) => leg.expiresAt),
+            );
+            checkSwapExpiry(expiresAt);
+            return { ...q, fromAsset: p.fromAsset, toAsset: p.toAsset, expiresAt };
+        },
+    });
+}
+
+export function useIouSwap() {
+    const invalidate = useInvalidateFavor();
+    return useMutation({
+        mutationFn: (q: SwapQuote & { fromAsset: number; toAsset: number }) => {
+            // A background tab can delay the page's refresh timer.
+            checkSwapExpiry(q.expiresAt);
+            return favorCall("iouSwap", [
+                q.fromAsset,
+                q.toAsset,
+                q.amountIn,
+                q.minReturn,
+                q.legs.map((leg) => leg.route),
+            ]);
+        },
+        onSuccess: () => {
+            invalidate();
+            toast.success("Swap succeeded");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
     });
 }
 

@@ -206,14 +206,57 @@ pub fn seal(
     Ok(hex_encode(&blob))
 }
 
-pub fn open(secret: &[u8], encoded: &str, now: i64) -> Result<OpenedRoute, &'static str> {
+fn decode(encoded: &str) -> Result<(Vec<u8>, RouteTerms), &'static str> {
     let blob = hex_decode(encoded)?;
-    let expect = 53 + 24 + SLOTS * SEALED + 32;
-    if blob.len() != expect || secret.len() != 32 {
+    if blob.len() != 53 + 24 + SLOTS * SEALED + 32 {
         return Err(INVALID);
     }
     let terms = parse_context(&blob[..53])?;
-    if terms.expires_at < now || terms.expires_at > now + SKEW {
+    Ok((blob, terms))
+}
+
+/// Plugin preflight only: read public envelope fields, never the hops. These
+/// fields are unauthenticated until `path_pay` opens each route on chain.
+/// Check the entire batch before adding any actions to the transaction.
+pub fn swap_amounts(
+    routes: &[String],
+    from_asset: u16,
+    to_asset: u16,
+    mut amount_in: u64,
+    mut min_return: u64,
+) -> Result<Vec<(u64, u64)>, &'static str> {
+    if from_asset == to_asset || !(1..=crate::split::MAX_LEGS).contains(&routes.len()) {
+        return Err(INVALID);
+    }
+    let mut batch = None;
+    let mut amounts = Vec::with_capacity(routes.len());
+    for (i, route) in routes.iter().enumerate() {
+        let (_, t) = decode(route)?;
+        let context = (t.payer, t.epoch, t.expires_at);
+        if t.payer != t.payee
+            || t.from_asset != from_asset
+            || t.to_asset != to_asset
+            || t.amount_in == 0
+            || t.amount_out == 0
+            || batch.is_some_and(|previous| previous != context)
+            || routes[..i].contains(route)
+        {
+            return Err(INVALID);
+        }
+        batch = Some(context);
+        amount_in = amount_in.checked_sub(t.amount_in).ok_or(INVALID)?;
+        min_return = min_return.checked_sub(t.amount_out).ok_or(INVALID)?;
+        amounts.push((t.amount_in, t.amount_out));
+    }
+    if amount_in != 0 || min_return != 0 {
+        return Err(INVALID);
+    }
+    Ok(amounts)
+}
+
+pub fn open(secret: &[u8], encoded: &str, now: i64) -> Result<OpenedRoute, &'static str> {
+    let (blob, terms) = decode(encoded)?;
+    if secret.len() != 32 || terms.expires_at < now || terms.expires_at > now + SKEW {
         return Err(INVALID);
     }
     let nonce: [u8; 24] = blob[53..77].try_into().unwrap();
@@ -327,6 +370,64 @@ mod tests {
         assert_eq!(opened.terms.payer, acct(1));
         assert_eq!(opened.terms.amount_in, 101);
         assert_eq!(opened.terms.amount_out, 100);
+    }
+
+    #[test]
+    fn iou_swap_preflight_binds_self_payment_assets_and_checked_totals() {
+        let leg = |payer, payee, amount_in, seed| {
+            let terms = RouteTerms {
+                payer: acct(payer),
+                payee: acct(payee),
+                to_asset: 8,
+                amount_in,
+                ..terms()
+            };
+            seal(
+                &KEY,
+                terms,
+                &[hop(2, 7), hop(payee, 8)],
+                &[amount_in, 100],
+                &random(seed),
+            )
+            .unwrap()
+        };
+        let first = leg(1, 1, 101, 1);
+        let second = leg(1, 1, 105, 2);
+        let routes = [first.clone(), second.clone()];
+        assert_eq!(
+            swap_amounts(&routes, 7, 8, 206, 200),
+            Ok(vec![(101, 100), (105, 100)])
+        );
+        assert_eq!(
+            swap_amounts(&routes[..1], 7, 8, 101, 100),
+            Ok(vec![(101, 100)])
+        );
+        for (from, to, send, receive) in [
+            (8, 7, 206, 200),
+            (7, 7, 206, 200),
+            (7, 8, 205, 200),
+            (7, 8, 206, 199),
+            (7, 8, 206, 201),
+        ] {
+            assert_eq!(swap_amounts(&routes, from, to, send, receive), Err(INVALID));
+        }
+        for other in [leg(1, 3, 105, 2), leg(3, 3, 105, 2), String::new()] {
+            assert_eq!(
+                swap_amounts(&[first.clone(), other], 7, 8, 206, 200),
+                Err(INVALID)
+            );
+        }
+        assert_eq!(
+            swap_amounts(&[first.clone(), first], 7, 8, 202, 200),
+            Err(INVALID)
+        );
+        assert_eq!(
+            swap_amounts(&[leg(1, 1, u64::MAX, 3), second], 7, 8, 104, 200),
+            Err(INVALID)
+        );
+        assert_eq!(swap_amounts(&[], 7, 8, 0, 0), Err(INVALID));
+        let five: Vec<_> = (1..=5).map(|i| leg(1, 1, 100, i)).collect();
+        assert_eq!(swap_amounts(&five, 7, 8, 500, 500), Err(INVALID));
     }
 
     #[test]

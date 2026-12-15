@@ -7,7 +7,7 @@ pub mod path_find;
 pub mod pricing;
 /// Sealed route envelopes. Search stays in the query service.
 pub mod route;
-/// Bounded quote search across direct token pools.
+/// Bounded quote search across token or IOU pools of one pair.
 pub mod split;
 pub mod tables;
 

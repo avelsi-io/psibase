@@ -487,10 +487,12 @@ mod service {
                 .map_or((0, 0), |f| (f.fee_fixed.value, f.fee_percent));
             let pool = split::Pool {
                 owner: r.owner,
-                tokens: *held,
-                favor: r.reserve_favor.value,
-                fee_fixed,
-                fee_percent,
+                reserve_in: *held,
+                reserve_out: r.reserve_favor.value,
+                fee: split::Fee {
+                    fixed: fee_fixed,
+                    ppm: fee_percent,
+                },
             };
             let claim = pool.owed(amount);
             let connection = Connection::get_live(user, r.owner, r.asset_id);
@@ -569,7 +571,7 @@ mod service {
                     .into_iter()
                     .map(|leg| TokenSwapLegView {
                         owner: leg.owner,
-                        tokens: leg.tokens.to_string(),
+                        tokens: leg.amount_in.to_string(),
                         owed: leg.owed.to_string(),
                     })
                     .collect();
@@ -1171,6 +1173,48 @@ mod service {
             seal_route(user, from, to, amount, fromAsset, toAsset, max_hops)
         }
 
+        /// Sell an exact decimal amount of one IOU for another as the signed-in
+        /// user. A single route or a split, with no intermediary identities.
+        async fn quoteSwap(
+            &self,
+            amount: String,
+            fromAsset: u16,
+            toAsset: u16,
+            maxHops: Option<u8>,
+        ) -> Result<SwapQuote> {
+            let user = self.user()?;
+            if fromAsset == toAsset {
+                return Err(async_graphql::Error::new("swap requires different assets"));
+            }
+            let from = Asset::get(fromAsset)
+                .ok_or_else(|| async_graphql::Error::new("unknown input asset"))?;
+            let amount_in = Quantity::from_str(&amount, from.precision)
+                .map_err(|_| async_graphql::Error::new("amount is not a valid decimal"))?
+                .value;
+            if amount_in == 0 {
+                return Err(async_graphql::Error::new("amount must be positive"));
+            }
+            let max_hops = maxHops.unwrap_or(6).clamp(1, 12);
+            let graph = build_path_graph(user, user, Some(max_hops), &[]);
+            let (lines, routing, fx) = graph_edges(&graph);
+            let plan = favor::path_find::find_favor_swap(
+                &lines, &routing, &fx, user, amount_in, fromAsset, toAsset, max_hops, graph.now,
+            )
+            .ok_or_else(|| async_graphql::Error::new("no path"))?;
+            let legs = plan
+                .legs
+                .iter()
+                .map(|leg| seal_quote(leg, user, user, fromAsset, leg.amount_out, graph.now))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(SwapQuote {
+                amountIn: amount_in.to_string(),
+                amountOut: plan.amount_out.to_string(),
+                minReturn: plan.amount_out.to_string(),
+                expiresAt: legs[0].expiresAt,
+                legs,
+            })
+        }
+
         /// Quote selling `amount` raw tokens into `owner`'s pool for `assetId`,
         /// then routing the proceeds back to yourself in `toAsset`: tokens for
         /// an IOU the pool does not pay in, through relays and FX offers.
@@ -1587,6 +1631,16 @@ mod service {
                 .after(after)
                 .query()
         }
+    }
+
+    /// Aggregate raw amounts and the independently sealed routes to submit together.
+    #[derive(SimpleObject)]
+    struct SwapQuote {
+        amountIn: String,
+        amountOut: String,
+        minReturn: String,
+        expiresAt: i64,
+        legs: Vec<RouteQuote>,
     }
 
     #[derive(SimpleObject)]

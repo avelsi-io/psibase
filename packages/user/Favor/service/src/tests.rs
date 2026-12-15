@@ -791,10 +791,15 @@ mod tests {
         let q = reply
             .pointer("/data/quotePath")
             .unwrap_or_else(|| panic!("quotePath failed: {reply}"));
-        let num = |k: &str| q[k].as_str().unwrap().parse::<u64>().unwrap();
+        let quote = read_path_quote(q);
         if exact_out {
-            assert_eq!(num("amountOut"), amount_raw);
+            assert_eq!(quote.amount_out, amount_raw);
         }
+        quote
+    }
+
+    fn read_path_quote(q: &serde_json::Value) -> Quoted {
+        let num = |k: &str| q[k].as_str().unwrap().parse::<u64>().unwrap();
         Quoted {
             route: q["route"].as_str().unwrap().to_string(),
             amount_in: num("amountIn"),
@@ -1042,6 +1047,208 @@ mod tests {
         assert_eq!(
             exp(&chain, net.alice, net.john, net.aud),
             first.amount_out + third.amount_out
+        );
+        Ok(())
+    }
+
+    /// Zac can only reach John. John can swap locally or forward AUD to James
+    /// or Mike and bring the USD back. Only the two shared lines deplete.
+    fn swap_net(chain: &psibase::Chain) -> (AccountNumber, [AccountNumber; 3], u16, u16) {
+        Wrapper::push(chain).init().get().unwrap();
+        let zac = account!("zac");
+        let john = account!("john");
+        let james = account!("james");
+        let mike = account!("mike");
+        chain.new_account(zac).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let reserve = Quantity::new(9_000_000);
+        let limit = Quantity::new(3_000_000);
+        for (owner, peer) in [(john, zac), (james, john), (mike, john)] {
+            chain.new_account(owner).unwrap();
+            let host = Wrapper::push_from(chain, owner);
+            host.st_relay(aud, reserve, usd, reserve).get().unwrap();
+            forward_any(chain, owner, usd);
+            let shared = peer == zac;
+            host.st_crd_lne(peer, aud, limit, shared).get().unwrap();
+            Wrapper::push_from(chain, peer)
+                .st_crd_lne(owner, usd, limit, shared)
+                .get()
+                .unwrap();
+        }
+        forward_any(chain, john, aud);
+        // John owes Zac 50 AUD, and Zac owes John 40 USD.
+        Wrapper::push_from(chain, john)
+            .deposit(zac, aud, Quantity::new(500_000), 0)
+            .get()
+            .unwrap();
+        Wrapper::push_from(chain, zac)
+            .deposit(john, usd, Quantity::new(400_000), 0)
+            .get()
+            .unwrap();
+        ensure_route_key(chain);
+        (zac, [john, james, mike], aud, usd)
+    }
+
+    fn swap_query(aud: u16, usd: u16, amount: &str) -> String {
+        format!(
+            r#"{{ quoteSwap(amount: "{amount}", fromAsset: {aud}, toAsset: {usd}, maxHops: 4) {{
+                amountIn amountOut minReturn expiresAt
+                legs {{ route amountIn amountOut minReturn expiresAt hopCount }}
+            }} }}"#
+        )
+    }
+
+    fn swap_legs(
+        chain: &psibase::Chain,
+        user: AccountNumber,
+        (aud, usd): (u16, u16),
+        expected_out: u64,
+    ) -> Vec<Quoted> {
+        let reply = favor_gql_as(chain, user, &swap_query(aud, usd, "300")).unwrap();
+        assert_eq!(gql_error(&reply), "(no error)", "{reply}");
+        let swap = &reply["data"]["quoteSwap"];
+        assert_eq!(swap["amountIn"], "3000000");
+        assert_eq!(swap["amountOut"], expected_out.to_string());
+        assert_eq!(swap["minReturn"], swap["amountOut"]);
+        assert!(swap["expiresAt"].as_i64().unwrap() > chain_seconds(chain));
+        let mut legs = Vec::new();
+        for row in swap["legs"].as_array().unwrap() {
+            assert_eq!(row["expiresAt"], swap["expiresAt"]);
+            let leg = read_path_quote(row);
+            assert_eq!(leg.min_return, leg.amount_out);
+            legs.push(leg);
+        }
+        // The plugin reads each action's signed amounts from the public
+        // envelope fields, not the GraphQL leg amounts.
+        let routes: Vec<_> = legs.iter().map(|q| q.route.clone()).collect();
+        let amounts =
+            crate::route::swap_amounts(&routes, aud, usd, 3_000_000, expected_out).unwrap();
+        assert_eq!(
+            amounts,
+            legs.iter()
+                .map(|q| (q.amount_in, q.amount_out))
+                .collect::<Vec<_>>()
+        );
+        legs
+    }
+
+    fn push_swap(
+        chain: &psibase::Chain,
+        user: AccountNumber,
+        legs: Vec<Quoted>,
+    ) -> ChainEmptyResult {
+        let mut tx = Transaction::default();
+        for leg in legs {
+            tx.actions.push(Wrapper::pack_from(user).path_pay(
+                leg.route,
+                Quantity::new(leg.amount_in),
+                Quantity::new(leg.min_return),
+                0,
+            ));
+        }
+        chain.fill_tapos(&mut tx, 2);
+        let trace = chain.push(&SignedTransaction {
+            transaction: tx.packed().into(),
+            ..Default::default()
+        });
+        chain.start_block();
+        ChainEmptyResult { trace }
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn iou_swap_caller_and_shared_capacity(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let (zac, [john, james, _], aud, usd) = swap_net(&chain);
+        let query = swap_query(aud, usd, "300");
+        let reply = favor_gql(&chain, &query)?;
+        assert!(gql_error(&reply).contains("sign in"), "{reply}");
+        assert!(reply["data"]["quoteSwap"].is_null(), "{reply}");
+        let reply = favor_gql_as(&chain, james, &query)?;
+        assert_eq!(gql_error(&reply), "no path", "{reply}");
+
+        // Each leg fits, but the shared entry has only 300 + 50 AUD in total.
+        let reply = favor_gql_as(&chain, zac, &swap_query(aud, usd, "350.0001"))?;
+        assert_eq!(gql_error(&reply), "no path", "{reply}");
+
+        // The shared exit now fits 185 + 40 USD: no split can beat the single.
+        Wrapper::push_from(&chain, zac)
+            .st_crd_lne(john, usd, Quantity::new(1_850_000), true)
+            .get()?;
+        let legs = swap_legs(&chain, zac, (aud, usd), 2_250_000);
+        assert_eq!(legs.len(), 1);
+        push_swap(&chain, zac, legs).get()?;
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn iou_swap_beats_quote_path_and_executes_three_legs(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (zac, [john, james, mike], aud, usd) = swap_net(&chain);
+        let single = quote_between(&chain, zac, zac, zac, (aud, usd), 3_000_000, false);
+        assert_eq!(
+            (single.amount_in, single.amount_out),
+            (3_000_000, 2_250_000)
+        );
+        assert_eq!(single.min_return, single.amount_out);
+
+        let legs = swap_legs(&chain, zac, (aud, usd), 2_700_000);
+        assert_eq!(legs.len(), 3);
+        for leg in &legs {
+            assert_eq!((leg.amount_in, leg.amount_out), (1_000_000, 900_000));
+        }
+        push_swap(&chain, zac, legs).get()?;
+
+        for owner in [john, james, mike] {
+            assert_eq!(relay_sides(owner, aud, usd), (10_000_000, 8_100_000));
+        }
+        assert_eq!(signed_for(john, zac, aud), 2_500_000);
+        assert_eq!(signed_for(zac, john, usd), 2_300_000);
+        assert_eq!(Pair::line(john, zac, aud).unwrap().remaining.value, 500_000);
+        assert_eq!(Pair::line(zac, john, usd).unwrap().remaining.value, 700_000);
+        for owner in [james, mike] {
+            assert_eq!(signed_for(owner, john, aud), 1_000_000);
+            assert_eq!(signed_for(john, owner, usd), 900_000);
+            assert_eq!(signed_for(zac, owner, aud), 0);
+            assert_eq!(signed_for(zac, owner, usd), 0);
+        }
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn iou_swap_stale_last_leg_rolls_back_the_batch(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (zac, [john, james, mike], aud, usd) = swap_net(&chain);
+        let mut legs = swap_legs(&chain, zac, (aud, usd), 2_700_000);
+        // Only the two-hop leg uses John's curve. Run both remote legs first.
+        legs.sort_by_key(|q| std::cmp::Reverse(q.hops));
+        assert_eq!(legs.iter().map(|q| q.hops).collect::<Vec<_>>(), [4, 4, 2]);
+        Wrapper::push_from(&chain, john)
+            .st_relay(
+                aud,
+                Quantity::new(9_000_000),
+                usd,
+                Quantity::new(10_000_000),
+            )
+            .get()?;
+        push_swap(&chain, zac, legs).match_error("path price changed since the quote")?;
+
+        assert_eq!(relay_sides(john, aud, usd), (9_000_000, 10_000_000));
+        for owner in [james, mike] {
+            assert_eq!(relay_sides(owner, aud, usd), (9_000_000, 9_000_000));
+            assert_eq!(signed_for(owner, john, aud), 0);
+            assert_eq!(signed_for(john, owner, usd), 0);
+        }
+        assert_eq!(signed_for(john, zac, aud), -500_000);
+        assert_eq!(signed_for(zac, john, usd), -400_000);
+        assert_eq!(
+            Pair::line(john, zac, aud).unwrap().remaining.value,
+            3_000_000
+        );
+        assert_eq!(
+            Pair::line(zac, john, usd).unwrap().remaining.value,
+            3_000_000
         );
         Ok(())
     }

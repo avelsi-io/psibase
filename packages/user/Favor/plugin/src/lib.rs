@@ -39,6 +39,7 @@ define_trust! {
         High => "
             - Disown a debt you owe (reduces what you owe one account; they do not sign, and it cannot be undone)
             - Path-pay (draw on others' credit along a path)
+            - Swap IOUs along one or more sealed paths in one transaction
             - Take an FX order that can draw both lines
             - Pay an invoice along a path (max spend)
             - Run a repeating payment (draws the payer)
@@ -97,6 +98,7 @@ define_trust! {
             disown,
             take_fx,
             path_pay,
+            iou_swap,
             pay_inv,
             run_pay_auth,
             cash_out,
@@ -129,7 +131,22 @@ fn time_point(seconds: u32) -> TimePointSec {
     }
 }
 
-/// Parse a human decimal (`"1.45"`) into raw units using GraphQL asset precision.
+fn queue_path_payment(
+    route: String,
+    amount: u64,
+    min_return: u64,
+    request_id: u32,
+) -> Result<(), Error> {
+    let packed = favor::action_structs::path_pay {
+        route,
+        amount: Quantity::new(amount),
+        min_return: Quantity::new(min_return),
+        request_id,
+    }
+    .packed();
+    add_action_to_transaction(favor::action_structs::path_pay::ACTION_NAME, &packed)
+}
+
 fn parse_raw(amount: &str) -> Result<u64, Error> {
     amount
         .trim()
@@ -137,6 +154,7 @@ fn parse_raw(amount: &str) -> Result<u64, Error> {
         .map_err(|_| ErrorType::ConversionError("amount must be a raw integer".into()).into())
 }
 
+/// Parse a human decimal (`"1.45"`) into raw units using GraphQL asset precision.
 fn parse_amount(asset_id: u16, amount: &str) -> Result<Quantity, Error> {
     let asset = query::fetch_asset::fetch_asset(asset_id)?;
     let precision = asset.precision()?;
@@ -802,16 +820,34 @@ impl Api for FavorPlugin {
             return Err(ErrorType::ConversionError("route required".into()).into());
         }
         // Amounts are raw integer strings from the sealed quote, not human decimals.
-        let amount = Quantity::new(parse_raw(&amount)?);
-        let min_return = Quantity::new(parse_raw(&min_return)?);
-        let packed = favor::action_structs::path_pay {
+        queue_path_payment(
             route,
-            amount,
-            min_return,
+            parse_raw(&amount)?,
+            parse_raw(&min_return)?,
             request_id,
+        )
+    }
+
+    fn iou_swap(
+        from_asset: u16,
+        to_asset: u16,
+        amount_in: String,
+        min_return: String,
+        routes: Vec<String>,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::iou_swap)?;
+        let amounts = favor::route::swap_amounts(
+            &routes,
+            from_asset,
+            to_asset,
+            parse_raw(&amount_in)?,
+            parse_raw(&min_return)?,
+        )
+        .map_err(|e| ErrorType::ConversionError(e.into()))?;
+        for (route, (amount, minimum)) in routes.into_iter().zip(amounts) {
+            queue_path_payment(route, amount, minimum, 0)?;
         }
-        .packed();
-        add_action_to_transaction(favor::action_structs::path_pay::ACTION_NAME, &packed)
+        Ok(())
     }
 
     fn pay_inv(route: String, max_spend: String, request_id: u32) -> Result<(), Error> {

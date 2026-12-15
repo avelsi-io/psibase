@@ -327,6 +327,16 @@ interface api {
         request-id: u32,
     ) -> result<_, error>;
 
+    /// Submit all sealed routes from `quoteSwap` in one transaction. The
+    /// aggregate input and minimum return are raw integer strings.
+    iou-swap: func(
+        from-asset: u16,
+        to-asset: u16,
+        amount-in: string,
+        min-return: string,
+        routes: list<string>,
+    ) -> result<_, error>;
+
     /// Pay exactly the outstanding invoice amount with a sealed route.
     /// `max-spend` is a raw integer in the first hop's asset.
     pay-inv: func(

@@ -10,6 +10,7 @@ use psibase::AccountNumber;
 
 pub use crate::math::{PPM_SCALE, RATE_SCALE};
 use crate::pricing::{forward_fee, Hop, Pools, Swap, Terms};
+use crate::split;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineEdge {
@@ -25,6 +26,24 @@ pub struct LineEdge {
     pub exposure: u64,
     /// True if a real credit-line row exists (not a reverse-claim-only edge).
     pub is_line: bool,
+}
+
+impl LineEdge {
+    fn total_limit(&self) -> u64 {
+        // A shared line can cancel a reverse claim before opening exposure.
+        // Pair::add_claim also needs each individual delta to fit an i64.
+        let room = (i64::MAX as u64).saturating_sub(self.exposure);
+        self.capacity.min(room.saturating_add(self.reverse_claim))
+    }
+
+    fn forward_limit(&self, policy: &RoutingEdge, known: &Known) -> u64 {
+        let limit = self.total_limit();
+        if policy.allow_unknown || known.contains(self.debtor, self.creditor, self.asset_id) {
+            limit
+        } else {
+            limit.min(self.reverse_claim)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,32 +149,32 @@ fn fx_visible(e: &FxEdge, fx: &[FxEdge], now: i64) -> bool {
     e.is_relay() || (policy_live(e.expires_at, now) && e.fx_rate > 0)
 }
 
-fn is_global_creditor(c: AccountNumber) -> bool {
-    c.value == 0
+/// Index once per quote: a hub may forward to many candidate pool owners.
+struct LiveForwards<'a> {
+    offers: HashMap<(AccountNumber, AccountNumber, u16), &'a RoutingEdge>,
 }
 
-fn resolve_routing<'a>(
-    routing: &'a [RoutingEdge],
-    next_creditor: AccountNumber,
-    debtor: AccountNumber,
-    asset_id: u16,
-    now: i64,
-) -> Option<&'a RoutingEdge> {
-    let mut global = None;
-    for r in routing {
-        if r.debtor != debtor || r.asset_id != asset_id {
-            continue;
-        }
-        if !policy_live(r.expires_at, now) {
-            continue;
-        }
-        if is_global_creditor(r.creditor) {
-            global = Some(r);
-        } else if r.creditor == next_creditor {
-            return Some(r);
-        }
+impl<'a> LiveForwards<'a> {
+    fn new(routing: &'a [RoutingEdge], now: i64) -> Self {
+        let offers = routing
+            .iter()
+            .filter(|r| policy_live(r.expires_at, now))
+            .map(|r| ((r.debtor, r.creditor, r.asset_id), r))
+            .collect();
+        Self { offers }
     }
-    global
+
+    fn resolve(
+        &self,
+        creditor: AccountNumber,
+        debtor: AccountNumber,
+        asset: u16,
+    ) -> Option<&'a RoutingEdge> {
+        self.offers
+            .get(&(debtor, creditor, asset))
+            .or_else(|| self.offers.get(&(debtor, AccountNumber::new(0), asset)))
+            .copied()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -293,7 +312,17 @@ pub fn find_favor_path(
     now: i64,
 ) -> Option<PathQuote> {
     find_favor_path_inner(
-        lines, routing, fx, sender, payee, amount_in, from_asset, to_asset, max_hops, now, false,
+        &index_lines(lines),
+        &LiveForwards::new(routing, now),
+        fx,
+        sender,
+        payee,
+        amount_in,
+        from_asset,
+        to_asset,
+        max_hops,
+        now,
+        false,
     )
 }
 
@@ -314,14 +343,24 @@ pub fn find_favor_path_sell(
     now: i64,
 ) -> Option<PathQuote> {
     find_favor_path_inner(
-        lines, routing, fx, sender, payee, amount_in, from_asset, to_asset, max_hops, now, true,
+        &index_lines(lines),
+        &LiveForwards::new(routing, now),
+        fx,
+        sender,
+        payee,
+        amount_in,
+        from_asset,
+        to_asset,
+        max_hops,
+        now,
+        true,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn find_favor_path_inner(
-    lines: &[LineEdge],
-    routing: &[RoutingEdge],
+    lines: &LineIndex<'_>,
+    routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     sender: AccountNumber,
     payee: AccountNumber,
@@ -332,7 +371,7 @@ fn find_favor_path_inner(
     now: i64,
     allow_same_asset_return: bool,
 ) -> Option<PathQuote> {
-    if amount_in == 0 || max_hops == 0 {
+    if amount_in == 0 || amount_in > i64::MAX as u64 || max_hops == 0 {
         return None;
     }
     // One hop cannot draw the sender. A same-asset return requires a middleman
@@ -350,7 +389,7 @@ fn find_favor_path_inner(
     let LineIndex {
         by_debtor: lines_by_debtor,
         known,
-    } = index_lines(lines);
+    } = lines;
 
     let mut fx_by_poster_from: HashMap<(AccountNumber, u16), Vec<&FxEdge>> = HashMap::new();
     for e in fx {
@@ -370,7 +409,8 @@ fn find_favor_path_inner(
         return None;
     };
     for line in first_lines {
-        if line.asset_id != from_asset || line.creditor == sender || amount_in > line.capacity {
+        if line.asset_id != from_asset || line.creditor == sender || amount_in > line.total_limit()
+        {
             continue;
         }
         let label = Label {
@@ -409,10 +449,9 @@ fn find_favor_path_inner(
                 label.asset,
                 label.amount,
                 &label.pools,
-                &lines_by_debtor,
-                &known,
+                lines_by_debtor,
+                known,
                 routing,
-                now,
                 sender,
                 allow_same_asset_return,
                 &mut admitted,
@@ -430,10 +469,9 @@ fn find_favor_path_inner(
                         e.to_asset,
                         after_fx,
                         &pools,
-                        &lines_by_debtor,
-                        &known,
+                        lines_by_debtor,
+                        known,
                         routing,
-                        now,
                         sender,
                         allow_same_asset_return,
                         &mut admitted,
@@ -484,7 +522,7 @@ fn find_favor_path_inner(
 /// hop has no live routing policy, or changes currency with no visible edge.
 fn path_terms(
     hop_keys: &[(AccountNumber, u16)],
-    routing: &[RoutingEdge],
+    routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     now: i64,
 ) -> Option<Terms> {
@@ -502,7 +540,7 @@ fn path_terms(
             })?;
             Some(edge.swap(&mut terms.pools))
         };
-        let policy = resolve_routing(routing, creditor, debtor, to_asset, now)?;
+        let policy = routing.resolve(creditor, debtor, to_asset)?;
         terms.hops.push(Hop {
             swap,
             fee_fixed: policy.hop_fee_fixed,
@@ -517,7 +555,7 @@ fn path_terms(
 fn simulate_path_fees(
     hop_keys: &[(AccountNumber, u16)],
     amount_in: u64,
-    routing: &[RoutingEdge],
+    routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     now: i64,
 ) -> Option<Vec<PathHop>> {
@@ -538,6 +576,151 @@ fn simulate_path_fees(
             })
             .collect(),
     )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SwapPlan {
+    pub legs: Vec<PathQuote>,
+    pub amount_out: u64,
+}
+
+/// Compare an ordinary exact-in self payment (including FX and longer paths)
+/// with groups of pools reached through a single neighbour. Within a group
+/// only the first and last draws are shared. Every other line and every
+/// curve belongs to exactly one branch, so the legs can run in any order.
+#[allow(clippy::too_many_arguments)]
+pub fn find_favor_swap(
+    lines: &[LineEdge],
+    routing: &[RoutingEdge],
+    fx: &[FxEdge],
+    sender: AccountNumber,
+    amount_in: u64,
+    from_asset: u16,
+    to_asset: u16,
+    max_hops: u8,
+    now: i64,
+) -> Option<SwapPlan> {
+    if from_asset == to_asset || amount_in == 0 {
+        return None;
+    }
+    let index = index_lines(lines);
+    let routing = &LiveForwards::new(routing, now);
+    let mut best = find_favor_path_inner(
+        &index,
+        routing,
+        fx,
+        sender,
+        sender,
+        amount_in,
+        from_asset,
+        Some(to_asset),
+        max_hops,
+        now,
+        false,
+    )
+    .map(|single| SwapPlan {
+        amount_out: single.amount_out,
+        legs: vec![single],
+    });
+    // A split always needs at least one remote pool: user -> hub -> owner
+    // in the input asset, then owner -> hub -> user in the output asset.
+    if max_hops < 4 {
+        return best;
+    }
+    let relays: HashMap<_, _> = fx
+        .iter()
+        .filter(|e| {
+            e.is_relay()
+                && e.poster != sender
+                && e.from_asset == from_asset
+                && e.to_asset == to_asset
+        })
+        .map(|e| (e.poster, e))
+        .collect();
+    if relays.len() < 2 {
+        return best;
+    }
+    let pool = |relay: &FxEdge, fee| split::Pool {
+        owner: relay.poster,
+        reserve_in: relay.reserve_in,
+        reserve_out: relay.reserve_out,
+        fee,
+    };
+    let forward = |line: &LineEdge| {
+        let offer = routing.resolve(line.creditor, line.debtor, line.asset_id)?;
+        let fee = split::Fee {
+            fixed: offer.hop_fee_fixed,
+            ppm: offer.hop_fee_percent_ppm,
+        };
+        Some((fee, line.forward_limit(offer, &index.known)))
+    };
+    let return_to = |debtor, creditor| {
+        let line = index
+            .by_debtor
+            .get(&debtor)?
+            .iter()
+            .find(|l| l.creditor == creditor && l.asset_id == to_asset)?;
+        forward(line)
+    };
+    for first in index.by_debtor.get(&sender)? {
+        let hub = first.creditor;
+        if hub == sender || first.asset_id != from_asset || first.total_limit() < amount_in {
+            continue;
+        }
+        let Some((exit_fee, exit_capacity)) = return_to(hub, sender) else {
+            continue;
+        };
+        let best_out = best.as_ref().map_or(0, |p| p.amount_out);
+        if exit_capacity <= best_out {
+            continue;
+        }
+        // The hub's own curve converts before its one output fee. Remote
+        // branches also pay the hub on the way in and the owner on the way out.
+        let local = relays
+            .get(&hub)
+            .and_then(|r| pool(r, exit_fee).candidate(exit_capacity.min(i64::MAX as u64), 0));
+        let remote = index.by_debtor[&hub].iter().filter_map(|line| {
+            let owner = line.creditor;
+            if line.asset_id != from_asset || owner == hub {
+                return None;
+            }
+            let relay = relays.get(&owner)?;
+            let (entry_fee, entry_capacity) = forward(line)?;
+            let (pool_fee, pool_capacity) = return_to(owner, hub)?;
+            pool(relay, pool_fee)
+                .candidate(pool_capacity.min(i64::MAX as u64), 0)?
+                .via(entry_fee, entry_capacity, exit_fee)
+        });
+        let candidates = local.into_iter().chain(remote).collect();
+        let Some(plan) = split::best_swap(candidates, amount_in, exit_capacity) else {
+            continue;
+        };
+        if plan.owed <= best_out {
+            continue;
+        }
+        let mut legs = Vec::with_capacity(plan.legs.len());
+        for leg in plan.legs {
+            let mut keys = vec![(hub, from_asset)];
+            if leg.owner != hub {
+                keys.extend([(leg.owner, from_asset), (hub, to_asset)]);
+            }
+            keys.push((sender, to_asset));
+            let hops = simulate_path_fees(&keys, leg.amount_in, routing, fx, now)?;
+            if hops.last()?.amount != leg.owed {
+                return None;
+            }
+            legs.push(PathQuote {
+                hops,
+                amount_in: leg.amount_in,
+                amount_out: leg.owed,
+            });
+        }
+        best = Some(SwapPlan {
+            legs,
+            amount_out: plan.owed,
+        });
+    }
+    best
 }
 
 /// A payment must deliver the exact amount. A token buy only needs enough
@@ -600,6 +783,7 @@ pub fn find_favor_path_exact_out(
         .map(|l| (l.creditor, l.asset_id))
         .collect();
 
+    let routing = &LiveForwards::new(routing, now);
     let mut best: Option<PathQuote> = None;
     for (creditor, asset) in first {
         let mut path = vec![(creditor, asset)];
@@ -635,7 +819,7 @@ fn walk_exact_out(
     lines_by_debtor: &HashMap<AccountNumber, Vec<&LineEdge>>,
     known: &Known,
     lines: &[LineEdge],
-    routing: &[RoutingEdge],
+    routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     sender: AccountNumber,
     payee: AccountNumber,
@@ -664,7 +848,6 @@ fn walk_exact_out(
                     &mut nexts,
                     visited,
                     routing,
-                    now,
                     sender,
                     account,
                     line.creditor,
@@ -693,7 +876,6 @@ fn walk_exact_out(
                 &mut nexts,
                 visited,
                 routing,
-                now,
                 sender,
                 account,
                 line.creditor,
@@ -734,8 +916,7 @@ fn walk_exact_out(
 fn push_exact_hop(
     nexts: &mut Vec<(AccountNumber, u16)>,
     visited: &HashSet<(AccountNumber, u16)>,
-    routing: &[RoutingEdge],
-    now: i64,
+    routing: &LiveForwards<'_>,
     sender: AccountNumber,
     debtor: AccountNumber,
     creditor: AccountNumber,
@@ -749,7 +930,7 @@ fn push_exact_hop(
     if creditor == sender && asset == first_asset {
         return;
     }
-    if resolve_routing(routing, creditor, debtor, asset, now).is_none() {
+    if routing.resolve(creditor, debtor, asset).is_none() {
         return;
     }
     nexts.push((creditor, asset));
@@ -759,7 +940,7 @@ fn push_exact_hop(
 fn required_in(
     hop_keys: &[(AccountNumber, u16)],
     need: u64,
-    routing: &[RoutingEdge],
+    routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     now: i64,
 ) -> Option<u64> {
@@ -776,7 +957,7 @@ fn note_exact_sequence(
     target: OutputTarget,
     sender: AccountNumber,
     lines: &[LineEdge],
-    routing: &[RoutingEdge],
+    routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     known: &Known,
     now: i64,
@@ -795,7 +976,7 @@ fn note_exact_sequence(
         OutputTarget::Exact(amount) => out == amount,
         OutputTarget::AtLeast(amount) => out >= amount,
     };
-    if !meets_target || !sequence_fits(&hops, sender, lines, routing, known, now) {
+    if !meets_target || !sequence_fits(&hops, sender, lines, routing, known) {
         return;
     }
     let replace = match best {
@@ -819,14 +1000,13 @@ fn sequence_fits(
     hops: &[PathHop],
     sender: AccountNumber,
     lines: &[LineEdge],
-    routing: &[RoutingEdge],
+    routing: &LiveForwards<'_>,
     known: &Known,
-    now: i64,
 ) -> bool {
     let mut debtor = sender;
     for (i, hop) in hops.iter().enumerate() {
         let draw = hop.amount;
-        if draw == 0 {
+        if draw == 0 || draw > i64::MAX as u64 {
             return false;
         }
         let ok = lines.iter().any(|line| {
@@ -836,24 +1016,13 @@ fn sequence_fits(
             {
                 return false;
             }
-            if draw > line.capacity {
-                return false;
-            }
             if i == 0 {
-                return true;
+                return draw <= line.total_limit();
             }
-            let Some(policy) = resolve_routing(routing, hop.account, debtor, hop.asset_id, now)
-            else {
+            let Some(policy) = routing.resolve(hop.account, debtor, hop.asset_id) else {
                 return false;
             };
-            let new_draw = draw.saturating_sub(line.reverse_claim);
-            if !policy.allow_unknown
-                && new_draw > 0
-                && !known.contains(debtor, hop.account, hop.asset_id)
-            {
-                return false;
-            }
-            true
+            draw <= line.forward_limit(policy, known)
         });
         if !ok {
             return false;
@@ -871,8 +1040,7 @@ fn expand_hops(
     pools: &Pools,
     lines_by_debtor: &HashMap<AccountNumber, Vec<&LineEdge>>,
     known: &Known,
-    routing: &[RoutingEdge],
-    now: i64,
+    routing: &LiveForwards<'_>,
     sender: AccountNumber,
     allow_same_asset_return: bool,
     admitted: &mut Vec<Label>,
@@ -901,18 +1069,13 @@ fn expand_hops(
         if parent.visited.contains(&(line.creditor, hop_asset)) {
             continue;
         }
-        let Some(rpol) = resolve_routing(routing, line.creditor, debtor, hop_asset, now) else {
+        let Some(rpol) = routing.resolve(line.creditor, debtor, hop_asset) else {
             continue;
         };
         let Ok(draw) = forward_fee(amount_in, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm) else {
             continue;
         };
-        if draw > line.capacity {
-            continue;
-        }
-        let new_draw = draw.saturating_sub(line.reverse_claim);
-        if !rpol.allow_unknown && new_draw > 0 && !known.contains(debtor, line.creditor, hop_asset)
-        {
+        if draw > i64::MAX as u64 || draw > line.forward_limit(rpol, known) {
             continue;
         }
 
@@ -2266,6 +2429,262 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct SwapMarket {
+        lines: Vec<LineEdge>,
+        routing: Vec<RoutingEdge>,
+        fx: Vec<FxEdge>,
+    }
+
+    impl SwapMarket {
+        fn group(&mut self, hub: &str, owners: &[&str]) {
+            self.lines.extend([
+                line(hub, "zac", 1, 3_000_000),
+                line("zac", hub, 2, 3_000_000),
+            ]);
+            self.routing
+                .extend([global_rte(hub, 1, 0), global_rte(hub, 2, 0)]);
+            for &owner in owners {
+                self.fx.push(relay_fx(owner, 1, 2, 9_000_000, 9_000_000));
+                if owner != hub {
+                    self.lines.extend([
+                        line(owner, hub, 1, 3_000_000),
+                        line(hub, owner, 2, 3_000_000),
+                    ]);
+                    self.routing.push(global_rte(owner, 2, 0));
+                }
+            }
+        }
+
+        fn quote(&self, amount: u64, hops: u8) -> Option<SwapPlan> {
+            find_favor_swap(
+                &self.lines,
+                &self.routing,
+                &self.fx,
+                acct("zac"),
+                amount,
+                1,
+                2,
+                hops,
+                10,
+            )
+        }
+    }
+
+    #[test]
+    fn iou_swap_prices_both_hub_forwards_and_the_owner_per_leg() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["john", "james"]);
+        let mut entry = global_rte("john", 1, 100_000);
+        entry.creditor = acct("james");
+        entry.hop_fee_fixed = 9_000;
+        market.routing.push(entry);
+        market.routing[1].hop_fee_percent_ppm = 20_000;
+        market.routing[1].hop_fee_fixed = 5_000;
+        market.routing[2].hop_fee_percent_ppm = 100_000;
+        market.routing[2].hop_fee_fixed = 3_000;
+
+        let quote = market.quote(3_000_000, 4).unwrap();
+        let [home, away] = quote.legs.as_slice() else {
+            panic!("{quote:?}")
+        };
+        // The remote branch keeps 90% on both sides of the curve. Its
+        // effective input reserve is (9,000,000 - 9,000) / 0.9 = 9,990,000.
+        assert!(home.amount_in.abs_diff(1_995_000) <= 3);
+        assert_eq!(home.amount_in + away.amount_in, 3_000_000);
+        let curve = |x| 9_000_000 * x / (9_000_000 + x);
+        let exit = |x| x * 98 / 100 - 5_000;
+        assert_eq!(home.amount_out, exit(curve(home.amount_in)));
+        let inner = away.amount_in * 9 / 10 - 9_000;
+        let back = curve(inner) * 9 / 10 - 3_000;
+        assert_eq!(away.hops[1].amount, inner);
+        assert_eq!(away.hops[2].amount, back);
+        assert_eq!(away.amount_out, exit(back));
+        assert_eq!(quote.amount_out, home.amount_out + away.amount_out);
+
+        market.routing[2].hop_fee_fixed = 200_000;
+        let single = market.quote(3_000_000, 4).unwrap();
+        assert_eq!(single.legs.len(), 1);
+        assert_eq!(single.amount_out, exit(curve(3_000_000)));
+    }
+
+    #[test]
+    fn iou_swap_uses_partial_remote_fills_without_a_local_pool() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["james", "mike"]);
+        for line in &mut market.lines[2..] {
+            line.capacity = if line.asset_id == 1 {
+                1_500_000
+            } else {
+                1_285_714
+            };
+        }
+        let quote = market.quote(3_000_000, 4).unwrap();
+        assert_eq!(quote.amount_out, 2_571_428);
+        assert!(quote
+            .legs
+            .iter()
+            .all(|leg| leg.amount_in == 1_500_000 && leg.hops.len() == 4));
+        assert!(market.quote(3_000_000, 3).is_none());
+        // The remote exit is an independent constraint, before the hub's fee.
+        market.lines[3].capacity -= 1;
+        assert!(market.quote(3_000_000, 4).is_none());
+        market.lines[3].capacity += 1;
+        market.lines[1].capacity = quote.amount_out - 1;
+        assert!(market.quote(3_000_000, 4).is_none());
+        market.lines[1].capacity += 1;
+        market.lines[0].exposure = i64::MAX as u64 - 2_999_999;
+        assert!(market.quote(3_000_000, 4).is_none());
+    }
+
+    #[test]
+    fn iou_swap_closed_exit_allows_only_the_aggregate_unwind() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["john", "james"]);
+        market.lines[0] = reverse_only("john", "zac", 1, 3_000_000);
+        market.lines[1] = line_with_reverse("zac", "john", 2, 1_000_000, 2_500_000);
+        market.routing[1].allow_unknown = false;
+        // Equal shares would return 2,571,428, but the shared exit can only
+        // unwind 2,500,000 until John consents to Zac becoming his creditor.
+        let capped = market.quote(3_000_000, 4).unwrap();
+        assert_eq!(capped.legs.len(), 2);
+        assert!((2_499_998..=2_500_000).contains(&capped.amount_out));
+        market.lines.push(line("john", "zac", 3, 0));
+        assert_eq!(market.quote(3_000_000, 4).unwrap().amount_out, 2_571_428);
+    }
+
+    #[test]
+    fn iou_swap_honours_closed_specific_expired_and_missing_forwards() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["james", "mike"]);
+        market.lines[2].capacity = 1_500_000;
+        market.lines[4].capacity = 1_500_000;
+        market.lines[3] = reverse_only("john", "james", 2, 1_285_714);
+        let mut closed = global_rte("john", 1, 0);
+        closed.creditor = acct("james");
+        closed.allow_unknown = false;
+        closed.expires_at = 10;
+        market.routing.push(closed);
+        assert!(market.quote(3_000_000, 4).is_none());
+        market.routing.last_mut().unwrap().expires_at = 9;
+        assert_eq!(market.quote(3_000_000, 4).unwrap().legs.len(), 2);
+        market.routing.remove(0);
+        assert!(market.quote(3_000_000, 4).is_none());
+    }
+
+    #[test]
+    fn iou_swap_compares_neighbours_but_never_combines_them() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["john", "james"]);
+        market.group("sarah", &["sarah", "mike"]);
+        for relay in &mut market.fx[2..] {
+            relay.reserve_out = 9_090_000;
+        }
+        let quote = market.quote(3_000_000, 4).unwrap();
+        assert_eq!(quote.legs.len(), 2);
+        assert!(quote
+            .legs
+            .iter()
+            .all(|leg| leg.hops[0].account == acct("sarah")));
+        for edge in &mut market.lines {
+            if edge.debtor == acct("zac") {
+                edge.capacity = 2_000_000;
+            }
+        }
+        assert!(market.quote(3_000_000, 4).is_none());
+    }
+
+    #[test]
+    fn iou_swap_keeps_longer_fx_path_on_a_tie() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["john", "james", "mike"]);
+        market.lines.extend([
+            line("sarah", "zac", 1, 3_000_000),
+            line("bob", "sarah", 1, 3_000_000),
+            line("eve", "bob", 1, 3_000_000),
+            line("ray", "eve", 2, 3_000_000),
+            line("zac", "ray", 2, 3_000_000),
+        ]);
+        market.routing.extend([
+            global_rte("sarah", 1, 0),
+            global_rte("bob", 1, 0),
+            global_rte("eve", 2, 0),
+            global_rte("ray", 2, 0),
+        ]);
+        market.fx.push(FxEdge {
+            fx_rate: 900_000,
+            ..relay_fx("eve", 1, 2, 0, 0)
+        });
+        let quote = market.quote(3_000_000, 5).unwrap();
+        assert_eq!(
+            (quote.amount_out, quote.legs.len(), quote.legs[0].hops.len()),
+            (2_700_000, 1, 5)
+        );
+        market.fx.last_mut().unwrap().fx_rate -= 1;
+        assert_eq!(market.quote(3_000_000, 5).unwrap().legs.len(), 3);
+        market.fx.last_mut().unwrap().fx_rate += 2;
+        assert_eq!(market.quote(3_000_000, 5).unwrap().amount_out, 2_700_003);
+    }
+
+    #[test]
+    fn iou_swap_uses_at_most_four_distinct_non_self_relays() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["john", "james", "mike", "bob", "eve", "zac"]);
+        market.fx.last_mut().unwrap().reserve_out *= 10;
+        market.lines.push(market.lines[2].clone());
+        market.fx.push(market.fx[1].clone());
+        let quote = market.quote(3_000_000, 4).unwrap();
+        assert_eq!(quote.legs.len(), 4);
+        let mut owners = HashSet::new();
+        for leg in quote.legs {
+            let owner = leg
+                .hops
+                .iter()
+                .rev()
+                .find(|hop| hop.asset_id == 1)
+                .unwrap()
+                .account;
+            assert_ne!(owner, acct("zac"));
+            assert!(owners.insert(owner));
+        }
+        assert!(market.quote(0, 4).is_none());
+        assert!(find_favor_swap(
+            &market.lines,
+            &market.routing,
+            &market.fx,
+            acct("zac"),
+            100,
+            1,
+            1,
+            4,
+            10
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn iou_swap_signed_deltas_can_unwind_before_opening_new_exposure() {
+        let mut market = SwapMarket::default();
+        market.group("john", &["john", "james"]);
+        let total = 1 << 63;
+        for line in &mut market.lines {
+            line.reverse_claim = 1;
+            line.capacity = total;
+        }
+        for relay in &mut market.fx {
+            relay.reserve_in = total / 2;
+            relay.reserve_out = total;
+        }
+        let quote = market.quote(total, 4).unwrap();
+        assert_eq!(quote.amount_out, total);
+        assert!(quote
+            .legs
+            .iter()
+            .all(|leg| leg.amount_in == total / 2 && leg.amount_out == total / 2));
+        market.lines[0].reverse_claim = 0;
+        assert!(market.quote(total, 4).is_none());
+    }
+
     /// 1,000 in priced on the original reserves is 832. The second touch sees
     /// the reserves the first swap already moved, so execution and the quote
     /// are 999. Exact-out of 500 needs 501, not 556.
@@ -2290,6 +2709,7 @@ mod tests {
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
         ];
+        let routing = LiveForwards::new(&routing, 0);
         let sim = simulate_path_fees(&hops, 1_000, &routing, &fx, 0).expect("forward");
         assert_eq!(sim.last().unwrap().amount, 999);
         assert_eq!(
@@ -2333,6 +2753,7 @@ mod tests {
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
         ];
+        let routing = LiveForwards::new(&routing, 0);
         let short =
             simulate_path_fees(&hops, 1_024, &routing, &fx, 0).expect("1024 is inside the cap");
         assert!(short.last().unwrap().amount < 1_400);
@@ -2379,6 +2800,7 @@ mod tests {
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
         ];
+        let routing = LiveForwards::new(&routing, 0);
         assert!(simulate_path_fees(&hops, 1_024, &routing, &fx, 0).is_none());
         assert!(simulate_path_fees(&hops, 2_048, &routing, &fx, 0).is_none());
         assert_eq!(

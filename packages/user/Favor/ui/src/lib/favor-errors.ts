@@ -4,7 +4,7 @@ export const ROUTING_KEY_MESSAGE =
 
 export const NO_ROUTE_TITLE = "No route found";
 export const NO_ROUTE_DETAIL =
-    "A swap needs someone offering this exchange. They must have lined you in the IOU you pay with, and you must have lined them in the IOU you receive, with forwarding on along the way. A smaller amount may help.";
+    "Check your credit for the IOUs you send and receive, or try a smaller amount. A neighbour can forward your swap through other pools, so you don’t need a credit line with every owner.";
 export const NO_ROUTE_MESSAGE = `${NO_ROUTE_TITLE}. ${NO_ROUTE_DETAIL}`;
 
 /**

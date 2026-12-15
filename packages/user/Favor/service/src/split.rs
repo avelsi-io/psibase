@@ -1,5 +1,5 @@
-//! Quote a token sale across independent pools of the same pair. Only the
-//! signed allocations go on chain; execution prices them again against live state.
+//! Quote an exact input across independent pools of the same pair. Direct
+//! token sales and IOU swaps via one intermediary share this bounded search.
 
 use crate::math::{try_apply_hop_fee, try_invert_hop_fee, try_swap_in, try_swap_out, PPM_SCALE};
 use psibase::AccountNumber;
@@ -8,27 +8,41 @@ use std::cmp::Reverse;
 pub const MAX_LEGS: usize = 4;
 const MAX_CANDIDATES: usize = 8;
 
-/// Curve and live global forward, in raw units.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Fee {
+    pub fixed: u64,
+    pub ppm: u32,
+}
+
+impl Fee {
+    fn apply(self, amount: u64) -> Option<u64> {
+        try_apply_hop_fee(amount, self.fixed, self.ppm)
+    }
+
+    fn input(self, amount: u64) -> Option<u64> {
+        try_invert_hop_fee(amount, self.fixed, self.ppm)
+    }
+}
+
+/// One curve and the owner's forward in the output asset.
 #[derive(Clone, Copy, Debug)]
 pub struct Pool {
     pub owner: AccountNumber,
-    pub tokens: u64,
-    pub favor: u64,
-    pub fee_fixed: u64,
-    pub fee_percent: u32,
+    pub reserve_in: u64,
+    pub reserve_out: u64,
+    pub fee: Fee,
 }
 
 impl Pool {
-    /// The same two floors as `TokenRelay::sell`: price the curve, then the fee.
-    pub fn owed(&self, tokens: u64) -> Option<u64> {
-        let face = try_swap_out(self.tokens, self.favor, tokens, 0)?;
-        try_apply_hop_fee(face, self.fee_fixed, self.fee_percent)
+    pub fn owed(&self, amount: u64) -> Option<u64> {
+        let face = try_swap_out(self.reserve_in, self.reserve_out, amount, 0)?;
+        self.fee.apply(face)
     }
 
     /// First input paying at least `owed`, including both rounding steps.
     fn input(&self, owed: u64) -> Option<u64> {
-        let face = try_invert_hop_fee(owed, self.fee_fixed, self.fee_percent)?;
-        try_swap_in(self.tokens, self.favor, face, 0)
+        let face = self.fee.input(owed)?;
+        try_swap_in(self.reserve_in, self.reserve_out, face, 0)
     }
 
     /// A split leg must pay something and fit the seller's willingness to hold
@@ -38,9 +52,11 @@ impl Pool {
         let max = capacity
             .checked_add(1)
             .and_then(|next| self.input(next))
-            .map_or(u64::MAX - self.tokens, |next| next - 1);
+            .map_or(u64::MAX - self.reserve_in, |next| next - 1);
         (min <= max).then_some(Candidate {
             pool: self,
+            before: Fee::default(),
+            after: Fee::default(),
             min,
             max,
             reverse,
@@ -51,6 +67,9 @@ impl Pool {
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
     pool: Pool,
+    // For a remote pool, the intermediary forwards both before and after it.
+    before: Fee,
+    after: Fee,
     min: u64,
     max: u64,
     reverse: u64,
@@ -59,7 +78,7 @@ pub struct Candidate {
 #[derive(Clone, Copy, Debug)]
 pub struct Leg {
     pub owner: AccountNumber,
-    pub tokens: u64,
+    pub amount_in: u64,
     pub owed: u64,
     netted: u64,
 }
@@ -72,21 +91,39 @@ pub struct Plan {
 }
 
 impl Candidate {
-    fn fill(&self, tokens: u64) -> Option<Leg> {
-        if !(self.min..=self.max).contains(&tokens) {
+    /// The two inner lines carry the amounts *after* the intermediary's
+    /// input fee and the pool owner's output fee, respectively. Translate
+    /// their limits back to sends, keeping the last affordable rounding step.
+    pub(crate) fn via(mut self, before: Fee, capacity: u64, after: Fee) -> Option<Self> {
+        self.before = before;
+        self.after = after;
+        self.min = self.input(1)?;
+        self.max = before
+            .input(self.max.min(capacity) + 1)
+            .map_or(u64::MAX, |next| next - 1);
+        (self.min <= self.max).then_some(self)
+    }
+
+    fn input(&self, owed: u64) -> Option<u64> {
+        self.before.input(self.pool.input(self.after.input(owed)?)?)
+    }
+
+    fn fill(&self, amount_in: u64) -> Option<Leg> {
+        if !(self.min..=self.max).contains(&amount_in) {
             return None;
         }
-        let owed = self.pool.owed(tokens)?;
+        let received = self.before.apply(amount_in)?;
+        let owed = self.after.apply(self.pool.owed(received)?)?;
         Some(Leg {
             owner: self.pool.owner,
-            tokens,
+            amount_in,
             owed,
             netted: owed.min(self.reverse),
         })
     }
 
-    fn rank(&self, tokens: u64) -> (u64, u64) {
-        self.fill(tokens.min(self.max))
+    fn rank(&self, amount: u64) -> (u64, u64) {
+        self.fill(amount.min(self.max))
             .map_or((0, 0), |leg| (leg.owed, leg.netted))
     }
 
@@ -97,23 +134,30 @@ impl Candidate {
             return Vec::new();
         };
         let mut choices = vec![base];
-        for tokens in [
+        for amount in [
             x + 1,
             x - 1,
-            self.pool.input(base.owed).unwrap_or(x),
-            self.pool.input(base.owed + 1).unwrap_or(x),
+            self.input(base.owed).unwrap_or(x),
+            self.input(base.owed + 1).unwrap_or(x),
         ] {
-            if !choices.iter().any(|leg| leg.tokens == tokens) {
-                choices.extend(self.fill(tokens));
+            if !choices.iter().any(|leg| leg.amount_in == amount) {
+                choices.extend(self.fill(amount));
             }
         }
         choices
     }
 }
 
-/// For a fixed set of pools the fixed fees are sunk. Equal marginal returns
-/// give T + x = lambda * sqrt(T * F * (1 - percentage)), clamped to each
-/// pool's usable input range. Solve for lambda again as limits bind.
+/// Multiply by a fraction <= 1 without overflowing a normalised product.
+fn scale(value: u128, numerator: u32, denominator: u32) -> u128 {
+    let (n, d) = (numerator as u128, denominator as u128);
+    value / d * n + value % d * n / d
+}
+
+/// With reserves T,F, input after fees p*x - b and output fraction q,
+/// equal marginal returns give x + (T-b)/p = lambda * sqrt(T*F*q/p).
+/// Clamp to each usable input range and solve again as limits bind. Only
+/// this estimate ignores rounding; every comparison uses actual draws.
 fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
     let min: u128 = pools.iter().map(|p| p.min as u128).sum();
     let max: u128 = pools.iter().map(|p| p.max as u128).sum();
@@ -122,34 +166,44 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
     }
 
     let mut weights = [0u128; MAX_LEGS];
-    let mut remaining = amount as u128;
+    let mut lower = [0u128; MAX_LEGS];
+    let mut upper = [0u128; MAX_LEGS];
+    let mut remaining = amount as u128 - min;
     for (i, p) in pools.iter().enumerate() {
-        remaining += p.pool.tokens as u128;
-        weights[i] = p.pool.tokens as u128 * p.pool.favor as u128;
+        // Shift the minimum rather than T alone: b can exceed T, but the
+        // smallest viable send always covers the fixed fee.
+        let keep = (PPM_SCALE - p.before.ppm) as u128;
+        let paid = p.min as u128 * keep - p.before.fixed as u128 * PPM_SCALE as u128;
+        lower[i] = (p.pool.reserve_in as u128 * PPM_SCALE as u128 + paid) / keep;
+        upper[i] = lower[i] + (p.max - p.min) as u128;
+        remaining += lower[i];
+        weights[i] = p.pool.reserve_in as u128 * p.pool.reserve_out as u128;
     }
-    // Normalise together before taking roots, so even small reserves keep
-    // fractional precision. Four 60-bit weights times four u64 reserves fit u128.
+    // Normalise together to retain small pools. Use min(p)/p rather than
+    // 1/p so no fraction grows the product. Leave room for the sum of four
+    // weights times the shifted bounds (which can be larger than u64).
+    let min_keep = pools.iter().map(|p| PPM_SCALE - p.before.ppm).min()?;
     let shift = weights.iter().max()?.leading_zeros();
+    // Keep the original 60-bit seeds for direct pools; changing a seed by a
+    // single unit can change which rounding thresholds get probed.
+    let trim = 66u32
+        .saturating_sub(upper.iter().sum::<u128>().leading_zeros())
+        .max(4);
     for (i, p) in pools.iter().enumerate() {
-        let keep = (PPM_SCALE - p.pool.fee_percent) as u128;
-        // Multiply by the kept fraction without overflowing on large products
-        // or losing a much smaller pool to division before multiplication.
-        let product = weights[i] << shift;
-        let scale = PPM_SCALE as u128;
-        let scaled = product / scale * keep + (product % scale) * keep / scale;
-        weights[i] = (scaled.isqrt() >> 4).max(1);
+        let w = scale(weights[i] << shift, min_keep, PPM_SCALE - p.before.ppm);
+        let w = scale(w, PPM_SCALE - p.pool.fee.ppm, PPM_SCALE);
+        let w = scale(w, PPM_SCALE - p.after.ppm, PPM_SCALE);
+        weights[i] = (w.isqrt() >> trim).max(1);
     }
 
     let mut inputs = [0; MAX_LEGS];
     loop {
         let denominator: u128 = weights.iter().sum();
         let mut shares = [0u128; MAX_LEGS];
-        for (i, p) in pools.iter().enumerate() {
+        for i in 0..pools.len() {
             if weights[i] != 0 {
-                shares[i] = (remaining * weights[i]).clamp(
-                    (p.pool.tokens + p.min) as u128 * denominator,
-                    (p.pool.tokens + p.max) as u128 * denominator,
-                );
+                shares[i] =
+                    (remaining * weights[i]).clamp(lower[i] * denominator, upper[i] * denominator);
             }
         }
         let assigned: u128 = shares.iter().sum();
@@ -157,7 +211,7 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
         if assigned == target {
             for (i, p) in pools.iter().enumerate() {
                 if weights[i] != 0 {
-                    inputs[i] = (shares[i] / denominator) as u64 - p.pool.tokens;
+                    inputs[i] = p.min + (shares[i] / denominator - lower[i]) as u64;
                 }
             }
             return Some(inputs);
@@ -165,8 +219,11 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
         // If clamping assigned too much, lambda has to fall, so only lower
         // bounds are final. If too little, only upper bounds are final.
         for (i, p) in pools.iter().enumerate() {
-            let bound = if assigned > target { p.min } else { p.max };
-            let reserve = (p.pool.tokens + bound) as u128;
+            let (bound, reserve) = if assigned > target {
+                (p.min, lower[i])
+            } else {
+                (p.max, upper[i])
+            };
             if weights[i] != 0 && shares[i] == reserve * denominator {
                 inputs[i] = bound;
                 weights[i] = 0;
@@ -176,30 +233,99 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
     }
 }
 
+/// An IOU split has one shared exit. If the peak pays too much, look for
+/// an affordable allocation at a corner (all but one input at a bound).
+/// The unrounded return is concave, so its minimum is at such a corner.
+/// Bisect towards the peak, keeping the full input and an affordable side
+/// even when individual rounding steps make the return non-monotone.
+fn fit_exit(
+    pools: &[Candidate],
+    mut high: [u64; MAX_LEGS],
+    amount: u64,
+    limit: u64,
+) -> Option<[u64; MAX_LEGS]> {
+    let fits = |inputs: &[u64; MAX_LEGS]| {
+        let total = pools
+            .iter()
+            .zip(inputs)
+            .try_fold(0u128, |sum, (p, &x)| Some(sum + p.fill(x)?.owed as u128));
+        total.is_some_and(|out| out <= limit as u128)
+    };
+    // The continuous allocation rounded down each share independently.
+    let mut dust = amount - high.iter().sum::<u64>();
+    for (p, x) in pools.iter().zip(&mut high).rev() {
+        let add = dust.min(p.max - *x);
+        *x += add;
+        dust -= add;
+    }
+    if fits(&high) {
+        return Some(high);
+    }
+
+    let mut low = (0..1 << pools.len()).find_map(|mask| {
+        let mut corner = [0; MAX_LEGS];
+        let mut left = amount;
+        for (i, p) in pools.iter().enumerate() {
+            corner[i] = if mask & (1 << i) == 0 { p.min } else { p.max };
+            left = left.checked_sub(corner[i])?;
+        }
+        for (i, p) in pools.iter().enumerate() {
+            if left <= p.max - corner[i] {
+                let mut trial = corner;
+                trial[i] += left;
+                if fits(&trial) {
+                    return Some(trial);
+                }
+            }
+        }
+        None
+    })?;
+    loop {
+        let mut mid = [0; MAX_LEGS];
+        let mut carry = 0u128;
+        for i in 0..pools.len() {
+            let sum = low[i] as u128 + high[i] as u128 + carry;
+            mid[i] = (sum / 2) as u64;
+            carry = sum % 2;
+        }
+        if mid == low || mid == high {
+            return Some(low);
+        }
+        if fits(&mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+}
+
 /// Reprice nearby integer allocations. The last pool takes the exact residual,
-/// so no token dust is dropped. At most 5^3 trials, regardless of trade size.
+/// so no input is dropped. At most 5^3 trials, regardless of trade size.
 fn reprice(
     choices: &[Vec<Leg>],
     last: &Candidate,
     remaining: u64,
+    room: u64,
     legs: &mut Vec<Leg>,
     best: &mut Plan,
 ) {
     if let Some((head, rest)) = choices.split_first() {
         for leg in head {
-            if leg.tokens < remaining {
+            if leg.amount_in < remaining && leg.owed < room {
                 legs.push(*leg);
-                reprice(rest, last, remaining - leg.tokens, legs, best);
+                reprice(
+                    rest,
+                    last,
+                    remaining - leg.amount_in,
+                    room - leg.owed,
+                    legs,
+                    best,
+                );
                 legs.pop();
             }
         }
-    } else if let Some(final_leg) = last.fill(remaining) {
-        let Some(owed) = legs
-            .iter()
-            .try_fold(final_leg.owed, |n, l| n.checked_add(l.owed))
-        else {
-            return;
-        };
+    } else if let Some(final_leg) = last.fill(remaining).filter(|leg| leg.owed <= room) {
+        let owed = final_leg.owed + legs.iter().map(|l| l.owed).sum::<u64>();
         let netted = final_leg.netted + legs.iter().map(|l| l.netted).sum::<u64>();
         if (owed, netted, Reverse(legs.len() + 1))
             > (best.owed, best.netted, Reverse(best.legs.len()))
@@ -214,7 +340,35 @@ fn reprice(
 
 /// Best split found among distinct neighbours. The caller also prices all
 /// single-pool alternatives, including sales that do not require a credit line.
-pub fn best(mut pools: Vec<Candidate>, amount: u64, max_pools: usize) -> Option<Plan> {
+pub fn best(pools: Vec<Candidate>, amount: u64, max_pools: usize) -> Option<Plan> {
+    search(pools, amount, max_pools, None)
+}
+
+/// Unlike a direct token sale, every IOU leg draws on the same two lines.
+pub(crate) fn best_swap(
+    mut pools: Vec<Candidate>,
+    amount: u64,
+    exit_capacity: u64,
+) -> Option<Plan> {
+    let mut seen = std::collections::HashSet::new();
+    pools.retain_mut(|p| {
+        // Each draw must fit a signed delta. Leave at least one output unit
+        // for another leg *before* shortlisting, not just at settlement.
+        p.max = p.max.min(i64::MAX as u64);
+        if let Some(next) = p.input(exit_capacity) {
+            p.max = p.max.min(next - 1);
+        }
+        p.min <= p.max && seen.insert(p.pool.owner)
+    });
+    search(pools, amount, MAX_LEGS, Some(exit_capacity))
+}
+
+fn search(
+    mut pools: Vec<Candidate>,
+    amount: u64,
+    max_pools: usize,
+    shared_exit: Option<u64>,
+) -> Option<Plan> {
     let limit = max_pools.min(MAX_LEGS);
     pools.retain(|p| p.min < amount);
     if limit < 2 || pools.len() < 2 {
@@ -242,9 +396,23 @@ pub fn best(mut pools: Vec<Candidate>, amount: u64, max_pools: usize) -> Option<
         let Some(inputs) = allocate(&group, amount) else {
             continue;
         };
+        // Rounding can make neighbours fit even when no corner does.
+        let inputs = shared_exit
+            .and_then(|cap| fit_exit(&group, inputs, amount, cap))
+            .unwrap_or(inputs);
         let (last, rest) = group.split_last().unwrap();
         let choices: Vec<_> = rest.iter().zip(inputs).map(|(p, x)| p.nearby(x)).collect();
-        reprice(&choices, last, amount, &mut legs, &mut best);
+        reprice(
+            &choices,
+            last,
+            amount,
+            shared_exit.unwrap_or(u64::MAX),
+            &mut legs,
+            &mut best,
+        );
+        if best.legs.len() == 2 && shared_exit == Some(best.owed) {
+            break;
+        }
     }
     (best.owed > 0).then_some(best)
 }
@@ -256,10 +424,9 @@ mod tests {
     fn pool(owner: u64, tokens: u64, favor: u64) -> Pool {
         Pool {
             owner: AccountNumber::new(owner),
-            tokens,
-            favor,
-            fee_fixed: 0,
-            fee_percent: 0,
+            reserve_in: tokens,
+            reserve_out: favor,
+            fee: Fee::default(),
         }
     }
 
@@ -274,36 +441,39 @@ mod tests {
             .collect();
         let even = best(pools.clone(), 3_000_000, 4).unwrap();
         assert_eq!(even.owed, 2_700_000);
-        assert!(even.legs.iter().all(|leg| leg.tokens == 1_000_000));
+        assert!(even.legs.iter().all(|leg| leg.amount_in == 1_000_000));
 
         pools[0] = open(pool(1, 9_000_000, 9_090_000));
         let better = best(pools, 3_000_000, 4).unwrap();
         // Rounding each continuous share independently leaves a raw unit on the table.
         assert_eq!(better.owed, 2_709_134);
-        assert_eq!(better.legs.iter().map(|l| l.tokens).sum::<u64>(), 3_000_000);
-        assert!(better.legs[0].tokens.abs_diff(1_033_195) <= 2);
+        assert_eq!(
+            better.legs.iter().map(|l| l.amount_in).sum::<u64>(),
+            3_000_000
+        );
+        assert!(better.legs[0].amount_in.abs_diff(1_033_195) <= 2);
     }
 
     #[test]
     fn percentage_changes_the_weights_and_fixed_fees_can_erase_the_gain() {
         let a = pool(1, 9_000_000, 9_000_000);
         let mut b = pool(2, 9_000_000, 9_000_000);
-        b.fee_percent = 190_000;
+        b.fee.ppm = 190_000;
         let quote = best(vec![open(a), open(b)], 3_000_000, 2).unwrap();
         // The post-trade token reserves should be in the ratio 1 : sqrt(0.81).
-        assert!(quote.legs[0].tokens.abs_diff(2_052_632) <= 2);
+        assert!(quote.legs[0].amount_in.abs_diff(2_052_632) <= 2);
         assert_eq!(quote.owed, 2_365_713);
-        b.fee_fixed = 200_000;
+        b.fee.fixed = 200_000;
         let costly = best(vec![open(a), open(b)], 3_000_000, 2).unwrap();
-        assert_eq!(costly.owed, quote.owed - b.fee_fixed);
+        assert_eq!(costly.owed, quote.owed - b.fee.fixed);
         assert!(costly.owed < a.owed(3_000_000).unwrap());
     }
 
     #[test]
     fn exact_credit_bounds_include_rounding_plateaus_and_skip_empty_fills() {
         let mut p = pool(1, 1_000, 10);
-        p.fee_fixed = 1;
-        p.fee_percent = 200_000;
+        p.fee.fixed = 1;
+        p.fee.ppm = 200_000;
         let first = p.candidate(2, 0).unwrap();
         assert_eq!((first.min, first.max), (429, 999));
         assert_eq!(p.owed(first.min - 1), None);
@@ -320,10 +490,72 @@ mod tests {
     }
 
     #[test]
+    fn direct_sale_keeps_its_rounding_neighbour() {
+        let mut a = pool(1, 114, 114);
+        a.fee.fixed = 9;
+        let quote = best(vec![open(a), open(pool(2, 171, 171))], 95, 2).unwrap();
+        assert_eq!((quote.legs[0].amount_in, quote.owed), (39, 62));
+    }
+
+    #[test]
+    fn iou_swap_checks_rounding_even_if_all_corners_exceed_the_exit() {
+        let pair = (1..=2)
+            .map(|id| {
+                open(pool(id, 100, 100))
+                    .via(Fee::default(), 52, Fee::default())
+                    .unwrap()
+            })
+            .collect();
+        // (48,52) and (50,50) both pay 66; only (49,51) fits.
+        let plan = best_swap(pair, 100, 65).unwrap();
+        assert_eq!(plan.owed, 65);
+        assert_eq!(plan.legs[0].amount_in.abs_diff(50), 1);
+    }
+
+    #[test]
+    fn iou_swap_drops_unusable_pools_before_shortlisting() {
+        let pools = (1..=9)
+            .map(|id| {
+                let p = if id <= 7 {
+                    pool(id, 1, 200)
+                } else {
+                    pool(id, 100, 100)
+                };
+                open(p).via(Fee::default(), 50, Fee::default()).unwrap()
+            })
+            .collect();
+        let plan = best_swap(pools, 100, 66).unwrap();
+        assert_eq!(plan.owed, 66);
+        assert!(plan.legs.iter().all(|leg| leg.amount_in == 50));
+    }
+
+    #[test]
+    fn iou_swap_input_fee_can_exceed_the_reserve() {
+        let before = Fee {
+            fixed: 100,
+            ppm: 500_000,
+        };
+        let after = Fee { fixed: 100, ppm: 0 };
+        let pair: Vec<_> = (1..=2)
+            .map(|id| {
+                let p = pool(id, 10, 1_000)
+                    .candidate(166, 0)
+                    .unwrap()
+                    .via(before, 2, after)
+                    .unwrap();
+                assert_eq!((p.min, p.max), (204, 205));
+                p
+            })
+            .collect();
+        assert_eq!(best_swap(pair.clone(), 409, 132).unwrap().owed, 132);
+        assert!(best_swap(pair, 411, 132).is_none());
+    }
+
+    #[test]
     fn recompute_after_both_upper_and_lower_bounds_bind() {
         let capped = pool(1, 1_000, 10_000).candidate(200, 0).unwrap();
         let mut expensive = pool(2, 1_000, 100);
-        expensive.fee_fixed = 40;
+        expensive.fee.fixed = 40;
         let group = [capped, open(expensive), open(pool(3, 1_000, 1_000))];
         assert_eq!(allocate(&group, 2_000), Some([20, 695, 1_285, 0]));
     }
@@ -334,7 +566,7 @@ mod tests {
             .map(|i| open(pool(i, 9_000_000, 9_000_000)))
             .collect();
         let mut third = pool(3, 9_000_000, 9_000_000);
-        third.fee_fixed = 128_572; // Exactly the benefit of adding this pool.
+        third.fee.fixed = 128_572; // Exactly the benefit of adding this pool.
         pools.push(open(third));
         let two = best(pools.clone(), 3_000_000, 3).unwrap();
         assert_eq!(two.legs.len(), 2);
@@ -355,7 +587,10 @@ mod tests {
         let quote = best(pools, 3_000_000, 10).unwrap();
         assert_eq!(quote.legs.len(), MAX_LEGS);
         assert!(quote.legs.iter().any(|l| l.owner == small.owner));
-        assert_eq!(quote.legs.iter().map(|l| l.tokens).sum::<u64>(), 3_000_000);
+        assert_eq!(
+            quote.legs.iter().map(|l| l.amount_in).sum::<u64>(),
+            3_000_000
+        );
     }
 
     #[test]
@@ -375,7 +610,7 @@ mod tests {
             .collect();
         let quote = best(pools.clone(), 4 * room, 4).unwrap();
         assert_eq!(quote.owed, 4 * room);
-        assert!(quote.legs.iter().all(|l| l.tokens == room));
+        assert!(quote.legs.iter().all(|l| l.amount_in == room));
         assert!(best(pools, 4 * room + 1, 4).is_none());
         let overflow = (1..=4)
             .map(|i| pool(i, 1, 1 << 63).candidate(1 << 62, 0).unwrap())

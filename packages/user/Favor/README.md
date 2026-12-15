@@ -70,7 +70,7 @@ UI: `/requests` (Plus to create). An account-row Request button opens the same m
 
 ## Path pay
 
-`path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed blob from `quotePath`, not a hop list. The query service searches, then seals the hops; execution opens the blob and never searches. It checks the sender is the quoted payer, the blob is not expired (60 seconds) and was sealed with the current key, and `amount` matches. Everything below describes what each hop then does.
+`path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed blob from the query service, not a hop list. The query service searches, then seals the hops; execution opens the blob and never searches. It checks the sender is the quoted payer, the blob is not expired (60 seconds) and was sealed with the current key, and `amount` matches. Everything below describes what each hop then does.
 
 **Every hop is quoted to an exact amount.** Each sealed slot carries what that hop draws, in the hop's asset and after fees. Execution prices every hop live and aborts with `path price changed since the quote` if any draw differs. A forward fee, FX quote or relay reserve replaced after the quote therefore fails the payment outright. It does not fill at a worse price just because that price is still above `min_return`. `min_return` stays as your own floor on top. A fee that moves and moves back before inclusion does not matter, and settings that do not change any draw (a looser limit, a later expiry) do not invalidate a quote. There is no separate revision counter on lines or offers.
 
@@ -138,6 +138,10 @@ Path pay does **not** rebook. It only uses the middle man’s quote to size the 
 
 A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee.
 
+**Swapping IOUs.** `quoteSwap(amount, fromAsset, toAsset, maxHops)` prices an exact decimal input for the signed-in user. It compares the best ordinary return path (including FX orders and longer paths) with splits across 2–4 distinct relays for that pair. A split uses one neighbour for both the entire input and the combined return. The pools can belong to that neighbour or their immediate counterparties. Each leg converts once and pays its own forwarding fees. A split must improve the net return or fill an amount no single path can handle. Transfers and exact-out quotes still use `quotePath`.
+
+The result gives raw `amountIn`, `amountOut`, `minReturn`, `expiresAt` and `legs` (one sealed route quote per leg). The UI shows the total and, for a split, the number of pools, not the owners. `iouSwap` checks the totals and submits one `path_pay` per leg in **one transaction**. If any draw no longer fits or its price has changed, none settle.
+
 A **token pool** (`st_tok_relay`) pairs a virtual Favor reserve with real tokens funded by the owner. Each owner can post one pool per asset/token pair. Other accounts can trade with it or post their own pools for the same pair. To resize a pool, close it (`rm_tok_relay`) and post it again. Closing credits the entire remaining token reserve to the owner without changing outstanding claims.
 
 **Selling tokens for Favor.** The swap page asks `tokenSwapPlan` for up to four pools. It uses a split only if the combined return after fees beats both the best single direct sale and the routed alternatives found. Only neighbouring pools for the same asset/token pair can be combined. Each leg cancels debt to its owner first; any new claim must fit the seller’s available credit line to that owner. A single direct sale remains a signed deposit, with no line required.
@@ -153,8 +157,8 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | Layer | Role |
 |-------|------|
 | **service** | Tables and actions |
-| **r-favor** | GraphQL: caller-scoped lines, obligations, requests and history; public offers, FX and Favor relays; token pools listed to owners and their immediate neighbours; `quotePath` returns a sealed route |
-| **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `quotePath`, …) |
+| **r-favor** | GraphQL: caller-scoped lines, obligations, requests and history; public offers, FX and Favor relays; token pools listed to owners and their immediate neighbours; `quotePath` and `quoteSwap` return sealed routes |
+| **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `iouSwap`, …) |
 | **ui** | React app on the `favor` subdomain |
 
 ### Actions (service)

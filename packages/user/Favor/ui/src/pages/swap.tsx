@@ -24,11 +24,10 @@ import {
 
 import {
     useDebitTokens,
+    useIouSwap,
     usePathCash,
-    usePathPay,
-    useQuotePath,
+    useQuoteSwap,
     useTokenSale,
-    type PathQuote,
 } from "@/hooks/use-favor-mutations";
 import {
     useTokenSwapQuote,
@@ -105,8 +104,9 @@ export function SwapPage() {
     const { data: swapPairs = [] } = useTokenSwapPairs();
     const [offerLineOpen, setOfferLineOpen] = useState(false);
 
-    const { mutate: quotePath, isPending: quoting } = useQuotePath();
-    const pathPay = usePathPay();
+    const quoteSwap = useQuoteSwap();
+    const { mutate: requestQuote, reset: resetQuote } = quoteSwap;
+    const iouSwap = useIouSwap();
     const pathCash = usePathCash();
     const tokenSale = useTokenSale();
     const debitTokens = useDebitTokens();
@@ -218,12 +218,9 @@ export function SwapPage() {
     }, [swapPairs]);
 
     const [payAmount, setPayAmount] = useState("");
-    const [quote, setQuote] = useState<PathQuote | null>(null);
-    const [quoteError, setQuoteError] = useState<string | null>(null);
-    const [searching, setSearching] = useState(false);
-    const generation = useRef(0);
     // The payment uses the quote from the click. A later edit is a new draft.
     const draft = useRef({
+        user,
         amount: "",
         payAsset: null as number | null,
         receiveAsset: null as number | null,
@@ -231,6 +228,7 @@ export function SwapPage() {
         receiveToken: null as number | null,
     });
     draft.current = {
+        user,
         amount: payAmount,
         payAsset,
         receiveAsset,
@@ -238,7 +236,7 @@ export function SwapPage() {
         receiveToken,
     };
     const paying =
-        pathPay.isPending || pathCash.isPending || tokenSale.isPending;
+        iouSwap.isPending || pathCash.isPending || tokenSale.isPending;
 
     // IOU for a token ("buy") or a token for an IOU ("sell").
     const side: TokenSwapSide | null =
@@ -272,49 +270,44 @@ export function SwapPage() {
         receiveAsset != null &&
         payAsset !== receiveAsset;
     const canQuote =
-        !!user &&
         distinct &&
+        side === null &&
         payPrecision !== undefined &&
+        byId.has(receiveAsset) &&
         !amountError &&
         payAmount.trim() !== "";
 
+    // Match the mutation's request by identity. Even an edit back to the same
+    // amount or a change of signed-in user must hide the old quote immediately.
+    const quoteRequest = useMemo(
+        () =>
+            user && canQuote
+                ? {
+                      amount: payAmount.trim(),
+                      precision: payPrecision,
+                      fromAsset: payAsset,
+                      toAsset: receiveAsset,
+                      maxHops: SWAP_MAX_HOPS,
+                  }
+                : null,
+        [user, canQuote, payAmount, payPrecision, payAsset, receiveAsset],
+    );
+    const currentRequest = quoteSwap.variables === quoteRequest;
+    const quote = currentRequest ? quoteSwap.data : undefined;
+    const quoteError = currentRequest ? quoteSwap.error : null;
+    const searching = !!quoteRequest && (!currentRequest || quoteSwap.isPending);
+
     useEffect(() => {
-        const id = ++generation.current;
-        setQuote(null);
-        setQuoteError(null);
-        if (!canQuote || !user || payAsset == null || receiveAsset == null) {
-            setSearching(false);
-            return;
-        }
-        setSearching(true);
-        const timer = window.setTimeout(() => {
-            quotePath(
-                {
-                    fromAccount: user,
-                    toAccount: user,
-                    amount: payAmount.trim(),
-                    fromAsset: payAsset,
-                    toAsset: receiveAsset,
-                    maxHops: SWAP_MAX_HOPS,
-                },
-                {
-                    onSuccess: (next) => {
-                        if (generation.current !== id) return;
-                        setQuote(next);
-                        setQuoteError(null);
-                        setSearching(false);
-                    },
-                    onError: (error: Error) => {
-                        if (generation.current !== id) return;
-                        setQuote(null);
-                        setQuoteError(error.message);
-                        setSearching(false);
-                    },
-                },
-            );
-        }, 400);
+        if (!quoteRequest || currentRequest) return;
+        const timer = window.setTimeout(() => requestQuote(quoteRequest), 400);
         return () => window.clearTimeout(timer);
-    }, [canQuote, payAmount, payAsset, quotePath, receiveAsset, user]);
+    }, [quoteRequest, currentRequest, requestQuote]);
+
+    useEffect(() => {
+        if (!quote) return;
+        const timer = window.setTimeout(resetQuote, quote.expiresAt * 1000 - Date.now());
+        return () => window.clearTimeout(timer);
+    }, [quote, resetQuote]);
 
     const tokenSwap = useTokenSwapQuote({
         user,
@@ -350,10 +343,7 @@ export function SwapPage() {
               ? formatRawAmount(plan.favorOut, precisionOf(receiveAsset))
               : ""
         : quote
-          ? formatRawAmount(
-                quote.amountOut,
-                receiveAsset != null ? precisionOf(receiveAsset) : 0,
-            )
+          ? formatRawAmount(quote.amountOut, precisionOf(quote.toAsset))
           : "";
 
     // Tokens you sell come from your wallet: the swap credits them to Favor,
@@ -378,9 +368,10 @@ export function SwapPage() {
         humanToRaw(walletBalance ?? "0", tokenPrecision) <
             humanToRaw(payAmount, tokenPrecision);
 
-    const searchingAny = searching || quoting || tokenSwap.searching;
-    const shownError = quoteError ?? tokenSwap.error;
-    const iouReady = !!quote && canQuote && !searching && !paying;
+    const searchingAny = searching || tokenSwap.searching;
+    const shownError = quoteError?.message ?? tokenSwap.error;
+    const retryQuote = !!quoteError && !paying;
+    const iouReady = !!quote && quote.expiresAt * 1000 > Date.now() && !paying;
     const tokenReady =
         !!plan &&
         !!user &&
@@ -415,12 +406,14 @@ export function SwapPage() {
     else if (!payAmount.trim() || amountError) action = "Enter an amount";
     else if (searchingAny) action = "Searching…";
     else if (walletShort) action = "Not enough tokens";
+    else if (retryQuote) action = "Retry quote";
     else if (shownError) action = side === "sell" ? "Can't fill" : "No route";
 
     /** Clear the amount once a swap goes through, unless you have moved on. */
     const clearIfUnchanged = (sent: typeof draft.current) => {
         const now = draft.current;
         if (
+            now.user !== sent.user ||
             now.amount !== sent.amount ||
             now.payAsset !== sent.payAsset ||
             now.receiveAsset !== sent.receiveAsset ||
@@ -430,7 +423,6 @@ export function SwapPage() {
             return;
         }
         setPayAmount("");
-        setQuote(null);
     };
 
     const swap = () => {
@@ -458,14 +450,10 @@ export function SwapPage() {
             return;
         }
         if (!quote) return;
-        pathPay.mutate(
-            {
-                route: quote.route,
-                amount: quote.amountIn,
-                minReturn: quote.minReturn,
-            },
-            { onSuccess: () => clearIfUnchanged(sent) },
-        );
+        iouSwap.mutate(quote, {
+            onSuccess: () => clearIfUnchanged(sent),
+            onError: resetQuote,
+        });
     };
 
     return (
@@ -673,19 +661,19 @@ export function SwapPage() {
                                 <span className="text-right font-mono">
                                     {formatRawAmount(
                                         quote.amountIn,
-                                        payAsset != null ? precisionOf(payAsset) : 0,
+                                        precisionOf(quote.fromAsset),
                                     )}{" "}
-                                    {paySymbol} →{" "}
-                                    {formatRawAmount(
-                                        quote.amountOut,
-                                        receiveAsset != null
-                                            ? precisionOf(receiveAsset)
-                                            : 0,
-                                    )}{" "}
-                                    {receiveSymbol}
+                                    {paySymbol} → {receiveShown} {receiveSymbol}
                                 </span>
                             </div>
-
+                            {quote.legs.length > 1 && (
+                                <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+                                    <span>Route</span>
+                                    <span className="text-right">
+                                        Split across {quote.legs.length} pools
+                                    </span>
+                                </div>
+                            )}
                         </div>
                     ) : null}
                     {shownError ? (
@@ -724,8 +712,8 @@ export function SwapPage() {
                         type="button"
                         size="lg"
                         className="h-10 w-full text-sm font-semibold"
-                        disabled={!canSwap}
-                        onClick={swap}
+                        disabled={!canSwap && !retryQuote}
+                        onClick={retryQuote ? resetQuote : swap}
                     >
                         {paying ? "Swapping…" : action}
                     </Button>
