@@ -32,7 +32,7 @@ define_trust! {
             - Create or cancel a repeating payment
             - Buy or sell claims under a posted claim offer
             - Post cash quotes (an out quote may put tokens in your cash vault), withdraw from the cash vault, cash_in (sell tokens from your wallet)
-            - Post or remove a Favor relay or a token relay
+            - Post a Favor or token relay, change its swap fee, or remove it
             - Create or revoke Favor invites (onboard + extend a credit line and/or record a deposit you owe, one claimee)
             - Register a new asset
         ",
@@ -88,8 +88,10 @@ define_trust! {
             cash_withdraw,
             cash_in,
             set_relay,
+            set_relay_fee,
             remove_relay,
             set_token_relay,
+            set_token_relay_fee,
             remove_token_relay,
             create_invite,
             delete_invite,
@@ -1033,6 +1035,7 @@ impl Api for FavorPlugin {
         asset_b: u16,
         reserve_a: String,
         reserve_b: String,
+        fee_ppm: u32,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_relay)?;
         let packed = favor::action_structs::st_relay {
@@ -1040,9 +1043,21 @@ impl Api for FavorPlugin {
             reserve_a: parse_amount_nonzero(asset_a, &reserve_a)?,
             asset_b,
             reserve_b: parse_amount_nonzero(asset_b, &reserve_b)?,
+            fee_ppm,
         }
         .packed();
         add_action_to_transaction(favor::action_structs::st_relay::ACTION_NAME, &packed)
+    }
+
+    fn set_relay_fee(asset_a: u16, asset_b: u16, fee_ppm: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::set_relay_fee)?;
+        let packed = favor::action_structs::st_relay_fee {
+            asset_a,
+            asset_b,
+            fee_ppm,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::st_relay_fee::ACTION_NAME, &packed)
     }
 
     fn remove_relay(asset_a: u16, asset_b: u16) -> Result<(), Error> {
@@ -1056,6 +1071,7 @@ impl Api for FavorPlugin {
         token_id: u32,
         reserve_favor: String,
         reserve_tokens: String,
+        fee_ppm: u32,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_token_relay)?;
         let packed = favor::action_structs::st_tok_relay {
@@ -1063,9 +1079,21 @@ impl Api for FavorPlugin {
             token_id,
             reserve_favor: parse_amount_nonzero(asset_id, &reserve_favor)?,
             reserve_tokens: parse_token_amount_nonzero(token_id, &reserve_tokens)?,
+            fee_ppm,
         }
         .packed();
         add_action_to_transaction(favor::action_structs::st_tok_relay::ACTION_NAME, &packed)
+    }
+
+    fn set_token_relay_fee(asset_id: u16, token_id: u32, fee_ppm: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::set_token_relay_fee)?;
+        let packed = favor::action_structs::st_tok_fee {
+            asset_id,
+            token_id,
+            fee_ppm,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::st_tok_fee::ACTION_NAME, &packed)
     }
 
     fn remove_token_relay(asset_id: u16, token_id: u32) -> Result<(), Error> {

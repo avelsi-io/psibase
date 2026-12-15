@@ -155,7 +155,7 @@ One table, `Pair`, keyed by `(low, high, asset_id)`, where `low` is the account 
 - A row with no balance and no line is deleted.
 - Balances are `i64`, so a single claim balance cannot exceed `i64::MAX` base units.
 
-There is no interest, APR, grace period, or compounding. Lenders are paid only by forward fees, claim-sale spreads, FX / cash fees, and relay curves.
+There is no interest, APR, grace period, or compounding. Lenders are paid only by forward fees, claim-sale spreads, FX / cash fees, and pool prices and swap fees.
 
 ### Netting
 
@@ -334,23 +334,27 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 ### Relays
 
-`st_relay` posts a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions; posting again replaces them. If the previous hop’s creditor has a relay for the pair, a path that changes asset there uses the curve instead of an FX offer. The curve has no fee: a path that continues pays the forward fee.
+`st_relay` posts a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions; posting again replaces them. If the previous hop’s creditor has a relay for the pair, a path that changes asset there uses the curve instead of an FX offer. The outgoing IOU still needs forwarding permission and pays any forwarding fee.
 
 `st_tok_relay` posts a Favor↔token pool. Only the owner funds it. `reserve_favor` is virtual, while `reserve_tokens` comes from the owner’s credit to Favor and goes into the Tokens sub-account `{owner}/{asset_id}/{token_id}`. Each owner can have one pool per pair. Different owners can offer the same pair at different prices.
 
-`tok_relay_out` draws Favor on the owner for tokens. `tok_relay_in` sells tokens from the sender’s credit to Favor, not the cash vault, for Favor the owner owes. A live global forward on the asset applies to direct swaps. `path_cash` ends a path by selling the last hop’s Favor for tokens from that account’s relay.
+**Each pool has its own swap fee.** Both posting actions require `fee_ppm` from 0 to 999,999 (0 to 99.9999%). The form starts at 0%. One rate applies to both directions. Change just the fee with `st_relay_fee` (IOUs) or `st_tok_fee` (tokens). Neither action changes a live reserve, moves funds or enables forwarding.
+
+The owner keeps part of what comes **in**. For 100 TOK into a 0.3% pool, 99.7 TOK enters the reserve and Favor credits 0.3 TOK to the owner. With auto-debit off, **Claim to wallet** under **Token pools** takes that credit without closing the pool. For an IOU input, the owner receives the full draw (or cancels debt); only the amount after the fee increases the virtual reserve. In raw units, `priced = floor(input × (1,000,000 − fee_ppm) / 1,000,000)`. The difference is the fee. A swap that rounds to zero input or output cannot fill.
+
+`tok_relay_out` draws Favor on the owner for tokens. `tok_relay_in` sells tokens from the sender’s credit to Favor, not the cash vault, for Favor the owner owes. A live global forward on the asset is separate: it increases a direct buyer’s IOU cost or reduces the IOU proceeds of a sale. `path_cash` ends a path by selling the last hop’s Favor for tokens from that account’s relay. A longer path pays the pool fee but no additional forward for token delivery.
 
 Only the owner can close the pool (`rm_tok_relay`). Favor credits the owner with the tokens the pool holds **after trades**, not the amount originally posted. Closing does not change what anyone owes. To set new reserves, close the pool and post it again. If auto-debit is off, select the token in the posting form and choose **Claim to wallet** for the pending credit first.
 
 ### One credit relationship, several IOU pools
 
-Zac has AUD and Favor lines with John, but none with James or Mike. John has lines with both of them. All three post AUD/Favor relays with 900 units on each side and forward for free. Swapping 300 AUD through just one pool returns 225 Favor. Sending 100 AUD to each pool returns **270 Favor**. Zac still deals only with John.
+Zac has AUD and Favor lines with John, but none with James or Mike. John has lines with both of them. All three post AUD/Favor relays with 900 units on each side and no swap or forwarding fees. Swapping 300 AUD through just one pool returns 225 Favor. Sending 100 AUD to each pool returns **270 Favor**. Zac still deals only with John.
 
 - For John’s pool, Zac draws on John in AUD and John draws on Zac in Favor.
 - For James’s pool, John forwards AUD to James. James converts once and forwards Favor back to John, who forwards it to Zac. Mike’s leg works the same way.
 - The shared lines must carry **300 AUD in total and 270 Favor back**, not just one leg. Existing debts cancel first. Only new exposure uses line headroom or a one-time budget. Each remote leg must also fit both lines between John and that owner.
 
-With fees, John’s own pool pays his Favor forward once. Each remote leg pays John’s AUD forward, the owner’s Favor forward and John’s Favor forward, including fixed fees each time. A live specific forward takes precedence over a global one. All the usual consent rules apply.
+John’s own pool takes its swap fee from the AUD input, then applies his Favor forwarding fee once. Each remote leg pays John’s AUD forward, the remote pool’s swap fee, the owner’s Favor forward and John’s Favor forward, in that order. Each forward charges its fixed fee separately. A live specific forward takes precedence over a global one. All the usual consent rules apply.
 
 `quoteSwap` compares the best single path, including longer paths and fixed-rate FX, with groups of 2–4 distinct pools. It considers at most eight candidates per intermediary and checks rounded allocations against the shared return limit. If Zac also connects to Sarah, her group competes with John’s; the two are never combined. A tie stays on the single path. This is a bounded search, not a guarantee of the best possible split over the whole network.
 
@@ -360,7 +364,7 @@ The swap page shows the combined return and the number of pools, not the route p
 
 Suppose three friends each have 900 TOK in a pool. Their virtual AUD reserves are 909, 900 and 900. With no fees, selling 300 TOK into just the first pool returns 227.25 AUD. Selling 100 into each returns 270.90 AUD. Shifting a little more to the first pool (about 103.32, 98.34 and 98.34 TOK) returns about **270.91 AUD**. The owners still fund and close their pools independently.
 
-For a sale of `x` tokens into reserves `T` and `F`, the curve pays `floor(F × x / (T + x))`. The owner’s live global forward takes its percentage and fixed fee from that face amount. The swap planner compares sets of 2–4 neighbouring pools in the requested pair, aiming to equalise the return on the **next** token after percentage fees. It caps each leg at what the seller can accept, redistributes the rest, and checks nearby whole-unit allocations with the actual curve and fee rounding. A fixed fee is paid once per pool used. This is a bounded search: when more than eight pools qualify, it shortlists candidates at full and smaller trade sizes. It keeps a single or routed sale if the split does not beat its net return.
+For a sale into reserves `T` and `F`, the curve pays `floor(F × priced / (T + priced))` using the token input after the pool fee. The owner’s live global forward takes its percentage and fixed fee from that face amount. The swap planner compares sets of 2–4 neighbouring pools in the requested pair, aiming to equalise the return on the **next** token after both pool and forwarding percentages. A higher-fee pool can still be worth using when it reduces slippage. It caps each leg at what the seller can accept, redistributes the rest, and checks nearby whole-unit allocations with the actual curve and fee rounding. A fixed fee is paid once per pool used. This is a bounded search: when more than eight pools qualify, it shortlists candidates at full and smaller trade sizes. It keeps a single or routed sale if the split does not beat its net return.
 
 With `tok_split_in` you credit Favor once, then sign the total token input, each owner’s exact share of it, and **one minimum** for the combined Favor return. Each leg cancels what you owe that owner before using credit you’ve extended to them in that asset. Only new exposure spends a depleting line’s remaining budget. In contrast, `tok_relay_in` is a signed deposit and needs no line. The chain checks live prices, fees and capacity. If any leg fails or the total after fees falls short, none of the pools, claims or budgets change.
 

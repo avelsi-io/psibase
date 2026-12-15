@@ -11,7 +11,7 @@ use psibase::{
 };
 
 use super::cash_sub;
-use crate::tables::tables::{VaultToken, VaultTokenTab};
+use crate::tables::tables::{TokenRelay, VaultToken, VaultTokenTab};
 
 /// Memo on every token move that funds or pays out a pool.
 pub(crate) const RELAY_MEMO: &str = "relay";
@@ -29,16 +29,20 @@ fn debit_credit(from: AccountNumber, token_id: u32, amount: Quantity, memo: &str
     Tokens::call().debit(token_id, from, amount, token_memo(memo));
 }
 
-/// Shared(`from`, Favor) → `sub` on Favor.
-pub(crate) fn debit_into_sub(
+/// Debit the full input once. The sub-account balance *is* the curve's
+/// reserve, so a swap fee goes directly to the owner instead of into it.
+pub(super) fn debit_into_pool(
     from: AccountNumber,
-    token_id: u32,
-    sub: String,
+    pool: &TokenRelay,
     amount: Quantity,
-    memo: &str,
+    priced: Quantity,
 ) {
-    debit_credit(from, token_id, amount, memo);
-    Tokens::call().toSub(token_id, sub, amount);
+    let fee = amount - priced;
+    debit_credit(from, pool.token_id, amount, RELAY_MEMO);
+    Tokens::call().toSub(pool.token_id, pool.pair_sub(), priced);
+    if fee.value > 0 {
+        Tokens::call().credit(pool.token_id, pool.owner, fee, token_memo("relay_fee"));
+    }
 }
 
 /// Move `sub` onto the Favor primary balance and credit `to`.

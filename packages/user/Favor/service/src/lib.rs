@@ -549,10 +549,32 @@ pub mod service {
     /// directions. Posting again replaces them. A path that changes asset
     /// on the sender uses this curve. It is refused while the sender has a
     /// creditor-side FX offer for the pair, in either direction.
-    /// The curve has no fee. A path that continues pays the forward fee.
+    /// `fee_ppm` (0–999,999) comes off the input in either direction.
+    /// Forwarding terms on the output are independent.
     #[action]
-    fn st_relay(asset_a: u16, reserve_a: Quantity, asset_b: u16, reserve_b: Quantity) {
-        FavorRelay::upsert(get_sender(), asset_a, reserve_a, asset_b, reserve_b);
+    fn st_relay(
+        asset_a: u16,
+        reserve_a: Quantity,
+        asset_b: u16,
+        reserve_b: Quantity,
+        fee_ppm: u32,
+    ) {
+        FavorRelay::upsert(
+            get_sender(),
+            asset_a,
+            reserve_a,
+            asset_b,
+            reserve_b,
+            fee_ppm,
+        );
+    }
+
+    /// Change only the sender's swap fee, retaining both live reserves.
+    #[action]
+    fn st_relay_fee(asset_a: u16, asset_b: u16, fee_ppm: u32) {
+        FavorRelay::get(get_sender(), asset_a, asset_b)
+            .expect("relay not found")
+            .set_fee(fee_ppm);
     }
 
     /// Delete the sender's relay for this pair. Claims already drawn stay.
@@ -567,14 +589,16 @@ pub mod service {
     /// `reserve_tokens` is pulled from shared(sender, Favor) into
     /// `{sender}/{asset_id}/{token_id}`. Each owner can post one pool per
     /// pair. To change the reserves, close the pool and post it again.
-    /// The curve has no fee. A direct swap pays the owner's global forward
-    /// on `asset_id`. A path that only delivers tokens does not.
+    /// `fee_ppm` (0–999,999) comes off either input.
+    /// Direct swaps also pay the owner's live global forward on `asset_id`.
+    /// A longer path delivering tokens does not pay that extra forward.
     #[action]
     fn st_tok_relay(
         asset_id: u16,
         token_id: u32,
         reserve_favor: Quantity,
         reserve_tokens: Quantity,
+        fee_ppm: u32,
     ) {
         TokenRelay::post(
             get_sender(),
@@ -582,7 +606,14 @@ pub mod service {
             token_id,
             reserve_favor,
             reserve_tokens,
+            fee_ppm,
         );
+    }
+
+    /// Change only the sender's swap fee without closing or funding the pool.
+    #[action]
+    fn st_tok_fee(asset_id: u16, token_id: u32, fee_ppm: u32) {
+        TokenRelay::get_assert(get_sender(), asset_id, token_id).set_fee(fee_ppm);
     }
 
     /// Close the sender's token relay and return its entire remaining token
@@ -593,7 +624,7 @@ pub mod service {
     }
 
     /// Draw `amount_favor` on `owner` and receive tokens from their relay.
-    /// The curve prices that amount. A live global forward on `asset_id`
+    /// That input includes the pool fee. A live global forward on `asset_id`
     /// grosses it into the Favor the sender owes. `max_owed` is the most
     /// this call may book, before netting. Unwinding a claim counts.
     /// A replaced forward above `max_owed` fails. Zero is a cap of zero.
@@ -618,8 +649,8 @@ pub mod service {
     }
 
     /// Sell tokens into `owner`'s relay.
-    /// The curve prices the full amount. A live global forward on `asset_id`
-    /// is taken off the Favor `owner` owes. The tokens come from the sender's
+    /// The owner receives the token fee; the curve prices the rest. A live
+    /// global forward is taken off the Favor owed. Tokens come from the sender's
     /// credit to Favor, so `tokens.credit` Favor `amount_tokens` first, as for
     /// `st_tok_relay`. They do not go through the cash vault.
     #[action]
@@ -644,7 +675,7 @@ pub mod service {
     /// The sender signs the total and the exact token allocation to each pool.
     /// Each leg first cancels debt to that owner, then uses the sender's line.
     /// All legs must fit live capacity and together return at least `min_favor`
-    /// after forwarding fees, or the entire sale fails.
+    /// after pool and forwarding fees, or the entire sale fails.
     #[action]
     fn tok_split_in(
         asset_id: u16,
@@ -1082,9 +1113,9 @@ pub mod service {
     /// Path-pay that ends by selling the last hop's Favor for that account's tokens.
     ///
     /// The last hop must have posted a token relay for that asset and
-    /// `token_id`. The path draws the Favor amount on them, then their vault
+    /// `token_id`. The path draws the Favor amount on them, then their pool
     /// pays `recipient`. They do not also owe `recipient` the Favor asset.
-    /// `min_tokens` floors the token output. The curve has no fee. A one-hop
+    /// `min_tokens` floors the token output after the pool fee. A one-hop
     /// path books the owner's global forward on top of `amount`, same as
     /// `tok_relay_out`. `max_owed` caps that Favor before netting, and zero
     /// is a cap of zero. A longer path draws exactly `amount` on the first

@@ -39,7 +39,11 @@ fn read_path(hops: &[PathHop], now: i64) -> Result<ReadPath, &'static str> {
             if pool == read.relays.len() {
                 read.relays.push(relay);
             }
-            Some(Swap::Pool { pool, from_lo })
+            Some(Swap::Pool {
+                pool,
+                from_lo,
+                fee_ppm: read.relays[pool].fee_ppm,
+            })
         } else {
             let row = FxOffer::get_path(prev.account, prev.asset_id, hop.asset_id)
                 .ok_or("FxOffer not found")?;

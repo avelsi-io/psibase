@@ -2,6 +2,7 @@
 #[allow(non_snake_case)]
 mod service {
     use async_graphql::*;
+    use favor::math::{try_swap_in, try_swap_out};
     use favor::path_find::{LineEdge, OutputTarget};
     use favor::route::{Settlement, QUOTE_TTL};
     use favor::split;
@@ -187,11 +188,33 @@ mod service {
             tokenId: r.token_id,
             reserveFavor: Decimal::new(r.reserve_favor, asset_precision(r.asset_id)),
             tokenReserve: Decimal::new(Quantity::new(tokens), token_precision(r.token_id)),
+            feePpm: r.fee_ppm,
         }
     }
 
     /// Limit expensive path searches independently of direct pool pricing.
     const MAX_SWAP_POOLS: usize = 4;
+
+    fn tokens_out(relay: &TokenRelay, held: u64, favor: u64) -> Option<u64> {
+        try_swap_out(relay.reserve_favor.value, held, favor, relay.fee_ppm)
+    }
+
+    /// Direct, routed and split sales all start with the same net claim.
+    fn sale_pool(relay: &TokenRelay, held: u64) -> split::Pool {
+        let fee = TokenRelay::live_forward(relay.owner, relay.asset_id)
+            .map(|f| split::Fee {
+                fixed: f.fee_fixed.value,
+                ppm: f.fee_percent,
+            })
+            .unwrap_or_default();
+        split::Pool {
+            owner: relay.owner,
+            reserve_in: held,
+            reserve_out: relay.reserve_favor.value,
+            swap_fee_ppm: relay.fee_ppm,
+            fee,
+        }
+    }
 
     /// What `relay` pays or takes for `amount` (raw), with the owner's global
     /// forward applied. `tokens_in` false: `amount` is Favor and tokens come
@@ -199,7 +222,7 @@ mod service {
     fn pool_quote(relay: &TokenRelay, amount: u64, tokens_in: bool) -> Option<TokenSwapQuoteView> {
         let tokens = pool_tokens(relay);
         if tokens_in {
-            let favor_out = favor::math::try_swap_out(tokens, relay.reserve_favor.value, amount, 0)?;
+            let favor_out = try_swap_out(tokens, relay.reserve_favor.value, amount, relay.fee_ppm)?;
             let owed = TokenRelay::try_owed_after_forward(
                 relay.owner,
                 relay.asset_id,
@@ -211,7 +234,7 @@ mod service {
                 owed: owed.value.to_string(),
             })
         } else {
-            let out = favor::math::try_swap_out(relay.reserve_favor.value, tokens, amount, 0)?;
+            let out = tokens_out(relay, tokens, amount)?;
             let owed = TokenRelay::try_owed_with_forward(
                 relay.owner,
                 relay.asset_id,
@@ -491,6 +514,8 @@ mod service {
         assetHi: u16,
         reserveLo: Decimal,
         reserveHi: Decimal,
+        /// Pool fee on the input in either direction, in parts per million.
+        feePpm: u32,
     }
 
     impl FavorRelayView {
@@ -501,6 +526,7 @@ mod service {
                 assetHi: r.asset_hi,
                 reserveLo: Decimal::new(r.reserve_lo, asset_precision(r.asset_lo)),
                 reserveHi: Decimal::new(r.reserve_hi, asset_precision(r.asset_hi)),
+                feePpm: r.fee_ppm,
             }
         }
     }
@@ -512,6 +538,8 @@ mod service {
         tokenId: u32,
         reserveFavor: Decimal,
         tokenReserve: Decimal,
+        /// Pool fee on the input in either direction, in parts per million.
+        feePpm: u32,
     }
 
     #[derive(SimpleObject)]
@@ -524,7 +552,7 @@ mod service {
     struct TokenSwapLegView {
         owner: AccountNumber,
         tokens: String,
-        /// Net Favor after this pool's forward, before cancelling debt.
+        /// Net Favor after the pool and forwarding fees, before cancelling debt.
         owed: String,
     }
 
@@ -567,17 +595,7 @@ mod service {
         let mut candidates = Vec::new();
         let mut routed = Vec::new();
         for (r, held) in pools {
-            let (fee_fixed, fee_percent) = TokenRelay::live_forward(r.owner, r.asset_id)
-                .map_or((0, 0), |f| (f.fee_fixed.value, f.fee_percent));
-            let pool = split::Pool {
-                owner: r.owner,
-                reserve_in: *held,
-                reserve_out: r.reserve_favor.value,
-                fee: split::Fee {
-                    fixed: fee_fixed,
-                    ppm: fee_percent,
-                },
-            };
+            let pool = sale_pool(r, *held);
             let claim = pool.owed(amount);
             let connection = Connection::get_live(user, r.owner, r.asset_id);
             if r.asset_id == asset_id && are_neighbours(user, r.owner) {
@@ -667,8 +685,8 @@ mod service {
     /// What a token pool does with an amount, all in raw units.
     #[derive(SimpleObject)]
     struct TokenSwapQuoteView {
-        /// Buying tokens: the Favor the pool prices. Selling: the Favor the
-        /// curve pays out, before the owner's forward.
+        /// Buying tokens: the Favor input including the pool fee. Selling:
+        /// the Favor the curve pays out, before the owner's forward.
         favor: String,
         /// Buying: tokens you receive. Selling: tokens you send.
         tokens: String,
@@ -1369,19 +1387,9 @@ mod service {
                 .get_index_pk()
                 .get(&(owner, assetId, tokenId))
                 .ok_or_else(|| async_graphql::Error::new("that pool does not exist"))?;
-            let reserve_tokens = pool_tokens(&relay);
-            let favor_out =
-                favor::math::try_swap_out(reserve_tokens, relay.reserve_favor.value, tokens, 0)
-                    .ok_or_else(|| async_graphql::Error::new("the pool cannot fill that amount"))?;
-            let claim = favor::tables::TokenRelay::owed_after_forward(
-                owner,
-                assetId,
-                Quantity::new(favor_out),
-            )
-            .value;
-            if claim == 0 {
-                return Err(async_graphql::Error::new("the pool pays nothing for that amount"));
-            }
+            let claim = sale_pool(&relay, pool_tokens(&relay))
+                .owed(tokens)
+                .ok_or_else(|| async_graphql::Error::new("the pool cannot fill that amount"))?;
 
             let max_hops = maxHops.unwrap_or(6).clamp(2, 12);
             let sale = Connection::get_live(user, owner, assetId);
@@ -1426,9 +1434,8 @@ mod service {
                 .get_index_pk()
                 .get(&(owner, assetId, tokenId))
                 .ok_or_else(missing)?;
-            pool_quote(&relay, amount, tokensIn).ok_or_else(|| {
-                async_graphql::Error::new("the pool cannot fill that amount")
-            })
+            pool_quote(&relay, amount, tokensIn)
+                .ok_or_else(|| async_graphql::Error::new("the pool cannot fill that amount"))
         }
 
         /// A swap between `assetId` and `tokenId`, priced and ready to sign.
@@ -1503,28 +1510,19 @@ mod service {
                 let mut candidates: Vec<(&TokenRelay, u64)> = pools
                     .iter()
                     .filter_map(|(r, held)| {
-                        if amount_raw >= *held {
-                            return None;
-                        }
-                        let exact = (r.reserve_favor.value as u128)
-                            .checked_mul(amount_raw as u128)?
-                            / (*held - amount_raw) as u128
-                            + 1;
+                        let exact =
+                            try_swap_in(r.reserve_favor.value, *held, amount_raw, r.fee_ppm)?;
                         // 1% curve buffer so minor pool movement before signing still fills.
                         let buffered = exact.checked_add(exact / 100)?;
-                        let favor_needed = u64::try_from(buffered).ok()?;
-                        Some((r, favor_needed))
+                        tokens_out(r, *held, buffered)?;
+                        Some((r, buffered))
                     })
                     .collect();
                 if candidates.is_empty() {
-                    return Err(async_graphql::Error::new(
-                        "no pool holds that many tokens",
-                    ));
+                    return Err(async_graphql::Error::new("no pool holds that many tokens"));
                 }
                 // Try same-asset pools first (cheapest first), then cross-asset pools (deepest first).
-                candidates.sort_by_key(|(r, favor_needed)| {
-                    (r.asset_id != assetId, *favor_needed)
-                });
+                candidates.sort_by_key(|(r, favor_needed)| (r.asset_id != assetId, *favor_needed));
                 let mut first_error: Option<async_graphql::Error> = None;
                 let best = candidates
                     .into_iter()
@@ -1589,10 +1587,7 @@ mod service {
                 pools.iter().collect()
             };
             ranked.sort_by_key(|(r, held)| {
-                std::cmp::Reverse(
-                    favor::math::try_swap_out(r.reserve_favor.value, *held, amount_raw, 0)
-                        .unwrap_or(0),
-                )
+                std::cmp::Reverse(tokens_out(r, *held, amount_raw).unwrap_or(0))
             });
             // The first pool's routing error is the one to report when none
             // can be reached, as `quotePath` would.
@@ -1624,8 +1619,7 @@ mod service {
                     } else {
                         route.amountOut.parse().ok()?
                     };
-                    let tokens =
-                        favor::math::try_swap_out(r.reserve_favor.value, *held, favor_in, 0)?;
+                    let tokens = tokens_out(r, *held, favor_in)?;
                     // Only a direct swap pays the owner's forward on top.
                     let owed = if direct {
                         TokenRelay::try_owed_with_forward(
@@ -1637,13 +1631,12 @@ mod service {
                     } else {
                         amount_raw
                     };
-                    (tokens > 0).then_some((route, owed, tokens))
+                    Some((route, owed, tokens))
                 })
-                .max_by_key(|(_, _, tokens)| *tokens);
+                .max_by_key(|(_, owed, tokens)| (*tokens, std::cmp::Reverse(*owed)));
             let (route, owed, tokens) = best.ok_or_else(|| {
-                first_error.unwrap_or_else(|| {
-                    async_graphql::Error::new("no pool can fill that amount")
-                })
+                first_error
+                    .unwrap_or_else(|| async_graphql::Error::new("no pool can fill that amount"))
             })?;
             Ok(TokenSwapPlanView {
                 sell: false,
@@ -2135,6 +2128,7 @@ mod service {
                 expires_at: 0,
                 reserve_in: raw_qty(&r.reserveLo),
                 reserve_out: raw_qty(&r.reserveHi),
+                swap_fee_ppm: r.feePpm,
             });
             fx.push(favor::path_find::FxEdge {
                 poster: r.owner,
@@ -2146,6 +2140,7 @@ mod service {
                 expires_at: 0,
                 reserve_in: raw_qty(&r.reserveHi),
                 reserve_out: raw_qty(&r.reserveLo),
+                swap_fee_ppm: r.feePpm,
             });
         }
         for p in &graph.fxOffers {
@@ -2159,6 +2154,7 @@ mod service {
                 expires_at: p.expiresAt,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             });
         }
         (lines, routing, fx)

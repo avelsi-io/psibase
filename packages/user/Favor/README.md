@@ -39,7 +39,7 @@ A path hop is a **connection**: that directed pair in one asset — the creditor
 
 The first switch to depleting sets the budget to the chosen limit. After that, lowering the limit can reduce the budget, but raising it or switching to revolving and back cannot refill it. A **0-limit line** is still a line: consent to be a known counterparty. `rm_crd_lne` removes the line and its budget history, leaving any balance untouched.
 
-Lines cost nothing to use. Intermediaries and market makers earn only from what they post: **forward fees**, **claim-sale spreads**, **FX / cash fees**, and **relay curves**.
+Lines cost nothing to use. Intermediaries and market makers earn only from what they post: **forward fees**, **claim-sale spreads**, **FX / cash fees**, and **pool prices and swap fees**.
 
 ## Balance and netting
 
@@ -85,7 +85,7 @@ Choose **Request** on Accounts or **Requests → New request**. On a person’s 
 
 `path_pay(route, amount, min_return, request_id)` is atomic. `route` is a sealed blob from the query service, not a hop list. The query service searches, then seals the hops; execution opens the blob and never searches. It checks the sender is the quoted payer, the blob is not expired (60 seconds) and was sealed with the current key, and `amount` matches. Everything below describes what each hop then does.
 
-**Every hop is quoted to an exact amount.** Each sealed slot carries what that hop draws, in the hop's asset and after fees. Execution prices every hop live and aborts with `path price changed since the quote` if any draw differs. A forward fee, FX quote or relay reserve replaced after the quote therefore fails the payment outright. It does not fill at a worse price just because that price is still above `min_return`. `min_return` stays as your own floor on top. A fee that moves and moves back before inclusion does not matter, and settings that do not change any draw (a looser limit, a later expiry) do not invalidate a quote. There is no separate revision counter on lines or offers.
+**Every hop is quoted to an exact amount.** Each sealed slot carries what that hop draws, in the hop's asset and after fees. Execution prices every hop live and aborts with `path price changed since the quote` if any draw differs. Changing a forward fee, FX quote, pool fee or reserve after the quote therefore fails the payment if it changes a draw. It does not fill at a worse price just because that price is still above `min_return`. `min_return` stays as your own floor on top. A fee that moves and moves back before inclusion does not matter, and settings that do not change any draw (a looser limit, a later expiry) do not invalidate a quote. There is no separate revision counter on lines or offers.
 
 - **Hop 0** — sender draws on the first account (line and/or reverse claim). No hop fee.
 - **Later hops** — the current path debtor must have a **live** path-forward offer. Specific next hop if live; otherwise a live global. Expired specific does **not** block the global. Buy-claim offers are not used here.
@@ -155,13 +155,17 @@ Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which d
 
 Path pay does **not** rebook. It only uses the middle man’s quote to size the next hop.
 
-A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The curve itself has no fee; a path that continues pays the forward fee.
+A **relay** (`st_relay`) is a constant-product curve between two Favor assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The outgoing IOU still needs forwarding permission and pays any applicable forwarding fee.
 
-**Swapping IOUs.** `quoteSwap(amount, fromAsset, toAsset, maxHops)` prices an exact decimal input for the signed-in user. It compares the best ordinary return path (including FX orders and longer paths) with splits across 2–4 distinct relays for that pair. A split uses one neighbour for both the entire input and the combined return. The pools can belong to that neighbour or their immediate counterparties. Each leg converts once and pays its own forwarding fees. A split must improve the net return or fill an amount no single path can handle. Transfers and exact-out quotes still use `quotePath`.
+**Swapping IOUs.** `quoteSwap(amount, fromAsset, toAsset, maxHops)` prices an exact decimal input for the signed-in user. It compares the best ordinary return path (including FX orders and longer paths) with splits across 2–4 distinct relays for that pair. A split uses one neighbour for both the entire input and the combined return. The pools can belong to that neighbour or their immediate counterparties. Each leg converts once and accounts for its pool fee and any forwarding fees. A split must improve the net return or fill an amount no single path can handle. Transfers and exact-out quotes still use `quotePath`.
 
 The result gives raw `amountIn`, `amountOut`, `minReturn`, `expiresAt` and `legs` (one sealed route quote per leg). The UI shows the total and, for a split, the number of pools, not the owners. `iouSwap` checks the totals and submits one `path_pay` per leg in **one transaction**. If any draw no longer fits or its price has changed, none settle.
 
 A **token pool** (`st_tok_relay`) pairs a virtual Favor reserve with real tokens funded by the owner. Each owner can post one pool per asset/token pair. Other accounts can trade with it or post their own pools for the same pair. To resize a pool, close it (`rm_tok_relay`) and post it again. Closing credits the entire remaining token reserve to the owner without changing outstanding claims.
+
+**Swap fees.** In **Provide liquidity → Pools**, set a percentage for each IOU or token pool. The form defaults to **0%**. The rate applies in both directions. For example, you can forward payments for free and charge 0.3% on AUD/USD and 2% on TOK/Favor. Both posting actions require `fee_ppm` (`0` for no fee, `3_000` for 0.3%). Editing just the fee (`st_relay_fee` or `st_tok_fee`) keeps both live reserves and leaves forwarding settings alone. GraphQL lists the rate as `feePpm`.
+
+The fee comes out of the input before pricing. On an IOU input the owner keeps the fee as part of the incoming claim. On a token input Favor credits the fee directly to the owner, who can **Claim to wallet** without closing the pool if auto-debit is off. Only the rest enters the reserve. A live currency-wide forwarding fee still increases the IOU cost of a direct token purchase or reduces the IOU payout on a sale. A longer route ending in token delivery pays no extra forward at that final pool.
 
 **Selling tokens for Favor.** The swap page asks `tokenSwapPlan` for up to four pools. It uses a split only if the combined return after fees beats both the best single direct sale and the routed alternatives found. Only neighbouring pools for the same asset/token pair can be combined. Each leg cancels debt to its owner first; any new claim must fit the seller’s available credit line to that owner. A single direct sale remains a signed deposit, with no line required.
 
@@ -169,7 +173,7 @@ A **token pool** (`st_tok_relay`) pairs a virtual Favor reserve with real tokens
 
 ## Amounts and units
 
-On chain, quantities are raw integers. The plugin and GraphQL use **human decimals** for the asset’s precision (`"1.45"`). Hop percent and claim spread are **ppm** (`10_000` = 1%). FX `fx_rate` is `RATE_SCALE` fixed-point (`1_000_000` = 1:1). Pair balances are `i64`, so a single claim balance cannot exceed `i64::MAX` base units.
+On chain, quantities are raw integers. The plugin and GraphQL use **human decimals** for the asset’s precision (`"1.45"`). Pool and forwarding percentages and claim spreads are **ppm** (`10_000` = 1%). FX `fx_rate` is `RATE_SCALE` fixed-point (`1_000_000` = 1:1). Pair balances are `i64`, so a single claim balance cannot exceed `i64::MAX` base units.
 
 ## Architecture
 
@@ -264,3 +268,5 @@ Install with `cargo-psibase install` against a local psinode. Open `https://favo
 ```bash
 cargo-psibase test   # from packages/user/Favor/service
 ```
+
+`psitest` boots `TestDefault` with the SDK’s `Tokens` package before installing Favor. Use an SDK with the read-only `Tokens.getSharedBal` in this checkout. Older builds can return `database cannot be written in subjective context` when the UI queries pending token fees.

@@ -136,6 +136,11 @@ pub(crate) fn apply_rate(amount_in: Quantity, fee_fixed: Quantity, rate: u64) ->
         })
 }
 
+pub(super) fn checked_pool_fee(fee_ppm: u32) -> u32 {
+    assert!(fee_ppm < PPM_SCALE, "pool fee must be under 100%");
+    fee_ppm
+}
+
 /// Same-asset hop fee (Stripe-style): percent of gross, then fixed.
 pub(crate) fn apply_hop_fee(
     amount_in: Quantity,

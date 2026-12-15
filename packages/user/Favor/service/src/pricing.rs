@@ -74,8 +74,12 @@ pub enum Swap {
         remaining: u64,
     },
     /// A constant-product pool in [`Pools`], swapped out of its low asset
-    /// when `from_lo`.
-    Pool { pool: usize, from_lo: bool },
+    /// when `from_lo`. Its fee comes off the input before conversion.
+    Pool {
+        pool: usize,
+        from_lo: bool,
+        fee_ppm: u32,
+    },
 }
 
 impl Swap {
@@ -95,10 +99,15 @@ impl Swap {
                 }
                 try_apply_rate(amount, fee_fixed, rate).ok_or(Stop::OrderRateFails)
             }
-            Swap::Pool { pool, from_lo } => {
+            Swap::Pool {
+                pool,
+                from_lo,
+                fee_ppm,
+            } => {
                 let (reserve_in, reserve_out) = pools.reserves(pool, from_lo);
                 let (out, reserve_in, reserve_out) =
-                    move_curve(reserve_in, reserve_out, amount, 0).ok_or(Stop::PoolPaysNothing)?;
+                    move_curve(reserve_in, reserve_out, amount, fee_ppm)
+                        .ok_or(Stop::PoolPaysNothing)?;
                 pools.set_reserves(pool, from_lo, reserve_in, reserve_out);
                 Ok(out)
             }
@@ -186,10 +195,14 @@ impl Terms {
                         return Err(Stop::OverRemaining);
                     }
                 }
-                Some(Swap::Pool { pool, from_lo }) => {
+                Some(Swap::Pool {
+                    pool,
+                    from_lo,
+                    fee_ppm,
+                }) => {
                     let (reserve_in, reserve_out) = self.pools.reserves(pool, from_lo);
-                    need =
-                        try_swap_in(reserve_in, reserve_out, need, 0).ok_or(Stop::PoolCannotPay)?;
+                    need = try_swap_in(reserve_in, reserve_out, need, fee_ppm)
+                        .ok_or(Stop::PoolCannotPay)?;
                 }
             }
         }
@@ -318,6 +331,7 @@ mod tests {
                     swap: Some(Swap::Pool {
                         pool,
                         from_lo: true,
+                        fee_ppm: 0,
                     }),
                     ..fee(0)
                 },
@@ -326,6 +340,7 @@ mod tests {
                     swap: Some(Swap::Pool {
                         pool,
                         from_lo: false,
+                        fee_ppm: 0,
                     }),
                     ..fee(0)
                 },

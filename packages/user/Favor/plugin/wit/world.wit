@@ -432,14 +432,18 @@ interface api {
 
     /// Post a constant-product relay between two Favor assets. Reserves are
     /// virtual reserves, one row for both directions. Saving again replaces
-    /// them. `reserve-a` and `reserve-b` are human decimals. The curve has
-    /// no fee. A path that continues pays the forward fee.
+    /// them. `reserve-a` and `reserve-b` are human decimals. `fee-ppm` is
+    /// taken off either input (0–999999). Forwarding fees are separate.
     set-relay: func(
         asset-a: u16,
         asset-b: u16,
         reserve-a: string,
         reserve-b: string,
+        fee-ppm: u32,
     ) -> result<_, error>;
+
+    /// Change the sender's swap fee without resetting the current reserves.
+    set-relay-fee: func(asset-a: u16, asset-b: u16, fee-ppm: u32) -> result<_, error>;
 
     /// Delete the sender's relay for this pair. Claims already drawn stay.
     remove-relay: func(asset-a: u16, asset-b: u16) -> result<_, error>;
@@ -448,20 +452,25 @@ interface api {
     /// `reserve-tokens` is pulled from the sender's credit to Favor into
     /// `{sender}/{asset-id}/{token-id}`. Each owner can post one pool per
     /// pair. To resize it, close it and post it again.
-    /// The curve has no fee. A direct swap pays the owner's global forward.
+    /// `fee-ppm` comes off either input (0–999999). A direct swap also
+    /// pays the owner's live global forward.
     set-token-relay: func(
         asset-id: u16,
         token-id: u32,
         reserve-favor: string,
         reserve-tokens: string,
+        fee-ppm: u32,
     ) -> result<_, error>;
+
+    /// Change the sender's swap fee without closing or funding the pool.
+    set-token-relay-fee: func(asset-id: u16, token-id: u32, fee-ppm: u32) -> result<_, error>;
 
     /// Only the owner can close the token relay. The full remaining token
     /// reserve returns to the owner. Existing claims are unchanged.
     remove-token-relay: func(asset-id: u16, token-id: u32) -> result<_, error>;
 
     /// Draw Favor on `owner`'s relay and receive tokens from their pair.
-    /// The curve prices `amount-favor`. A live global forward on that IOU
+    /// `amount-favor` includes the pool fee. A live global forward on that IOU
     /// grosses it into the Favor the sender owes. `max-owed` is the most
     /// this call may book, before netting, as a human decimal of that IOU.
     /// Unwinding a claim counts. A replaced forward above it fails.
@@ -475,8 +484,8 @@ interface api {
         max-owed: string,
     ) -> result<_, error>;
 
-    /// Sell tokens into `owner`'s pair. The curve prices the full amount. A
-    /// live global forward on that IOU is taken off the Favor `owner` owes.
+    /// Sell tokens into `owner`'s pair. The owner gets the token fee and the
+    /// curve prices the rest. A live global forward reduces the Favor payout.
     /// The tokens come from the sender's credit to Favor, which the UI makes
     /// first. They do not go through the cash vault.
     token-relay-in: func(

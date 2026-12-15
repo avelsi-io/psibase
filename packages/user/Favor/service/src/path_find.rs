@@ -74,6 +74,8 @@ pub struct FxEdge {
     /// Both non-zero: this edge is a constant-product relay, not a fixed quote.
     pub reserve_in: u64,
     pub reserve_out: u64,
+    /// Pool fee on the input, independent of the forward on the output.
+    pub swap_fee_ppm: u32,
 }
 
 impl FxEdge {
@@ -101,6 +103,7 @@ impl FxEdge {
         Swap::Pool {
             pool: pools.index((self.poster, lo, hi), reserve_lo, reserve_hi),
             from_lo,
+            fee_ppm: self.swap_fee_ppm,
         }
     }
 }
@@ -644,6 +647,7 @@ pub fn find_favor_swap(
         owner: relay.poster,
         reserve_in: relay.reserve_in,
         reserve_out: relay.reserve_out,
+        swap_fee_ppm: relay.swap_fee_ppm,
         fee,
     };
     let forward = |line: &LineEdge| {
@@ -686,8 +690,8 @@ pub fn find_favor_swap(
             }
             let relay = relays.get(&owner)?;
             let (entry_fee, entry_capacity) = forward(line)?;
-            let (pool_fee, pool_capacity) = return_to(owner, hub)?;
-            pool(relay, pool_fee)
+            let (owner_forward, pool_capacity) = return_to(owner, hub)?;
+            pool(relay, owner_forward)
                 .candidate(pool_capacity.min(i64::MAX as u64), 0)?
                 .via(entry_fee, entry_capacity, exit_fee)
         });
@@ -1540,6 +1544,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
         let q = find_out(
             &lines,
@@ -1577,6 +1582,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         };
         let fx = [order("gary", RATE_SCALE * 2), order("hans", RATE_SCALE)];
         let quote = |fx: &[FxEdge]| {
@@ -1634,6 +1640,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
         assert!(find_out(
             &lines,
@@ -1702,6 +1709,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
 
         let q = find(
@@ -1815,6 +1823,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
         let q = find(
             &lines,
@@ -1858,6 +1867,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
         let q = find(
             &lines,
@@ -1946,6 +1956,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
         let q = find(
             &lines,
@@ -1985,6 +1996,7 @@ mod tests {
             expires_at: 0,
             reserve_in: 0,
             reserve_out: 0,
+            swap_fee_ppm: 0,
         }];
         let q = find(
             &lines,
@@ -2026,6 +2038,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
             FxEdge {
                 poster: acct("steve"),
@@ -2037,6 +2050,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
         ];
         let q = find(
@@ -2276,6 +2290,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
             FxEdge {
                 poster: acct("relay"),
@@ -2287,6 +2302,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
         ];
         let q = find(
@@ -2371,6 +2387,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
             FxEdge {
                 poster: acct("john"),
@@ -2382,6 +2399,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 10_000,
                 reserve_out: 15_000,
+                swap_fee_ppm: 0,
             },
         ];
         let q = find(
@@ -2426,6 +2444,7 @@ mod tests {
             expires_at: 0,
             reserve_in,
             reserve_out,
+            swap_fee_ppm: 0,
         }
     }
 
@@ -2749,6 +2768,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
@@ -2796,6 +2816,7 @@ mod tests {
                 expires_at: 0,
                 reserve_in: 0,
                 reserve_out: 0,
+                swap_fee_ppm: 0,
             },
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),

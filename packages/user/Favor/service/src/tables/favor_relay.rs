@@ -1,6 +1,6 @@
 use psibase::{services::tokens::Quantity, AccountNumber};
 
-use super::Row;
+use super::{helpers::checked_pool_fee, Row};
 use crate::tables::tables::{Asset, FavorRelay, FxOffer};
 
 fn ordered(a: u16, b: u16) -> (u16, u16) {
@@ -17,12 +17,18 @@ impl FavorRelay {
         Self::by_pk(&(owner, lo, hi))
     }
 
+    pub fn set_fee(mut self, fee_ppm: u32) {
+        self.fee_ppm = checked_pool_fee(fee_ppm);
+        self.save();
+    }
+
     pub fn upsert(
         owner: AccountNumber,
         asset_a: u16,
         reserve_a: Quantity,
         asset_b: u16,
         reserve_b: Quantity,
+        fee_ppm: u32,
     ) {
         assert!(asset_a != asset_b, "relay assets must differ");
         assert!(reserve_a.value > 0, "relay reserve must be positive");
@@ -46,6 +52,7 @@ impl FavorRelay {
             asset_hi,
             reserve_lo,
             reserve_hi,
+            fee_ppm: checked_pool_fee(fee_ppm),
         }
         .save();
     }

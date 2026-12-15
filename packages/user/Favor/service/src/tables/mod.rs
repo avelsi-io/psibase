@@ -464,6 +464,8 @@ pub mod tables {
         pub asset_hi: u16,
         pub reserve_lo: Quantity,
         pub reserve_hi: Quantity,
+        /// Input fee in either direction, in parts per million.
+        pub fee_ppm: u32,
     }
 
     impl FavorRelay {
@@ -495,6 +497,8 @@ pub mod tables {
         pub asset_id: u16,
         pub token_id: u32,
         pub reserve_favor: Quantity,
+        /// Input fee in either direction, in parts per million.
+        pub fee_ppm: u32,
     }
 
     impl TokenRelay {

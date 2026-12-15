@@ -24,35 +24,43 @@ impl Fee {
     }
 }
 
-/// One curve and the owner's forward in the output asset.
+/// One curve, its input fee, and the owner's forward in the output asset.
 #[derive(Clone, Copy, Debug)]
 pub struct Pool {
     pub owner: AccountNumber,
     pub reserve_in: u64,
     pub reserve_out: u64,
+    pub swap_fee_ppm: u32,
     pub fee: Fee,
 }
 
 impl Pool {
     pub fn owed(&self, amount: u64) -> Option<u64> {
-        let face = try_swap_out(self.reserve_in, self.reserve_out, amount, 0)?;
+        let face = try_swap_out(self.reserve_in, self.reserve_out, amount, self.swap_fee_ppm)?;
         self.fee.apply(face)
     }
 
-    /// First input paying at least `owed`, including both rounding steps.
+    /// First input paying at least `owed`, including all rounding steps.
     fn input(&self, owed: u64) -> Option<u64> {
         let face = self.fee.input(owed)?;
-        try_swap_in(self.reserve_in, self.reserve_out, face, 0)
+        try_swap_in(self.reserve_in, self.reserve_out, face, self.swap_fee_ppm)
     }
 
     /// A split leg must pay something and fit the seller's willingness to hold
     /// this claim. The last affordable input may be on a long rounding plateau.
     pub fn candidate(self, capacity: u64, reverse: u64) -> Option<Candidate> {
         let min = self.input(1)?;
-        let max = capacity
-            .checked_add(1)
-            .and_then(|next| self.input(next))
-            .map_or(u64::MAX - self.reserve_in, |next| next - 1);
+        let max = match capacity.checked_add(1).and_then(|next| self.input(next)) {
+            Some(next) => next - 1,
+            None => {
+                // Only floor(gross * keep / PPM_SCALE) enters the reserve.
+                // Include the last plateau before that exceeds the room.
+                let room = (u64::MAX - self.reserve_in) as u128;
+                let keep = (PPM_SCALE - self.swap_fee_ppm) as u128;
+                let gross = ((room + 1) * PPM_SCALE as u128 - 1) / keep;
+                gross.min(u64::MAX as u128) as u64
+            }
+        };
         (min <= max).then_some(Candidate {
             pool: self,
             before: Fee::default(),
@@ -98,8 +106,11 @@ impl Candidate {
         self.before = before;
         self.after = after;
         self.min = self.input(1)?;
-        self.max = before
-            .input(self.max.min(capacity) + 1)
+        self.max = self
+            .max
+            .min(capacity)
+            .checked_add(1)
+            .and_then(|next| before.input(next))
             .map_or(u64::MAX, |next| next - 1);
         (self.min <= self.max).then_some(self)
     }
@@ -135,7 +146,7 @@ impl Candidate {
         };
         let mut choices = vec![base];
         for amount in [
-            x + 1,
+            x.saturating_add(1),
             x - 1,
             self.input(base.owed).unwrap_or(x),
             self.input(base.owed + 1).unwrap_or(x),
@@ -149,8 +160,8 @@ impl Candidate {
 }
 
 /// Multiply by a fraction <= 1 without overflowing a normalised product.
-fn scale(value: u128, numerator: u32, denominator: u32) -> u128 {
-    let (n, d) = (numerator as u128, denominator as u128);
+/// Both terms are at most PPM_SCALE squared, so the remainder product fits.
+fn scale(value: u128, n: u128, d: u128) -> u128 {
     value / d * n + value % d * n / d
 }
 
@@ -165,6 +176,8 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
         return None;
     }
 
+    let s = PPM_SCALE as u128;
+    let mut keep = [0u128; MAX_LEGS];
     let mut weights = [0u128; MAX_LEGS];
     let mut lower = [0u128; MAX_LEGS];
     let mut upper = [0u128; MAX_LEGS];
@@ -172,9 +185,11 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
     for (i, p) in pools.iter().enumerate() {
         // Shift the minimum rather than T alone: b can exceed T, but the
         // smallest viable send always covers the fixed fee.
-        let keep = (PPM_SCALE - p.before.ppm) as u128;
-        let paid = p.min as u128 * keep - p.before.fixed as u128 * PPM_SCALE as u128;
-        lower[i] = (p.pool.reserve_in as u128 * PPM_SCALE as u128 + paid) / keep;
+        let before_keep = s - p.before.ppm as u128;
+        let pool_keep = s - p.pool.swap_fee_ppm as u128;
+        keep[i] = before_keep * pool_keep;
+        let paid = p.min as u128 * before_keep - p.before.fixed as u128 * s;
+        lower[i] = (p.pool.reserve_in as u128 * s * s + paid * pool_keep) / keep[i];
         upper[i] = lower[i] + (p.max - p.min) as u128;
         remaining += lower[i];
         weights[i] = p.pool.reserve_in as u128 * p.pool.reserve_out as u128;
@@ -182,7 +197,7 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
     // Normalise together to retain small pools. Use min(p)/p rather than
     // 1/p so no fraction grows the product. Leave room for the sum of four
     // weights times the shifted bounds (which can be larger than u64).
-    let min_keep = pools.iter().map(|p| PPM_SCALE - p.before.ppm).min()?;
+    let min_keep = *keep[..pools.len()].iter().min()?;
     let shift = weights.iter().max()?.leading_zeros();
     // Keep the original 60-bit seeds for direct pools; changing a seed by a
     // single unit can change which rounding thresholds get probed.
@@ -190,9 +205,9 @@ fn allocate(pools: &[Candidate], amount: u64) -> Option<[u64; MAX_LEGS]> {
         .saturating_sub(upper.iter().sum::<u128>().leading_zeros())
         .max(4);
     for (i, p) in pools.iter().enumerate() {
-        let w = scale(weights[i] << shift, min_keep, PPM_SCALE - p.before.ppm);
-        let w = scale(w, PPM_SCALE - p.pool.fee.ppm, PPM_SCALE);
-        let w = scale(w, PPM_SCALE - p.after.ppm, PPM_SCALE);
+        let w = scale(weights[i] << shift, min_keep, keep[i]);
+        let w = scale(w, s - p.pool.fee.ppm as u128, s);
+        let w = scale(w, s - p.after.ppm as u128, s);
         weights[i] = (w.isqrt() >> trim).max(1);
     }
 
@@ -426,6 +441,7 @@ mod tests {
             owner: AccountNumber::new(owner),
             reserve_in: tokens,
             reserve_out: favor,
+            swap_fee_ppm: 0,
             fee: Fee::default(),
         }
     }
@@ -467,6 +483,48 @@ mod tests {
         let costly = best(vec![open(a), open(b)], 3_000_000, 2).unwrap();
         assert_eq!(costly.owed, quote.owed - b.fee.fixed);
         assert!(costly.owed < a.owed(3_000_000).unwrap());
+    }
+
+    #[test]
+    fn swap_fee_keeps_a_pool_out_until_slippage_justifies_it() {
+        let mut costly = pool(3, 8_100, 8_100);
+        costly.swap_fee_ppm = 190_000;
+        let pools = vec![
+            open(pool(1, 8_100, 8_100)),
+            open(pool(2, 8_100, 8_100)),
+            open(costly),
+        ];
+        let small = best(pools.clone(), 200, 3).unwrap();
+        assert!(small.legs.iter().all(|leg| leg.owner != costly.owner));
+
+        // Equal marginal returns at 2,700 each in the free pools and
+        // 2,000 gross (1,620 priced) in the third.
+        let large = best(pools, 7_400, 3).unwrap();
+        assert_eq!(large.owed, 5_400);
+        assert_eq!(large.legs[2].amount_in, 2_000);
+    }
+
+    #[test]
+    fn swap_and_forwarding_fees_round_on_opposite_sides_of_the_curve() {
+        let mut p = pool(1, 10, 100);
+        p.swap_fee_ppm = 500_000;
+        p.fee = Fee {
+            fixed: 5,
+            ppm: 500_000,
+        };
+        let c = p.candidate(3, 0).unwrap();
+        assert_eq!((c.min, c.max), (4, 5));
+        assert_eq!(p.owed(3), None);
+        assert_eq!(p.owed(5), Some(3));
+        assert_eq!(p.owed(6), Some(6));
+
+        // The inner line carries the gross pool input, not the priced two.
+        let before = Fee {
+            fixed: 1,
+            ppm: 500_000,
+        };
+        let via = c.via(before, 4, Fee::default()).unwrap();
+        assert_eq!((via.min, via.max), (10, 11));
     }
 
     #[test]
@@ -552,6 +610,22 @@ mod tests {
     }
 
     #[test]
+    fn swap_fee_applies_after_the_intermediary_fixed_charge() {
+        let mut remote = pool(2, 1_000, 1_000);
+        remote.swap_fee_ppm = 500_000;
+        let before = Fee {
+            fixed: 100,
+            ppm: 500_000,
+        };
+        let via = open(remote).via(before, u64::MAX, Fee::default()).unwrap();
+        let pair = vec![open(pool(1, 1_000, 1_000)), via];
+        // Sending 1,200 through the intermediary prices (600 - 100) / 2.
+        let peak = best_swap(pair.clone(), 2_700, 800).unwrap();
+        assert_eq!((peak.legs[1].amount_in, peak.owed), (1_200, 800));
+        assert_eq!(best_swap(pair, 2_700, 799).unwrap().owed, 799);
+    }
+
+    #[test]
     fn recompute_after_both_upper_and_lower_bounds_bind() {
         let capped = pool(1, 1_000, 10_000).candidate(200, 0).unwrap();
         let mut expensive = pool(2, 1_000, 100);
@@ -600,6 +674,34 @@ mod tests {
         let quote = best(vec![open(small), open(deep)], 8_000, 2).unwrap();
         // 300 in the small pool pays 9,677. Putting everything there pays only 9,987.
         assert!(quote.owed >= 9_677 + 7_699, "{quote:?}");
+    }
+
+    #[test]
+    fn reserve_headroom_includes_the_last_net_input_plateau() {
+        let mut p = pool(1, u64::MAX - 2, u64::MAX);
+        p.swap_fee_ppm = 600_000;
+        let c = p.candidate(u64::MAX, 0).unwrap();
+        assert_eq!((c.min, c.max), (3, 7));
+        assert_eq!(p.owed(7), Some(2));
+        assert_eq!(p.owed(8), None);
+        p.swap_fee_ppm = PPM_SCALE;
+        assert!(p.candidate(u64::MAX, 0).is_none());
+    }
+
+    #[test]
+    fn full_gross_range_and_minimal_combined_keep_do_not_wrap() {
+        let mut p = pool(1, u64::MAX / 2, u64::MAX);
+        p.swap_fee_ppm = PPM_SCALE - 1;
+        let c = open(p);
+        assert_eq!(c.max, u64::MAX);
+        let before = Fee {
+            fixed: 1,
+            ppm: PPM_SCALE - 1,
+        };
+        let via = c.via(before, u64::MAX, Fee::default()).unwrap();
+        assert_eq!((via.min, via.max), (1_000_001_000_000, u64::MAX));
+        assert!(!via.nearby(u64::MAX).is_empty());
+        assert_eq!(allocate(&[via; 4], u64::MAX), Some([u64::MAX / 4; 4]));
     }
 
     #[test]
