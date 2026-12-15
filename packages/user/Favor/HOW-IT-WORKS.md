@@ -175,7 +175,27 @@ There is no interest, APR, grace period, or compounding. Lenders are paid only b
 
 Only one direction is ever owed, so every write that books a claim **nets** on the spot: a claim that meets a reverse claim cancels it first, and only the leftover (if any) is booked the new way. Draws, deposits, claim transfers, `convert`, and cash in/out all go through this one path.
 
-There is no separate `net` action.
+There is no separate `net` action for a pair.
+
+### Circular settlement (`settle`)
+
+John owes Brandon $5, Brandon owes Mike $5, and Mike owes John $5. No two people owe each other, so the ordinary netting rule does nothing. But if **each person allows settlement with both of the others**, any of them can choose **Clear debts** to leave all three even.
+
+For unequal debts, Favor subtracts the smallest balance from each one:
+
+| Debt | Before | After clearing $5 |
+|------|-------:|------------------:|
+| John owes Brandon | $12 | $7 |
+| Brandon owes Mike | $5 | $0 |
+| Mike owes John | $8 | $3 |
+
+Each person gives up exactly as much of a claim as they lose in debt. There are no new IOUs, conversions, token transfers or fees. Credit lines are not required. Lower exposure frees up revolving headroom as usual; a depleting budget is neither spent nor refilled.
+
+1. **Choose who can participate.** On Accounts, **Allow circular settlement** sets your default for the selected currency (initially off). Under **More → Circular settlement** on a person’s currency row, choose the default, always allow or never allow. Exceptions override the default even if you change it later. `st_netting` stores this choice separately from forwarding terms on the same `RoutingPolicy` row. A line or a forwarding offer is not consent.
+2. **Find a match.** For the selected currency, Accounts checks `settlementOpportunities` for the signed-in person. Favor looks for someone you owe who in turn owes someone who owes you. It offers only the largest eligible reduction and only if all six permissions are in place. It shows the amount, not the other names or balances. Neither the lookup nor a regular payment clears the circle.
+3. **Clear it.** Anyone in the circle can sign their own proposal. It expires after 60 seconds and is bound to that account, the currency, the three exact balances and the current routing key epoch. If any balance differs, anyone has opted out, or the signed reduction is not the minimum, nothing changes. Otherwise all three reductions happen together.
+
+**Privacy:** Your history shows the two debts that changed for you. Each `cycle_net` entry names just one counterparty; the actor is that pair’s debtor, not necessarily the signer. A match or the pattern of changes can still tell you something about the other two people’s relationship. The seal keeps details out of the app and plugin, not out of chain state and history.
 
 ### Write-off (`forgive`)
 
@@ -381,7 +401,7 @@ Multiple tokens per Favor asset: one quote row per `(poster, asset, token, is_ou
 
 Each writer emits a bilateral `history.favor.activity` event: one row per party as `account`, the other as `counterparty`. Amounts are **human decimals** at emit (asset precision; convert’s `netted` uses the destination asset).
 
-Kinds include `path_draw`, `path_pay`, `deposit`, `book`, `forgive`, `disown`, `convert`, `take`, `relay`, `cash_out`, `cash_in`, `credit_line`, `rm_credit_line`, `book_auth`, `rm_book_auth`, `sell_claim` / `buy_claim`, `invoice`, `please_book`, `fulfill`, `req_cancel`.
+Kinds include `path_draw`, `path_pay`, `deposit`, `book`, `cycle_net`, `forgive`, `disown`, `convert`, `take`, `relay`, `cash_out`, `cash_in`, `credit_line`, `rm_credit_line`, `book_auth`, `rm_book_auth`, `sell_claim` / `buy_claim`, `invoice`, `please_book`, `fulfill`, `req_cancel`.
 
 Hop draws write the adjacent pairs (Alice↔Bob, Bob↔Carol). A **multi-hop** `path_pay` / `pay_inv` also writes **sender↔payee** (`kind: path_pay`): `amount` is what was sent (`asset_id` = first hop), `netted` is what was delivered (`other_asset_id` = last hop). Direct (1-hop) pays are only `path_draw` on that pair — same two people.
 
@@ -398,7 +418,7 @@ GraphQL `activity(account, counterparty?, assetId?)` is the pair view when both 
 | **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `iouSwap`, …). Human decimals in, raw out. |
 | **ui** | React app on the `favor` subdomain. |
 
-Off-chain path search lives in the service crate (`path_find`) and is called from the plugin. The query service only serves the subgraph.
+The query service runs off-chain path search (`path_find`) and looks for eligible settlement circles. It seals the results; the plugin submits the chosen proposal and the service rechecks it against live state.
 
 ### UI surfaces
 

@@ -176,7 +176,7 @@ mod tests {
             account,
             &format!(
                 r#"{{ activity(account: "{account}", last: 50) {{
-                    edges {{ node {{ kind amount netted actor counterparty memo assetId }} }}
+                    edges {{ node {{ kind amount netted actor counterparty memo assetId otherAssetId requestId }} }}
                 }} }}"#
             ),
         )
@@ -14416,6 +14416,437 @@ mod tests {
             .rm_tok_relay(aud, gas)
             .get()?;
         assert!(TokenRelay::get(john, aud, gas).is_none());
+        Ok(())
+    }
+
+    // ---- Circular settlement -------------------------------------------
+
+    const JOHN: AccountNumber = account!("john");
+    const BRANDON: AccountNumber = account!("brandon");
+    const MIKE: AccountNumber = account!("mike");
+    // (account, who they owe, who owes them). Debts below follow this order.
+    const CYCLE: [(AccountNumber, AccountNumber, AccountNumber); 3] = [
+        (JOHN, BRANDON, MIKE),
+        (BRANDON, MIKE, JOHN),
+        (MIKE, JOHN, BRANDON),
+    ];
+    const NETTING_SETTINGS: &str = "{ nettingSettings { assetId counterparty isGlobal allowed } }";
+
+    fn settlement_net(chain: &psibase::Chain, debts: [u64; 3]) -> u16 {
+        Wrapper::push(chain).init().get().unwrap();
+        ensure_route_key(chain);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        for who in [JOHN, BRANDON, MIKE] {
+            chain.new_account(who).unwrap();
+        }
+        for ((debtor, creditor, _), debt) in CYCLE.into_iter().zip(debts) {
+            if debt != 0 {
+                Wrapper::push_from(chain, debtor)
+                    .deposit(creditor, usd, Quantity::new(debt), 0)
+                    .get()
+                    .unwrap();
+            }
+        }
+        usd
+    }
+
+    fn allow_cycle(chain: &psibase::Chain, asset: u16) {
+        for who in [JOHN, BRANDON, MIKE] {
+            Wrapper::push_from(chain, who)
+                .st_netting(AccountNumber::new(0), asset, Some(true))
+                .get()
+                .unwrap();
+        }
+    }
+
+    fn assert_cycle(chain: &psibase::Chain, asset: u16, debts: [u64; 3]) {
+        for ((debtor, creditor, _), debt) in CYCLE.into_iter().zip(debts) {
+            let balances = both(chain, creditor, debtor, asset);
+            assert_eq!(balances, (debt, 0), "{debtor} owes {creditor} in {asset}");
+        }
+    }
+
+    fn netting_settings(chain: &psibase::Chain, who: AccountNumber) -> Vec<serde_json::Value> {
+        let reply = favor_gql_as(chain, who, NETTING_SETTINGS).unwrap();
+        reply["data"]["nettingSettings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"))
+            .clone()
+    }
+
+    fn settlement_query(asset: u16) -> String {
+        format!(
+            "{{ settlementOpportunities(assetId: {asset}) {{
+                assetId amount settlement expiresAt
+            }} }}"
+        )
+    }
+
+    fn settlement_amount(row: &serde_json::Value, asset: u16) -> Quantity {
+        assert_eq!(row["assetId"], asset);
+        let precision = Asset::get(asset).unwrap().precision;
+        Quantity::from_str(row["amount"].as_str().unwrap(), precision).unwrap()
+    }
+
+    fn settlement_quote(
+        chain: &psibase::Chain,
+        who: AccountNumber,
+        asset: u16,
+    ) -> Option<(Quantity, String, i64)> {
+        let reply = favor_gql_as(chain, who, &settlement_query(asset)).unwrap();
+        let rows = reply["data"]["settlementOpportunities"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"));
+        assert!(rows.len() <= 1, "{who}: {reply}");
+        let row = rows.first()?;
+        let proposal = row["settlement"].as_str().unwrap();
+        let expires = row["expiresAt"].as_i64().unwrap();
+        assert!(!proposal.is_empty() && expires > chain_seconds(chain));
+        Some((settlement_amount(row, asset), proposal.to_string(), expires))
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_private_discovery(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [50_000; 3]);
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let alice = account!("alice");
+        chain.new_account(alice).unwrap();
+        allow_cycle(&chain, aud);
+        assert!(settlement_quote(&chain, JOHN, usd).is_none());
+        allow_cycle(&chain, usd);
+        assert_cycle(&chain, usd, [50_000; 3]);
+
+        for (field, query) in [
+            ("nettingSettings", NETTING_SETTINGS.to_string()),
+            ("settlementOpportunities", settlement_query(usd)),
+        ] {
+            let reply = favor_gql(&chain, &query)?;
+            assert!(
+                reply["errors"][0].is_object() && reply["data"][field].is_null(),
+                "{reply}"
+            );
+        }
+        let outsider = Wrapper::push_from(&chain, alice);
+        assert!(outsider.st_netting(alice, usd, Some(true)).get().is_err());
+        assert!(outsider.st_netting(JOHN, 0, Some(true)).get().is_err());
+        assert!(outsider
+            .st_netting(account!("missing"), usd, Some(true))
+            .get()
+            .is_err());
+        assert!(netting_settings(&chain, alice).is_empty());
+        outsider
+            .st_netting(AccountNumber::new(0), usd, Some(true))
+            .get()?;
+        assert!(settlement_quote(&chain, alice, usd).is_none());
+        for who in [JOHN, BRANDON, MIKE] {
+            let (amount, _, _) = settlement_quote(&chain, who, usd).unwrap();
+            assert_eq!(amount.value, 50_000);
+            assert!(settlement_quote(&chain, who, aud).is_none());
+            assert!(activity_nodes(&chain, who)
+                .iter()
+                .all(|n| n["kind"] != "cycle_net"));
+        }
+        assert_cycle(&chain, usd, [50_000; 3]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_minimum_preserves_budget_and_rejects_replay(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0, 52_500, 70_000]);
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let john = Wrapper::push_from(&chain, JOHN);
+        let draw = Quantity::new(90_000);
+        john.deposit(BRANDON, aud, draw, 0).get()?;
+        allow_cycle(&chain, usd);
+        allow_cycle(&chain, aud);
+        assert!(settlement_quote(&chain, MIKE, usd).is_none());
+        assert!(settlement_quote(&chain, JOHN, aud).is_none());
+
+        // The USD draw closes the cycle. The smallest debt is not John's.
+        Wrapper::push_from(&chain, BRANDON)
+            .st_crd_lne(JOHN, usd, Quantity::new(100_000), true)
+            .get()?;
+        let route = seal(&chain, JOHN, vec![hop(BRANDON, usd)], draw);
+        john.path_pay(route, draw, draw, 0).get()?;
+        let remaining = || Pair::line(BRANDON, JOHN, usd).unwrap().remaining.value;
+        assert_eq!(remaining(), 10_000);
+        assert_cycle(&chain, usd, [90_000, 52_500, 70_000]);
+
+        let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_eq!(amount.value, 52_500);
+        john.settle(usd, amount, proposal.clone()).get()?;
+        assert_cycle(&chain, usd, [37_500, 0, 17_500]);
+        assert!(settlement_quote(&chain, JOHN, usd).is_none());
+        assert!(john.settle(usd, amount, proposal).get().is_err());
+        assert_cycle(&chain, usd, [37_500, 0, 17_500]);
+        assert_cycle(&chain, aud, [90_000, 0, 0]);
+        assert_eq!(remaining(), 10_000);
+        assert_cycle_activity(&chain, usd, amount);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_largest_eligible_circle_first(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        // John -> Brandon -> Mike -> John can clear $5. Replacing Mike with
+        // Alice would clear $7, but only after she also allows Brandon.
+        let usd = settlement_net(&chain, [120_000, 50_000, 80_000]);
+        allow_cycle(&chain, usd);
+        let alice = account!("alice");
+        chain.new_account(alice)?;
+        let a = Wrapper::push_from(&chain, alice);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        brandon.deposit(alice, usd, 90_000.into(), 0).get()?;
+        a.deposit(JOHN, usd, 70_000.into(), 0).get()?;
+        a.st_netting(JOHN, usd, Some(true)).get()?;
+        let (five, old, _) = settlement_quote(&chain, BRANDON, usd).unwrap();
+        assert_eq!(five.value, 50_000);
+        assert_eq!(settlement_quote(&chain, JOHN, usd).unwrap().0, five);
+        assert!(settlement_quote(&chain, alice, usd).is_none());
+
+        a.st_netting(BRANDON, usd, Some(true)).get()?;
+        let (seven, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_eq!(seven.value, 70_000);
+        Wrapper::push_from(&chain, JOHN)
+            .settle(usd, seven, proposal)
+            .get()?;
+        assert_eq!(exp(&chain, alice, BRANDON, usd), 20_000);
+        assert_eq!(exp(&chain, JOHN, alice, usd), 0);
+        assert_cycle(&chain, usd, [50_000, 50_000, 80_000]);
+
+        // The second circle is still worth $5, but its shared debt changed.
+        assert!(brandon.settle(usd, five, old).get().is_err());
+        let (amount, fresh, _) = settlement_quote(&chain, BRANDON, usd).unwrap();
+        assert_eq!(amount, five);
+        brandon.settle(usd, amount, fresh).get()?;
+        assert_cycle(&chain, usd, [0, 0, 30_000]);
+        assert!(settlement_quote(&chain, JOHN, usd).is_none());
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_equal_debts_and_pair_private_activity(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [50_000; 3]);
+        for (who, creditor, debtor) in CYCLE {
+            let owner = Wrapper::push_from(&chain, who);
+            owner
+                .st_netting(AccountNumber::new(0), usd, Some(false))
+                .get()?;
+            for peer in [creditor, debtor] {
+                owner.st_netting(peer, usd, Some(true)).get()?;
+            }
+        }
+        let (amount, proposal, _) = settlement_quote(&chain, MIKE, usd).unwrap();
+        assert_eq!(amount.value, 50_000);
+        Wrapper::push_from(&chain, MIKE)
+            .settle(usd, amount, proposal)
+            .get()?;
+        assert_cycle(&chain, usd, [0; 3]);
+        assert_cycle_activity(&chain, usd, amount);
+        Ok(())
+    }
+
+    fn assert_cycle_activity(chain: &psibase::Chain, asset: u16, amount: Quantity) {
+        for (who, creditor, debtor) in CYCLE {
+            let events: Vec<_> = activity_nodes(chain, who)
+                .into_iter()
+                .filter(|n| n["kind"] == "cycle_net")
+                .collect();
+            assert_eq!(events.len(), 2, "{who}: {events:?}");
+            for (peer, actor) in [(creditor, who), (debtor, debtor)] {
+                let event = events
+                    .iter()
+                    .find(|n| n["counterparty"] == peer.to_string())
+                    .unwrap();
+                assert_eq!(event["actor"], actor.to_string());
+                assert_eq!(settlement_amount(event, asset), amount);
+                assert_eq!(event["netted"], event["amount"]);
+                assert_eq!(event["otherAssetId"], asset);
+                assert_eq!(event["requestId"], 0);
+                assert_eq!(event["memo"], "");
+            }
+        }
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_all_six_consents(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [50_000; 3]);
+        allow_cycle(&chain, usd);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let global = netting_settings(&chain, JOHN);
+        assert_eq!(global.len(), 1);
+        assert_eq!(global[0]["assetId"], usd);
+        assert_eq!(global[0]["isGlobal"], true);
+        assert_eq!(global[0]["allowed"], true);
+
+        for (who, creditor, debtor) in CYCLE {
+            let owner = Wrapper::push_from(&chain, who);
+            for peer in [creditor, debtor] {
+                let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+                owner.st_netting(peer, usd, Some(false)).get()?;
+                let settings = netting_settings(&chain, who);
+                assert_eq!(settings.len(), 2);
+                assert!(settings.contains(&global[0]));
+                assert!(settings.contains(&serde_json::json!({
+                    "assetId": usd, "counterparty": peer.to_string(),
+                    "isGlobal": false, "allowed": false
+                })));
+                let denied = format!("{who} denied {peer}");
+                assert!(settlement_quote(&chain, JOHN, usd).is_none(), "{denied}");
+                john.settle(usd, amount, proposal).get().expect_err(&denied);
+                assert_cycle(&chain, usd, [50_000; 3]);
+                owner.st_netting(peer, usd, None).get()?;
+                assert_eq!(netting_settings(&chain, who), global);
+            }
+        }
+        let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        john.settle(usd, amount, proposal).get()?;
+        assert_cycle(&chain, usd, [0; 3]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_rechecks_each_balance(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let mut debts = [70_000, 90_000, 50_000];
+        let usd = settlement_net(&chain, debts);
+        allow_cycle(&chain, usd);
+        let john = Wrapper::push_from(&chain, JOHN);
+        // The first two changes leave the maximum cancellation unchanged.
+        for (i, (debtor, creditor, _)) in CYCLE.into_iter().enumerate() {
+            let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+            assert_eq!(amount.value, 50_000);
+            Wrapper::push_from(&chain, debtor)
+                .deposit(creditor, usd, Quantity::new(1), 0)
+                .get()?;
+            debts[i] += 1;
+            assert!(john.settle(usd, amount, proposal).get().is_err());
+            assert_cycle(&chain, usd, debts);
+        }
+        let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_eq!(amount.value, 50_001);
+        john.settle(usd, amount, proposal).get()?;
+        assert_cycle(&chain, usd, [20_000, 40_000, 0]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_binds_signer_terms_purpose_and_expiry(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [50_000; 3]);
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        allow_cycle(&chain, usd);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let before = activity_nodes(&chain, JOHN);
+        let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert!(Wrapper::push_from(&chain, BRANDON)
+            .settle(usd, amount, proposal.clone())
+            .get()
+            .is_err());
+        assert_cycle(&chain, usd, [50_000; 3]);
+        assert!(john.settle(aud, amount, proposal.clone()).get().is_err());
+        for raw in [0, amount.value - 1, amount.value + 1] {
+            let wrong = Quantity::new(raw);
+            assert!(john.settle(usd, wrong, proposal.clone()).get().is_err());
+        }
+        let mut bad: Vec<_> = proposal.chars().collect();
+        let mid = bad.len() / 2;
+        bad[mid] = if bad[mid] == '0' { '1' } else { '0' };
+        let tampered = bad.into_iter().collect();
+        assert!(john.settle(usd, amount, tampered).get().is_err());
+        let payment = seal(&chain, JOHN, vec![hop(MIKE, usd)], amount);
+        assert!(john.settle(usd, amount, payment).get().is_err());
+        assert!(john.path_pay(proposal, amount, amount, 0).get().is_err());
+        assert_cycle(&chain, usd, [50_000; 3]);
+
+        // A fresh nonce hides repeated lookups. Even reusing the same key
+        // material must invalidate everything sealed under its old epoch.
+        let (_, old, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_ne!(old, settlement_quote(&chain, JOHN, usd).unwrap().1);
+        Wrapper::push_from(&chain, Wrapper::SERVICE)
+            .rotate_key(TEST_ROUTE_KEY.to_vec())
+            .get()?;
+        assert!(john.settle(usd, amount, old).get().is_err());
+        let (amount, proposal, expires) = settlement_quote(&chain, JOHN, usd).unwrap();
+        pin(&chain, expires + 1);
+        assert!(john.settle(usd, amount, proposal).get().is_err());
+        assert_cycle(&chain, usd, [50_000; 3]);
+        assert_eq!(activity_nodes(&chain, JOHN), before);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Favor"))]
+    fn test_settlement_forwarding_is_independent(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        offer_line(&chain, BRANDON, JOHN, usd);
+        offer_line(&chain, MIKE, BRANDON, usd);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        brandon.st_netting(MIKE, usd, Some(true)).get()?;
+        let consent = netting_settings(&chain, BRANDON);
+        assert_eq!(
+            consent,
+            vec![serde_json::json!({
+                "assetId": usd, "counterparty": "mike", "isGlobal": false, "allowed": true
+            })]
+        );
+        assert!(netting_settings(&chain, MIKE).is_empty());
+        let offers = favor_gql_as(
+            &chain,
+            BRANDON,
+            r#"{ forwardOffers(poster: "brandon") { nextHop } }"#,
+        )?;
+        assert_eq!(offers["data"]["forwardOffers"], serde_json::json!([]));
+
+        let john = Wrapper::push_from(&chain, JOHN);
+        let send = Quantity::new(100);
+        let route = seal(&chain, JOHN, vec![hop(BRANDON, usd), hop(MIKE, usd)], send);
+        let unposted = john.path_pay(route, send, Quantity::new(0), 0).get();
+        assert!(unposted.is_err());
+        brandon
+            .st_glb_fwd(usd, Quantity::new(10), 0, never(), true)
+            .get()?;
+        let (route, input, output, hops) = quote_route(&chain, JOHN, MIKE, usd, 90)?;
+        assert_eq!((input, output, hops), (100, 90, 2));
+        john.path_pay(route, send, Quantity::new(90), 0).get()?;
+        assert_eq!(exp(&chain, BRANDON, JOHN, usd), 100);
+        assert_eq!(exp(&chain, MIKE, BRANDON, usd), 90);
+
+        for fee in [1, 2] {
+            brandon
+                .st_fwd_ofr(MIKE, usd, Quantity::new(fee), 0, never(), true)
+                .get()?;
+            assert_eq!(netting_settings(&chain, BRANDON), consent);
+        }
+        brandon.st_fwd_unk(MIKE, usd, false).get()?;
+        assert_eq!(netting_settings(&chain, BRANDON), consent);
+        brandon
+            .st_fwd_ofr(MIKE, usd, 1.into(), 0, TimePointSec { seconds: 1 }, true)
+            .get()?;
+        assert_eq!(netting_settings(&chain, BRANDON), consent);
+        let (_, input, _, _) = quote_route(&chain, JOHN, MIKE, usd, 90)?;
+        assert_eq!(input, 100, "expired terms still fall back to global");
+        brandon.rm_fwd_ofr(MIKE, usd).get()?;
+        assert_eq!(netting_settings(&chain, BRANDON), consent);
+
+        let global = AccountNumber::new(0);
+        brandon.st_netting(global, usd, Some(false)).get()?;
+        brandon.st_netting(MIKE, usd, None).get()?;
+        let settings = netting_settings(&chain, BRANDON);
+        assert_eq!(settings.len(), 1);
+        assert_eq!(settings[0]["allowed"], false);
+        let (_, input, _, _) = quote_route(&chain, JOHN, MIKE, usd, 90)?;
+        assert_eq!(input, 100, "setting consent must preserve the fee");
+        brandon.rm_glb_fwd(usd).get()?;
+        assert_eq!(netting_settings(&chain, BRANDON), settings);
+        brandon.st_netting(global, usd, None).get()?;
+        assert!(netting_settings(&chain, BRANDON).is_empty());
         Ok(())
     }
 }

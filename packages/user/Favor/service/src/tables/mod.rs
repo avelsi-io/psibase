@@ -94,19 +94,30 @@ pub mod tables {
         pub asset_id: u16,
     }
 
-    /// Path-forward offer: `poster` will sit in the middle of `path_pay`.
-    /// `next_hop = 0` is global (any next hop). Specific may be posted
-    /// before that hop knows the poster; `path_draw` still needs a line or
-    /// live claim when the hop runs. The fee is the only price: lines carry
-    /// no interest.
-    #[table(name = "ForwardOfferTab", index = 1)]
-    #[derive(Default, Pack, Unpack, ToSchema, SimpleObject, Serialize, Deserialize, Debug)]
-    pub struct ForwardOffer {
-        pub poster: AccountNumber,
-        /// Next hop creditor, or [`Self::GLOBAL`].
-        pub next_hop: AccountNumber,
+    /// Independent permissions for one account and currency. Counterparty 0
+    /// sets the defaults; a specific row may override either without the other.
+    #[table(name = "RoutingPolicyTab", index = 1)]
+    #[derive(Default, Pack, Unpack, ToSchema, Serialize, Deserialize, Debug)]
+    pub struct RoutingPolicy {
+        pub account: AccountNumber,
+        pub counterparty: AccountNumber,
         pub asset_id: u16,
+        pub forwarding: Option<ForwardOffer>,
+        /// None inherits the currency default, which is off if not set.
+        pub netting: Option<bool>,
+    }
 
+    impl RoutingPolicy {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber, u16) {
+            (self.account, self.counterparty, self.asset_id)
+        }
+    }
+
+    /// Terms for sitting in the middle of `path_pay`. Expiry and fees
+    /// apply only to forwarding, never to circular settlement.
+    #[derive(Default, Pack, Unpack, ToSchema, Serialize, Deserialize, Debug)]
+    pub struct ForwardOffer {
         pub fee_fixed: Quantity,
         /// ppm (`10_000` = 1%); must be `< PPM_SCALE`.
         pub fee_percent: u32,
@@ -117,13 +128,6 @@ pub mod tables {
         /// not need that. If true, anyone who lined the poster can become
         /// their creditor.
         pub allow_unknown: bool,
-    }
-
-    impl ForwardOffer {
-        #[primary_key]
-        fn pk(&self) -> (AccountNumber, AccountNumber, u16) {
-            (self.poster, self.next_hop, self.asset_id)
-        }
     }
 
     /// Standing claim offer. `side` is [`Self::BUY`] (poster will buy via
@@ -518,11 +522,10 @@ pub mod tables {
         }
     }
 
-    /// Service routing key for sealed routes. This is objective state and
-    /// the secret arrives as an action argument, so any service and anyone
-    /// reading history can read it and open a route. The seal keeps hops out
-    /// of the UI and plugin. It is not secrecy from validators or other
-    /// services. `deploy.sh` sets it when none exists.
+    /// Service key for sealed routes and settlement proposals. The key is
+    /// objective state and arrives as an action argument. The seal keeps
+    /// details out of the UI and plugin, not from services, validators or
+    /// people reading chain history. `deploy.sh` sets it when none exists.
     #[table(name = "RouteKeyTable", index = 13)]
     #[derive(Default, Pack, Unpack, ToSchema, Serialize, Deserialize, Debug, Clone)]
     pub struct RouteKey {
@@ -573,11 +576,11 @@ rows! {
     ClaimOffer in ClaimOfferTab,
     FavorInvite in FavorInviteTable,
     FavorRelay in FavorRelayTable,
-    ForwardOffer in ForwardOfferTab,
     FxOffer in FxOfferTab,
     InitRow in InitTable,
     Pair in PairTable,
     PayAuth in PayAuthTab,
     PayRequest in RequestTab,
+    RoutingPolicy in RoutingPolicyTab,
     TokenRelay in TokenRelayTable,
 }

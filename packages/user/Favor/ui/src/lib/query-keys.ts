@@ -7,6 +7,12 @@ export const QueryKey = {
         ["favor", "bookAuths", account ?? ""] as const,
     obligations: (account: string | null | undefined) =>
         ["favor", "obligations", account ?? ""] as const,
+    nettingSettings: (account: string | null | undefined) =>
+        ["favor", "nettingSettings", account ?? ""] as const,
+    settlementOpportunities: (
+        account: string | null | undefined,
+        assetId: number,
+    ) => ["favor", "settlementOpportunities", account ?? "", assetId] as const,
     forwardOffers: (account: string | null | undefined) =>
         ["favor", "forwardOffers", account ?? ""] as const,
     claimOffers: (account: string | null | undefined) =>

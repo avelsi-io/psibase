@@ -2,7 +2,55 @@ use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
 use super::{assert_account_exists, expires_live, live_at, now, Connection, Row, GLOBAL};
 use crate::math::PPM_SCALE;
-use crate::tables::tables::{Asset, ForwardOffer};
+use crate::tables::tables::{Asset, ForwardOffer, RoutingPolicy};
+
+impl RoutingPolicy {
+    fn load(account: AccountNumber, counterparty: AccountNumber, asset_id: u16) -> Self {
+        Self::by_pk(&(account, counterparty, asset_id)).unwrap_or(Self {
+            account,
+            counterparty,
+            asset_id,
+            forwarding: None,
+            netting: None,
+        })
+    }
+
+    fn store(&self) {
+        if self.forwarding.is_none() && self.netting.is_none() {
+            self.erase();
+        } else {
+            self.save();
+        }
+    }
+
+    pub fn set_netting(
+        account: AccountNumber,
+        counterparty: AccountNumber,
+        asset_id: u16,
+        allowed: Option<bool>,
+    ) {
+        Asset::get_assert(asset_id);
+        if counterparty != GLOBAL {
+            assert!(account != counterparty, "cannot settle with self");
+            assert_account_exists(counterparty);
+        }
+        let mut policy = Self::load(account, counterparty, asset_id);
+        policy.netting = allowed;
+        policy.store();
+    }
+
+    fn allows_netting(account: AccountNumber, peer: AccountNumber, asset_id: u16) -> bool {
+        Self::load(account, peer, asset_id)
+            .netting
+            .or_else(|| Self::load(account, GLOBAL, asset_id).netting)
+            .unwrap_or(false)
+    }
+
+    /// Each party must allow the other, regardless of who owes whom.
+    pub fn can_net(a: AccountNumber, b: AccountNumber, asset_id: u16) -> bool {
+        Self::allows_netting(a, b, asset_id) && Self::allows_netting(b, a, asset_id)
+    }
+}
 
 impl ForwardOffer {
     pub const GLOBAL: AccountNumber = GLOBAL;
@@ -14,27 +62,11 @@ impl ForwardOffer {
         next_hop: AccountNumber,
         asset_id: u16,
     ) -> Option<Self> {
-        Self::by_pk(&(poster, next_hop, asset_id))
-    }
-
-    pub fn get_assert(poster: AccountNumber, next_hop: AccountNumber, asset_id: u16) -> Self {
-        Self::get(poster, next_hop, asset_id).unwrap_or_else(|| panic!("forward offer not found"))
+        RoutingPolicy::load(poster, next_hop, asset_id).forwarding
     }
 
     pub fn is_live(&self) -> bool {
         expires_live(self.expires_at)
-    }
-
-    /// Closed: poster lined `next_creditor` in any asset (0-limit is enough).
-    /// Pure unwind (`new_draw == 0`) does not need that.
-    fn assert_known(&self, next_creditor: AccountNumber, new_draw: u64) {
-        if self.allow_unknown || new_draw == 0 {
-            return;
-        }
-        assert!(
-            Connection::knows(self.poster, next_creditor, self.asset_id),
-            "unknown counterparty (no credit line to them in any asset; set allow_unknown or post a 0-limit line)"
-        );
     }
 
     /// Live specific offer, else live global. Panics if neither is live.
@@ -58,10 +90,6 @@ impl ForwardOffer {
         Self::get(poster, GLOBAL, asset_id).filter(live)
     }
 
-    pub fn is_global(&self) -> bool {
-        self.next_hop == Self::GLOBAL
-    }
-
     pub fn upsert(
         poster: AccountNumber,
         next_hop: AccountNumber,
@@ -73,19 +101,23 @@ impl ForwardOffer {
     ) {
         assert!(fee_percent < PPM_SCALE, "fee must be under 100%");
         Asset::get_assert(asset_id);
-        if next_hop != Self::GLOBAL {
+        if next_hop != GLOBAL {
             assert_account_exists(next_hop);
         }
-        Self {
-            poster,
-            next_hop,
-            asset_id,
+        let mut policy = RoutingPolicy::load(poster, next_hop, asset_id);
+        policy.forwarding = Some(Self {
             fee_fixed,
             fee_percent,
             expires_at,
             allow_unknown,
-        }
-        .save();
+        });
+        policy.store();
+    }
+
+    pub fn remove(poster: AccountNumber, next_hop: AccountNumber, asset_id: u16) {
+        let mut policy = RoutingPolicy::load(poster, next_hop, asset_id);
+        policy.forwarding.take().expect("forward offer not found");
+        policy.store();
     }
 
     pub fn set_allow_unknown(
@@ -94,27 +126,21 @@ impl ForwardOffer {
         asset_id: u16,
         allow_unknown: bool,
     ) {
-        let mut row = Self::get_assert(poster, next_hop, asset_id);
-        row.allow_unknown = allow_unknown;
-        row.save();
+        let mut policy = RoutingPolicy::load(poster, next_hop, asset_id);
+        let offer = policy.forwarding.as_mut().expect("forward offer not found");
+        offer.allow_unknown = allow_unknown;
+        policy.store();
     }
 
-    /// Debit `draw`, already net of this offer's fee, on the next hop's line
-    /// to the poster. The path was priced, and this offer read live, before
-    /// any hop is drawn.
-    pub fn path_draw(&self, next_creditor: AccountNumber, draw: Quantity, payer: AccountNumber) {
-        let creditor = if self.is_global() {
-            next_creditor
-        } else {
+    /// The offer has already been selected and priced for this connection.
+    /// A closed offer can still unwind a debt without opening new credit.
+    pub(crate) fn path_draw(&self, conn: Connection, draw: Quantity, payer: AccountNumber) {
+        if !self.allow_unknown && conn.new_draw(draw) > 0 {
             assert!(
-                next_creditor == self.next_hop,
-                "forward offer next hop mismatch"
+                Connection::knows(conn.debtor, conn.creditor, conn.asset_id),
+                "unknown counterparty (no credit line to them in any asset; set allow_unknown or post a 0-limit line)"
             );
-            self.next_hop
-        };
-        let conn = Connection::get_live(creditor, self.poster, self.asset_id);
-        let new_draw = conn.new_draw(draw);
-        self.assert_known(creditor, new_draw);
+        }
         conn.draw(draw, payer);
     }
 }

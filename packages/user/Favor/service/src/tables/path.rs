@@ -151,11 +151,9 @@ fn execute_path_inner(
         if let Some(mut order) = order {
             order.spend(Quantity::new(priced.draws[i]));
         }
-        forward.path_draw(
-            hops[i + 1].account,
-            Quantity::new(priced.draws[i + 1]),
-            sender,
-        );
+        let next = hops[i + 1];
+        let conn = Connection::get_live(next.account, hops[i].account, next.asset_id);
+        forward.path_draw(conn, Quantity::new(priced.draws[i + 1]), sender);
     }
     for (relay, &(_, reserve_lo, reserve_hi)) in read.relays.into_iter().zip(priced.pools.iter()) {
         relay.save_reserves(reserve_lo, reserve_hi);

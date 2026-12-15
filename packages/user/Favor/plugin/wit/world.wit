@@ -103,6 +103,15 @@ interface api {
     /// Remove global path-forward offer for this asset.
     remove-global-forward-offer: func(asset-id: u16) -> result<_, error>;
 
+    /// Allow or deny circular settlement. Empty counterparty sets the currency
+    /// default (off unless enabled); no value restores the default for a person.
+    /// Independent of forwarding. Any participant may clear a permitted circle.
+    set-netting: func(counterparty: string, asset-id: u16, allowed: option<bool>) -> result<_, error>;
+
+    /// Clear the exact human decimal `amount` from all three debts in a sealed
+    /// settlementOpportunities proposal. Never opens new credit or moves tokens.
+    settle: func(asset-id: u16, amount: string, settlement: string) -> result<_, error>;
+
     /// Post a buy-claim offer for claims on a **specific** debtor.
     /// `fee-percent-ppm` is a signed spread: positive haircuts the seller,
     /// negative is a premium (`-50000` = 5% over face).

@@ -14,6 +14,7 @@ import {
     Pencil,
     Receipt,
     Repeat,
+    Repeat2,
     Route,
     Send,
     ShoppingCart,
@@ -27,6 +28,7 @@ import { AccountTrades } from "@/components/account-trades";
 import { ActivityFeed } from "@/components/activity-feed";
 import { BookAuthDialog } from "@/components/book-auth-dialog";
 import { BookExpenseDialog } from "@/components/book-expense-dialog";
+import { CircularSettlement } from "@/components/circular-settlement";
 import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
 import {
     ActionMenu,
@@ -141,6 +143,7 @@ export function AccountDetailPage() {
     const [routingOpen, setRoutingOpen] = useState(false);
     const [routingPrefill, setRoutingPrefill] =
         useState<RoutingPolicyPrefill | null>(null);
+    const [settlementAsset, setSettlementAsset] = useState<number | null>(null);
     const [buyClaimOpen, setBuyClaimOpen] = useState(false);
     const [buyClaimPrefill, setBuyClaimPrefill] =
         useState<BuyClaimPrefill | null>(null);
@@ -375,6 +378,15 @@ export function AccountDetailPage() {
                 setRoutingOpen(true);
             },
         });
+        if (canDeal) {
+            credit.push({
+                key: "circular-settlement",
+                label: "Circular settlement",
+                description: `Choose whether to allow it with ${display} in ${symbol}.`,
+                icon: Repeat2,
+                onClick: () => setSettlementAsset(assetId),
+            });
+        }
         if (l) {
             credit.push({
                 key: "book-auth",
@@ -762,6 +774,15 @@ export function AccountDetailPage() {
                 assets={assets}
                 prefill={routingPrefill}
             />
+            {canDeal && settlementAsset !== null ? (
+                <CircularSettlement
+                    key={`${user}:${account}:${settlementAsset}`}
+                    assetId={settlementAsset}
+                    symbol={symbolOf(settlementAsset)}
+                    label={label}
+                    specific={{ account, onClose: () => setSettlementAsset(null) }}
+                />
+            ) : null}
             <BuyClaimOfferDialog
                 open={buyClaimOpen}
                 onOpenChange={(open) => {

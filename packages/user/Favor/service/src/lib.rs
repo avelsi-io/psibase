@@ -17,8 +17,8 @@ pub mod service {
         assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
         path_required_send, pay_from_vault, run_path, run_sell_path, vault_balance, ActivityKind,
         Asset, BookAuth, CashQuote, ClaimOffer, Connection, FavorInvite, FavorRelay, ForwardOffer,
-        FxOffer, InitRow, InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, Row,
-        TokenRelay, TokenSellLeg,
+        FxOffer, InitRow, InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable,
+        RoutingPolicy, Row, TokenRelay, TokenSellLeg, GLOBAL,
     };
     use psibase::{
         services::events,
@@ -284,19 +284,26 @@ pub mod service {
             next_hop != ForwardOffer::GLOBAL,
             "use rm_glb_fwd for global forward offer"
         );
-        ForwardOffer::get_assert(get_sender(), next_hop, asset_id).erase();
+        ForwardOffer::remove(get_sender(), next_hop, asset_id);
     }
 
     /// Remove a **global** path-forward offer.
     #[action]
     fn rm_glb_fwd(asset_id: u16) {
-        ForwardOffer::get_assert(get_sender(), ForwardOffer::GLOBAL, asset_id).erase();
+        ForwardOffer::remove(get_sender(), ForwardOffer::GLOBAL, asset_id);
     }
 
     /// Set `allow_unknown` on a posted path-forward offer (`next_hop` 0 = global).
     #[action]
     fn st_fwd_unk(next_hop: AccountNumber, asset_id: u16, allow_unknown: bool) {
         ForwardOffer::set_allow_unknown(get_sender(), next_hop, asset_id, allow_unknown);
+    }
+
+    /// Consent to circular settlement, independent of forwarding. Counterparty
+    /// 0 sets the currency default. `None` removes the override (default off).
+    #[action]
+    fn st_netting(counterparty: AccountNumber, asset_id: u16, allowed: Option<bool>) {
+        RoutingPolicy::set_netting(get_sender(), counterparty, asset_id, allowed);
     }
 
     /// Post/update a **specific** buy offer (`debtor` ≠ 0). Takers call
@@ -950,6 +957,55 @@ pub mod service {
             .expect("routing key is not set")
     }
 
+    /// Clear the common amount from three outstanding debts in one currency.
+    /// Any participant can request their own proposal and submit it. No draw,
+    /// fee, conversion, token transfer or credit-line budget change is involved.
+    #[action]
+    fn settle(asset_id: u16, amount: Quantity, settlement: String) {
+        use crate::route::Settlement;
+
+        let proposal = Settlement::open(&route_key(), &settlement, crate::tables::now().seconds)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let [a, b, c] = proposal.accounts;
+        assert!(
+            a == get_sender()
+                && proposal.asset_id == asset_id
+                && amount.value > 0
+                && amount.value == proposal.amount(),
+            "{}",
+            Settlement::INVALID
+        );
+        // The seal is not authority to change the ledger. Check every edge
+        // before reducing any, even if a changed debt would leave the same min.
+        let debts = [(a, b), (b, c), (c, a)];
+        for ((debtor, creditor), balance) in debts.into_iter().zip(proposal.balances) {
+            assert!(
+                debtor != GLOBAL
+                    && debtor != creditor
+                    && RoutingPolicy::can_net(debtor, creditor, asset_id)
+                    && Pair::exposure(creditor, debtor, asset_id).value == balance,
+                "{}",
+                Settlement::INVALID
+            );
+        }
+        for (debtor, creditor) in debts {
+            Pair::reduce(creditor, debtor, asset_id, amount);
+            // The initiator may not be a party to this debt.
+            emit_pair_activity(
+                debtor,
+                creditor,
+                debtor,
+                asset_id,
+                ActivityKind::CycleNet,
+                amount,
+                amount,
+                asset_id,
+                0,
+                "",
+            );
+        }
+    }
+
     /// Open a sealed route. Does not check who submitted: a payee can submit
     /// a payer's repeating payment. Callers that draw the sender check that.
     fn open_route(route: &str) -> crate::route::OpenedRoute {
@@ -1297,11 +1353,12 @@ pub mod service {
     /// - `kind`: `path_draw` | `path_pay` | `deposit` | `book` |
     ///   `convert` | `credit_line` | `rm_credit_line` | `book_auth` |
     ///   `rm_book_auth` | `sell_claim` | `buy_claim` | `invoice` |
-    ///   `please_book` | `fulfill` | `req_cancel` |
+    ///   `please_book` | `fulfill` | `req_cancel` | `cycle_net` |
     ///   `forgive` | `disown` | `cash_out` | `cash_in` | `relay` | `take`
     /// - `amount`: primary quantity (human decimal at `asset_id` precision)
     /// - `netted`: auto-net cancelled; convert/`path_pay` output at `other_asset_id`.
     ///   On `convert` this is the new debt, and `actor` is who owes it.
+    ///   On `cycle_net` this equals `amount`; `actor` is this pair's debtor.
     /// - `other_asset_id`: convert/`path_pay` destination asset; else same as `asset_id`
     /// - `request_id`: linked request (`0` = none)
     /// - `memo`: request memo when linked; debtor account on `sell_claim` /

@@ -3,13 +3,14 @@
 mod service {
     use async_graphql::*;
     use favor::path_find::{LineEdge, OutputTarget};
+    use favor::route::{Settlement, QUOTE_TTL};
     use favor::split;
     use favor::tables::{
         Asset, AssetTable, BookAuth, BookAuthTab, CashQuote, CashQuoteTab, ClaimOffer,
         ClaimOfferTab, Connection, FavorInvite, FavorInviteTable, FavorRelay, FavorRelayTable,
-        ForwardOffer, ForwardOfferTab, FxOffer, FxOfferTab, Line, Pair, PairTable, PayAuth,
-        PayAuthTab, PayRequest, RequestTab, TokenRelay, TokenRelayTable, VaultTokenTab, PPM_SCALE,
-        RATE_SCALE,
+        FxOffer, FxOfferTab, Line, Pair, PairTable, PayAuth, PayAuthTab, PayRequest, RequestTab,
+        RouteKey, RouteKeyTable, RoutingPolicy, RoutingPolicyTab, TokenRelay, TokenRelayTable,
+        VaultTokenTab, GLOBAL, PPM_SCALE, RATE_SCALE,
     };
     use psibase::services::tokens::{Decimal, Precision, Quantity, Wrapper as Tokens};
     use psibase::*;
@@ -22,6 +23,15 @@ mod service {
 
     fn time_sec(t: TimePointSec) -> i64 {
         t.seconds as i64
+    }
+
+    fn now_seconds() -> i64 {
+        time_sec(
+            services::transact::Wrapper::call()
+                .currentBlock()
+                .time
+                .seconds(),
+        )
     }
 
     fn asset_precision(id: u16) -> Precision {
@@ -299,6 +309,79 @@ mod service {
     }
 
     #[derive(SimpleObject)]
+    struct NettingSetting {
+        assetId: u16,
+        counterparty: AccountNumber,
+        isGlobal: bool,
+        allowed: bool,
+    }
+
+    #[derive(SimpleObject)]
+    struct SettlementOpportunity {
+        assetId: u16,
+        /// The reduction on each debt, in human units.
+        amount: Decimal,
+        settlement: String,
+        expiresAt: i64,
+    }
+
+    /// Only look up the missing edge between two consenting neighbours of
+    /// the caller. Each caller-side balance bounds the possible reduction.
+    fn best_settlement(account: AccountNumber, asset_id: u16) -> Option<Settlement> {
+        let mut creditors = Vec::new();
+        let mut debtors = Vec::new();
+        for row in pairs_involving(account) {
+            if row.asset_id != asset_id {
+                continue;
+            }
+            let Some((creditor, debtor, owed)) = pair_owed(&row) else {
+                continue;
+            };
+            let (peer, side) = if debtor == account {
+                (creditor, &mut creditors)
+            } else {
+                (debtor, &mut debtors)
+            };
+            if RoutingPolicy::can_net(account, peer, asset_id) {
+                side.push((peer, owed));
+            }
+        }
+        if creditors.is_empty() || debtors.is_empty() {
+            return None;
+        }
+        creditors.sort_by_key(|&(_, owed)| std::cmp::Reverse(owed));
+        debtors.sort_by_key(|&(_, owed)| std::cmp::Reverse(owed));
+        let expires_at = now_seconds() + QUOTE_TTL;
+        let mut best = None;
+        let mut largest = 0;
+        for (creditor, outgoing) in creditors {
+            if outgoing <= largest {
+                break;
+            }
+            for &(debtor, incoming) in &debtors {
+                if outgoing.min(incoming) <= largest {
+                    break;
+                }
+                // The caller owes `creditor`, who must owe `debtor`, who
+                // owes the caller. The reverse middle debt cannot cancel.
+                let middle = Pair::exposure(debtor, creditor, asset_id).value;
+                if middle <= largest || !RoutingPolicy::can_net(creditor, debtor, asset_id) {
+                    continue;
+                }
+                let circle = Settlement {
+                    accounts: [account, creditor, debtor],
+                    balances: [outgoing, middle, incoming],
+                    asset_id,
+                    expires_at,
+                };
+                largest = circle.amount();
+                best = Some(circle);
+            }
+        }
+        best
+    }
+
+    #[derive(SimpleObject)]
     struct ForwardOfferView {
         poster: AccountNumber,
         /// `0` / empty when global.
@@ -311,18 +394,19 @@ mod service {
         allowUnknown: bool,
     }
 
-    impl From<ForwardOffer> for ForwardOfferView {
-        fn from(p: ForwardOffer) -> Self {
-            Self {
-                poster: p.poster,
-                nextHop: p.next_hop,
-                assetId: p.asset_id,
-                feeFixed: Decimal::new(p.fee_fixed, asset_precision(p.asset_id)),
-                feePercentPpm: p.fee_percent,
-                expiresAt: time_sec(p.expires_at),
-                isGlobal: p.is_global(),
-                allowUnknown: p.allow_unknown,
-            }
+    impl ForwardOfferView {
+        fn from_policy(policy: RoutingPolicy) -> Option<Self> {
+            let offer = policy.forwarding?;
+            Some(Self {
+                poster: policy.account,
+                nextHop: policy.counterparty,
+                assetId: policy.asset_id,
+                feeFixed: Decimal::new(offer.fee_fixed, asset_precision(policy.asset_id)),
+                feePercentPpm: offer.fee_percent,
+                expiresAt: time_sec(offer.expires_at),
+                isGlobal: policy.counterparty == GLOBAL,
+                allowUnknown: offer.allow_unknown,
+            })
         }
     }
 
@@ -957,14 +1041,51 @@ mod service {
             ))
         }
 
+        /// Only the caller's explicit currency defaults and per-person exceptions.
+        async fn nettingSettings(&self) -> Result<Vec<NettingSetting>> {
+            let me = self.user()?;
+            Ok(RoutingPolicyTab::with_service(favor::SERVICE)
+                .get_index_pk()
+                .range((me, FIRST_ACCOUNT, 0)..=(me, LAST_ACCOUNT, u16::MAX))
+                .filter_map(|p| {
+                    Some(NettingSetting {
+                        assetId: p.asset_id,
+                        counterparty: p.counterparty,
+                        isGlobal: p.counterparty == GLOBAL,
+                        allowed: p.netting?,
+                    })
+                })
+                .collect())
+        }
+
+        /// Largest permitted three-person cancellation for the caller, if any.
+        /// The other participants and individual balances stay inside the seal.
+        async fn settlementOpportunities(
+            &self,
+            assetId: u16,
+        ) -> Result<Vec<SettlementOpportunity>> {
+            let Some(circle) = best_settlement(self.user()?, assetId) else {
+                return Ok(Vec::new());
+            };
+            let settlement = circle
+                .seal(&routing_key()?, &random_bytes())
+                .map_err(async_graphql::Error::new)?;
+            Ok(vec![SettlementOpportunity {
+                assetId,
+                amount: Decimal::new(circle.amount().into(), asset_precision(assetId)),
+                settlement,
+                expiresAt: circle.expires_at,
+            }])
+        }
+
         /// Path-forward offers posted by `poster` (global + specific next
         /// hops). Routing fees are private: only the poster may read them.
         async fn forwardOffers(&self, poster: AccountNumber) -> Result<Vec<ForwardOfferView>> {
             self.require(poster, "forwarding offers")?;
-            Ok(ForwardOfferTab::with_service(favor::SERVICE)
+            Ok(RoutingPolicyTab::with_service(favor::SERVICE)
                 .get_index_pk()
                 .range((poster, FIRST_ACCOUNT, 0)..=(poster, LAST_ACCOUNT, u16::MAX))
-                .map(ForwardOfferView::from)
+                .filter_map(ForwardOfferView::from_policy)
                 .collect())
         }
 
@@ -1115,10 +1236,7 @@ mod service {
 
         /// Whether a routing key exists. Without one no route can be sealed or opened.
         async fn routingReady(&self) -> bool {
-            favor::tables::RouteKeyTable::with_service(favor::SERVICE)
-                .get_index_pk()
-                .get(&0)
-                .is_some()
+            routing_key().is_ok()
         }
 
         /// Search a path and seal it. The hops are not in this result.
@@ -1737,6 +1855,23 @@ mod service {
         seal_quote(&quote, user, user, pool_asset, quote.amount_out, graph.now)
     }
 
+    fn routing_key() -> Result<RouteKey> {
+        RouteKeyTable::with_service(favor::SERVICE)
+            .get_index_pk()
+            .get(&0)
+            .ok_or_else(|| {
+                async_graphql::Error::new("routing key is not set; the operator must run deploy.sh")
+            })
+    }
+
+    fn random_bytes<const N: usize>() -> [u8; N] {
+        let mut bytes = [0; N];
+        unsafe {
+            psibase::native_raw::getRandom(bytes.as_mut_ptr(), bytes.len());
+        }
+        bytes
+    }
+
     /// Seal a found path into a route `path_pay`, `path_cash` or
     /// `tok_sell_path` can open.
     fn seal_quote(
@@ -1747,16 +1882,7 @@ mod service {
         min_return: u64,
         now: i64,
     ) -> Result<RouteQuote> {
-        let key = favor::tables::RouteKeyTable::with_service(favor::SERVICE)
-            .get_index_pk()
-            .get(&0)
-            .ok_or_else(|| {
-                async_graphql::Error::new("routing key is not set; the operator must run deploy.sh")
-            })?;
-        let mut random = [0_u8; 24 + 12 * 48];
-        unsafe {
-            psibase::native_raw::getRandom(random.as_mut_ptr(), random.len());
-        }
+        let key = routing_key()?;
         let hops: Vec<favor::tables::PathHop> = quote
             .hops
             .iter()
@@ -1767,7 +1893,7 @@ mod service {
             .collect();
         let last_asset = hops.last().map(|h| h.asset_id).unwrap_or(from_asset);
         let amount_out = quote.amount_out;
-        let expires_at = now + favor::route::QUOTE_TTL;
+        let expires_at = now + QUOTE_TTL;
         let terms = favor::route::RouteTerms {
             epoch: key.epoch,
             payer: from,
@@ -1781,7 +1907,7 @@ mod service {
         // What each hop draws, after fees. Execution prices every hop live
         // and rejects the payment if any draw differs from this.
         let amounts: Vec<u64> = quote.hops.iter().map(|hop| hop.amount).collect();
-        let route = favor::route::seal(&key.secret, terms, &hops, &amounts, &random)
+        let route = favor::route::seal(&key.secret, terms, &hops, &amounts, &random_bytes())
             .map_err(async_graphql::Error::new)?;
         Ok(RouteQuote {
             route,
@@ -1873,17 +1999,15 @@ mod service {
             .collect();
         credit_lines.extend(reverse_only);
 
-        let now_tp = services::transact::Wrapper::call()
-            .currentBlock()
-            .time
-            .seconds();
-        let now = time_sec(now_tp);
+        let now = now_seconds();
 
-        let forward_offers: Vec<ForwardOfferView> = ForwardOfferTab::with_service(favor::SERVICE)
+        let forward_offers: Vec<ForwardOfferView> = RoutingPolicyTab::with_service(favor::SERVICE)
             .get_index_pk()
             .iter()
-            .filter(|p| debtors.contains(&p.poster) && p.is_live())
-            .map(ForwardOfferView::from)
+            .filter(|p| {
+                debtors.contains(&p.account) && p.forwarding.as_ref().is_some_and(|o| o.is_live())
+            })
+            .filter_map(ForwardOfferView::from_policy)
             .collect();
 
         let relay_rows: Vec<FavorRelay> = FavorRelayTable::with_service(favor::SERVICE)

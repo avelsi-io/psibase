@@ -6,7 +6,7 @@ use psibase::{
     AccountNumber, ServiceWrapper, TimePointSec,
 };
 
-/// AccountNumber 0: global next-hop / debtor on standing offers.
+/// AccountNumber 0: currency default on a routing policy or global claim offer.
 pub const GLOBAL: AccountNumber = AccountNumber::new(0);
 
 /// What an activity row records. The string is stored in history and matched
@@ -22,6 +22,7 @@ pub enum ActivityKind {
     CashOut,
     Convert,
     CreditLine,
+    CycleNet,
     Deposit,
     Disown,
     Forgive,
@@ -51,6 +52,7 @@ impl ActivityKind {
             Self::CashOut => "cash_out",
             Self::Convert => "convert",
             Self::CreditLine => "credit_line",
+            Self::CycleNet => "cycle_net",
             Self::Deposit => "deposit",
             Self::Disown => "disown",
             Self::Forgive => "forgive",

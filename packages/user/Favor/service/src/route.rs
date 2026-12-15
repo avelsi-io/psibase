@@ -1,8 +1,8 @@
-//! Sealed payment routes. The query service searches and seals. Execution
-//! opens the envelope and never searches.
+//! Sealed payment routes and circular settlements. The query service searches
+//! and seals. Execution opens the envelope and never searches.
 //!
-//! Twelve slots are always present, including unused padding, so the blob
-//! does not reveal how many hops were used. Each slot is keyed by the
+//! Payment routes always have twelve slots, including unused padding, so the
+//! blob does not reveal how many hops were used. Each slot is keyed by the
 //! account that must be the current debtor.
 //!
 //! Each slot also carries the amount that hop must draw, in the hop's asset
@@ -17,10 +17,11 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
 };
 use hmac::{Hmac, Mac};
+use psibase::fracpack::{Pack, Unpack};
 use psibase::AccountNumber;
 use sha2::Sha256;
 
-use crate::tables::PathHop;
+use crate::tables::{PathHop, RouteKey};
 
 pub const INVALID: &str = "payment unavailable; request a fresh preview";
 pub const SLOTS: usize = 12;
@@ -79,6 +80,60 @@ fn hex_decode(value: &str) -> Result<Vec<u8>, &'static str> {
         .chunks_exact(2)
         .map(|c| Ok(digit(c[0])? * 16 + digit(c[1])?))
         .collect()
+}
+
+/// A circle is not a payment route. Each account owes the next (last owes
+/// first), and the first is the only account that may submit this proposal.
+/// The query publishes only the minimum, not the three balances.
+#[derive(psibase::Pack, psibase::Unpack)]
+pub struct Settlement {
+    pub accounts: [AccountNumber; 3],
+    pub balances: [u64; 3],
+    pub asset_id: u16,
+    pub expires_at: i64,
+}
+
+impl Settlement {
+    pub(crate) const INVALID: &str = "settlement unavailable; check for a new match";
+
+    pub fn amount(&self) -> u64 {
+        let [a, b, c] = self.balances;
+        a.min(b).min(c)
+    }
+
+    // Domain separation from payment routes, including when a rotation
+    // reuses the same key material. The epoch is bound by the derived key.
+    fn cipher(key: &RouteKey) -> Result<XChaCha20Poly1305, &'static str> {
+        if key.secret.len() != 32 {
+            return Err(Self::INVALID);
+        }
+        let mut mac = <HmacSha as Mac>::new_from_slice(&key.secret).map_err(|_| Self::INVALID)?;
+        mac.update(b"psibase:favor:settlement:v1\0");
+        mac.update(&key.epoch.to_le_bytes());
+        Ok(XChaCha20Poly1305::new(&mac.finalize().into_bytes()))
+    }
+
+    pub fn seal(&self, key: &RouteKey, nonce: &[u8; 24]) -> Result<String, &'static str> {
+        let sealed = Self::cipher(key)?
+            .encrypt(XNonce::from_slice(nonce), self.packed().as_slice())
+            .map_err(|_| Self::INVALID)?;
+        let mut blob = nonce.to_vec();
+        blob.extend_from_slice(&sealed);
+        Ok(hex_encode(&blob))
+    }
+
+    pub(crate) fn open(key: &RouteKey, encoded: &str, now: i64) -> Result<Self, &'static str> {
+        let blob = hex_decode(encoded).map_err(|_| Self::INVALID)?;
+        let (nonce, sealed) = blob.split_at_checked(24).ok_or(Self::INVALID)?;
+        let plain = Self::cipher(key)?
+            .decrypt(XNonce::from_slice(nonce), sealed)
+            .map_err(|_| Self::INVALID)?;
+        let proposal = Self::unpacked(&plain).map_err(|_| Self::INVALID)?;
+        if !(now..=now.saturating_add(QUOTE_TTL)).contains(&proposal.expires_at) {
+            return Err(Self::INVALID);
+        }
+        Ok(proposal)
+    }
 }
 
 fn context_mac_bytes(terms: &RouteTerms) -> [u8; 53] {

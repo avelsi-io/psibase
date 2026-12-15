@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 
+import { CircularSettlement } from "@/components/circular-settlement";
 import { ClaimedInviteNicks } from "@/components/claimed-invite-nicks";
 import { ForwardBanner } from "@/components/forward-banner";
 import { DepositOrCreditLineDialog } from "@/components/deposit-or-credit-line-dialog";
@@ -89,6 +90,7 @@ export function AccountsPage() {
         if (urlTransferPrefill) setTransferOpen(true);
     }, [urlTransferPrefill]);
     const {
+        user,
         savings: savingsAll,
         loans: loansAll,
         isLoading,
@@ -335,6 +337,14 @@ export function AccountsPage() {
                     symbolOf={symbolOf}
                     onSelect={setStoredAssetId}
                 />
+                {user && selectedAssetId !== undefined ? (
+                    <CircularSettlement
+                        key={`${user}:${selectedAssetId}`}
+                        assetId={selectedAssetId}
+                        symbol={currencySymbol}
+                        label={label}
+                    />
+                ) : null}
             </div>
 
             <TransferDialog

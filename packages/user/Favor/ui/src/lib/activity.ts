@@ -15,6 +15,7 @@ const PAYMENT_KINDS = new Set([
     "path_pay",
     "deposit",
     "net",
+    "cycle_net",
     "forgive",
     "disown",
     "forwarded",
@@ -81,6 +82,8 @@ export function kindLabel(kind: string): string {
             return "Deposit";
         case "net":
             return "Cancelled out";
+        case "cycle_net":
+            return "Circular settlement";
         case "forgive":
             return "Write-off";
         case "disown":
@@ -280,6 +283,14 @@ export function describeEvent(
             return {
                 title: `${qty(e.amount, sym)} cancelled out`,
                 detail: `You and ${other} owed each other`,
+            };
+        case "cycle_net":
+            // Here the actor is this pair's debtor, not necessarily the signer.
+            return {
+                title: you
+                    ? `You owe ${other} ${qty(e.amount, sym)} less`
+                    : `${other} owes you ${qty(e.amount, sym)} less`,
+                detail: "All three debts fell by the same amount. No money moved.",
             };
         case "forgive": {
             const title = you

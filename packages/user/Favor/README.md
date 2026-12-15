@@ -51,9 +51,17 @@ Every write that books a claim **auto-nets**: a claim that meets a reverse claim
 
 A **deposit** is how off-graph value enters: the receiver books a liability to the depositor, then nets. That is also how you *repay* (the creditor deposits the debtor, which books the opposite claim and nets).
 
-There is no `net` action; writers already full-net.
+There is no separate `net` action for two people. Circular settlement is a separate opt-in action, never a side effect of a payment.
 
 `forgive` is a one-sided write-off: the **creditor** reduces what the debtor owes them (capped at the amount owed; a zero balance does nothing). The debtor does not sign. UI: write-off on a savings row.
+
+### Circular settlement
+
+If John owes Brandon $12, Brandon owes Mike $5, and Mike owes John $8, **Clear debts** subtracts $5 from all three debts. That leaves $7, $0 and $3. Everyone owes $5 less and is owed $5 less. No money moves, no fee is charged, and no credit line is required or spent.
+
+- **Consent is off by default.** On Accounts choose a currency and **Allow circular settlement** to set your default or review exceptions. On a person’s currency row, **More → Circular settlement** lets you use the default, always allow or never allow. Each of the three people must allow both others in the same currency.
+- **Discovery is automatic; clearing is not.** The signed-in caller’s `nettingSettings` lists their explicit choices. `settlementOpportunities(assetId)` returns `[]` or the largest eligible reduction as a human decimal `amount` with `assetId`, an opaque `settlement` and `expiresAt` (Unix seconds). Any participant can submit their own 60-second proposal. `settle` rechecks the signer, currency, exact amount, all three balances and all six permissions before changing any balance.
+- **Privacy has limits.** Discovery does not name the other people. Each `cycle_net` history entry names only that pair. Even so, a match or the two changes in your history can let you infer a debt between the others. As with payment routes, the seal does not hide chain state or history from those who can read it.
 
 ## Requests
 
@@ -99,13 +107,15 @@ The route is sealed with a 12-slot envelope, padded so the blob does not show ho
 
 The query service answers private data only to a signed-in caller, and only with rows the caller is a party to: `creditLines`, `obligations`, `bookAuths`, `exposure`, `requests`/`request`, `payAuths`, `forwardOffers` (your own routing fees), `invites` and `activity` (your own history). Asking about another account returns just what is between you and them. There is no network-wide line, forwarding or path-graph query, so Favor has no network map: other people's lines are not shown. Token pools are listed only to their owners and immediate neighbours; other users can discover asset/token pairs without a list of owners. Public marketplace data stays public: assets, claim offers, Favor relays, vaults, FX offers and cash quotes (you ask about one account at a time: there is no list of everyone's), and a single invite by id (its link is how it is claimed).
 
-This is a limit of the query service, not of the chain. The `Pair`, `ForwardOffer` and other rows are ordinary service tables that any service can read, and executed hops still emit `path_draw` activity events naming each pair. Caller-scoped queries stop Favor's own API from handing out the graph. They do not make the ledger private.
+This is a limit of the query service, not of the chain. The `Pair`, `RoutingPolicy` and other rows are ordinary service tables that any service can read, and executed hops still emit `path_draw` activity events naming each pair. Caller-scoped queries stop Favor's own API from handing out the graph. They do not make the ledger private.
 
 ### Routing key
 
 Until a key is set, every route action fails with `routing key is not set`. `deploy.sh` sets one when `routingReady` is false and leaves an existing key alone, so a redeploy does not invalidate open quotes. `ROTATE_KEY=1 ./packages/user/Favor/deploy.sh` replaces it, which does. The GraphQL `routingReady` field says whether a key exists.
 
 ## Path-forward offers
+
+`RoutingPolicy` is keyed by `(account, counterparty, asset_id)`. Its optional forwarding terms and optional settlement permission are independent. Counterparty `0` is the currency default. A settlement-only row neither enables nor overrides forwarding; removing or expiring a forward leaves settlement preferences intact. The layout replaces the old `ForwardOffer` table at index 1; old rows are not compatible.
 
 Posted by the **poster** (`st_fwd_ofr` / `st_glb_fwd`): poster is an intermediate; `next_hop` is the next creditor or global. Fees are Stripe-style: `out = in × (1 − percent) − fixed`. The fee is the only price of sitting in the middle: lines carry no interest. A specific offer can be posted before that hop knows the poster; the hop still needs a line or live claim at `path_pay` time. The named next hop must exist. `allow_unknown` (checked at pay time): if off, the poster must already know the next hop (a line to them in any asset, even at 0); a hop that only unwinds a reverse claim is allowed without that. If on, anyone who lined the poster can become their creditor. `st_fwd_unk` is a flag-only update without re-posting fees.
 
@@ -173,6 +183,8 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `st_fwd_ofr` / `st_glb_fwd` | Specific / global path-forward offer (fee, expiry, `allow_unknown`) |
 | `st_fwd_unk` | Flag-only `allow_unknown` update (`next_hop` 0 = global) |
 | `rm_fwd_ofr` / `rm_glb_fwd` | Remove path-forward offer |
+| `st_netting` | Set or clear a settlement preference (`setNetting` in the plugin; empty account for currency default, `undefined` to inherit) |
+| `settle` | Submit a sealed three-person proposal with its currency and exact reduction |
 | `st_buy_clm` / `st_glb_buy` | Specific / global buy claim offer |
 | `rm_buy_clm` / `rm_glb_buy` | Remove buy claim offer |
 | `st_sell_clm` / `st_glb_sell` | Specific / global sell claim offer |

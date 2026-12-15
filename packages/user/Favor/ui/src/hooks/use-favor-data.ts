@@ -15,6 +15,8 @@ import {
     fetchCreditLines,
     fetchFxOffers,
     fetchObligations,
+    fetchNettingSettings,
+    fetchSettlementOpportunities,
     fetchRoutingReady,
     fetchForwardOffers,
     fetchPayAuths,
@@ -36,6 +38,8 @@ import {
     type FxOffer,
     type ForwardOffer,
     type Obligation,
+    type NettingSetting,
+    type SettlementOpportunity,
     type PayAuth,
     type PayRequest,
 } from "@/lib/graphql";
@@ -77,6 +81,46 @@ export function useObligations(): UseQueryResult<Obligation[], Error> {
         queryKey: QueryKey.obligations(user),
         queryFn: () => fetchObligations(user!),
         enabled: !!user,
+    });
+}
+
+export function useNettingSettings(): UseQueryResult<NettingSetting[], Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.nettingSettings(user),
+        queryFn: fetchNettingSettings,
+        enabled: !!user,
+        staleTime: 15_000,
+        retry: false,
+    });
+}
+
+/** Keep just the largest live proposal, and only while viewing this currency. */
+export function useSettlementOpportunity(
+    assetId: number,
+    enabled: boolean,
+): UseQueryResult<SettlementOpportunity | null, Error> {
+    const { data: user } = useCurrentUser();
+    return useQuery({
+        queryKey: QueryKey.settlementOpportunities(user, assetId),
+        queryFn: async ({ signal }) => {
+            const rows = await fetchSettlementOpportunities(assetId);
+            signal.throwIfAborted();
+            return (
+                rows.find(
+                    (p) => p.assetId === assetId && p.expiresAt * 1000 > Date.now(),
+                ) ?? null
+            );
+        },
+        enabled: !!user && enabled,
+        gcTime: 0,
+        retry: false,
+        refetchInterval: ({ state }) => {
+            // Other people can opt in without changing our balances.
+            if (state.status === "error") return 30_000;
+            const remaining = (state.data?.expiresAt ?? 0) * 1000 - Date.now();
+            return remaining > 0 ? Math.min(remaining, 60_000) : 30_000;
+        },
     });
 }
 

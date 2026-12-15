@@ -41,6 +41,21 @@ const zObligation = z.object({
     amount: z.string(),
 });
 
+const zNettingSetting = z.object({
+    assetId: z.number(),
+    counterparty: z.string(),
+    isGlobal: z.boolean(),
+    allowed: z.boolean(),
+});
+
+const zSettlementOpportunity = z.object({
+    assetId: z.number(),
+    // Unlike a path quote, settle takes the human decimal unchanged.
+    amount: z.string().regex(/^\d+(?:\.\d+)?$/).regex(/[1-9]/),
+    settlement: z.string().min(1),
+    expiresAt: z.number().int(),
+});
+
 const zForwardOffer = z.object({
     poster: z.string(),
     nextHop: z.string(),
@@ -192,6 +207,8 @@ export type Asset = z.infer<typeof zAsset>;
 export type BookAuth = z.infer<typeof zBookAuth>;
 export type CreditLine = z.infer<typeof zCreditLine>;
 export type Obligation = z.infer<typeof zObligation>;
+export type NettingSetting = z.infer<typeof zNettingSetting>;
+export type SettlementOpportunity = z.infer<typeof zSettlementOpportunity>;
 export type ForwardOffer = z.infer<typeof zForwardOffer>;
 export type ClaimOffer = z.infer<typeof zClaimOffer>;
 /** @deprecated use ClaimOffer */
@@ -262,6 +279,26 @@ export async function fetchObligations(account: string): Promise<Obligation[]> {
         } }`,
     );
     return zObligation.array().parse(data.obligations);
+}
+
+export async function fetchNettingSettings(): Promise<NettingSetting[]> {
+    const data = await gqlAuth<{ nettingSettings: NettingSetting[] }>(
+        `{ nettingSettings { assetId counterparty isGlobal allowed } }`,
+    );
+    return zNettingSetting.array().parse(data.nettingSettings);
+}
+
+export async function fetchSettlementOpportunities(
+    assetId: number,
+): Promise<SettlementOpportunity[]> {
+    const data = await gqlAuth<{
+        settlementOpportunities: SettlementOpportunity[];
+    }>(
+        `{ settlementOpportunities(assetId: ${assetId}) {
+            assetId amount settlement expiresAt
+        } }`,
+    );
+    return zSettlementOpportunity.array().parse(data.settlementOpportunities);
 }
 
 export async function fetchForwardOffers(

@@ -37,6 +37,7 @@ define_trust! {
             - Register a new asset
         ",
         High => "
+            - Allow or revoke circular settlement and clear matching debts (any consenting participant can initiate it)
             - Disown a debt you owe (reduces what you owe one account; they do not sign, and it cannot be undone)
             - Path-pay (draw on others' credit along a path)
             - Swap IOUs along one or more sealed paths in one transaction
@@ -95,6 +96,8 @@ define_trust! {
             add_asset,
         ],
         High => [
+            set_netting,
+            settle,
             disown,
             take_fx,
             path_pay,
@@ -416,6 +419,32 @@ impl Api for FavorPlugin {
         trust::assert_authorized(trust::FunctionName::remove_global_forward_offer)?;
         let packed = favor::action_structs::rm_glb_fwd { asset_id }.packed();
         add_action_to_transaction(favor::action_structs::rm_glb_fwd::ACTION_NAME, &packed)
+    }
+
+    fn set_netting(
+        counterparty: String,
+        asset_id: u16,
+        allowed: Option<bool>,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::set_netting)?;
+        let packed = favor::action_structs::st_netting {
+            counterparty: parse_account_or_zero(&counterparty)?,
+            asset_id,
+            allowed,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::st_netting::ACTION_NAME, &packed)
+    }
+
+    fn settle(asset_id: u16, amount: String, settlement: String) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::settle)?;
+        let packed = favor::action_structs::settle {
+            asset_id,
+            amount: parse_amount_nonzero(asset_id, &amount)?,
+            settlement,
+        }
+        .packed();
+        add_action_to_transaction(favor::action_structs::settle::ACTION_NAME, &packed)
     }
 
     fn set_buy_claim_offer(

@@ -4,14 +4,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TokenSalePlan } from "@/hooks/use-token-swap-quote";
 import { humanToRaw } from "@/lib/amount";
 import { FAVOR_SERVICE } from "@/lib/constants";
-import { favorAuthorized } from "@/lib/graphql";
+import { favorAuthorized, type SettlementOpportunity } from "@/lib/graphql";
 import { favorErrorMessage } from "@/lib/favor-errors";
 import { forgetInviteToken } from "@/lib/invite";
 import { QueryKey } from "@/lib/query-keys";
 
 import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 
-import { useCurrentUser } from "@shared/hooks/use-current-user";
+import { getCurrentUser, useCurrentUser } from "@shared/hooks/use-current-user";
 import { supervisor } from "@shared/lib/supervisor";
 import { toast } from "@shared/shadcn/ui/sonner";
 
@@ -25,6 +25,10 @@ export function useInvalidateLedger() {
         void qc.invalidateQueries({ queryKey: QueryKey.creditLines(user) });
         void qc.invalidateQueries({ queryKey: QueryKey.bookAuths(user) });
         void qc.invalidateQueries({ queryKey: QueryKey.obligations(user) });
+        // A balance change can invalidate a proposal before its expiry.
+        void qc.resetQueries({
+            queryKey: ["favor", "settlementOpportunities", user],
+        });
         void qc.invalidateQueries({
             queryKey: QueryKey.forwardOffers(user),
         });
@@ -270,6 +274,67 @@ export function useForgive() {
             toast.success("Claim written off");
         },
         onError: (e: Error) => toast.error(e.message),
+    });
+}
+
+function useRefreshSettlement() {
+    const invalidate = useInvalidateFavor();
+    const qc = useQueryClient();
+    const { data: user } = useCurrentUser();
+    return () => {
+        invalidate();
+        return qc.invalidateQueries({ queryKey: QueryKey.nettingSettings(user) });
+    };
+}
+
+export function useSetNetting() {
+    const refresh = useRefreshSettlement();
+    return useMutation({
+        networkMode: "always",
+        mutationFn: (p: {
+            counterparty: string;
+            assetId: number;
+            allowed: boolean | undefined;
+        }) => favorCall("setNetting", [p.counterparty, p.assetId, p.allowed]),
+        onSuccess: async () => {
+            await refresh();
+            toast.success("Circular settlement settings saved");
+        },
+        onError: (e: Error) => toast.error(favorErrorMessage(e.message)),
+    });
+}
+
+export function useSettle(assetId: number) {
+    const { data: user } = useCurrentUser();
+    const qc = useQueryClient();
+    const refresh = useRefreshSettlement();
+    return useMutation({
+        // Never queue a signed action for a later reconnect.
+        networkMode: "always",
+        retry: false,
+        gcTime: 0,
+        mutationFn: (p: SettlementOpportunity) => {
+            // Timers can be delayed, and a refetch can replace the clicked match.
+            const current = qc.getQueryState(
+                QueryKey.settlementOpportunities(user, assetId),
+            );
+            if (
+                !user ||
+                getCurrentUser(qc) !== user ||
+                p.assetId !== assetId ||
+                current?.status !== "success" ||
+                current.fetchStatus !== "idle" ||
+                current.data !== p ||
+                p.expiresAt * 1000 <= Date.now()
+            ) {
+                throw new Error("This settlement is no longer available.");
+            }
+            return favorCall("settle", [assetId, p.amount, p.settlement]);
+        },
+        onSuccess: () => toast.success("Circular settlement complete"),
+        onError: () =>
+            toast.error("Could not clear debts. Checking for a new match."),
+        onSettled: refresh,
     });
 }
 
