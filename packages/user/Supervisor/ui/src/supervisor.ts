@@ -72,6 +72,28 @@ const toHomepageAlias = async <T extends { service: string }>(
         : id;
 };
 
+// Runs `cleanup` when `fn` returns, or when the promise it returns settles.
+//   Under JSPI, plugin exports return promises.
+function settled<T>(fn: () => T, cleanup: () => void): T {
+    let ret: T;
+    try {
+        ret = fn();
+    } catch (e) {
+        cleanup();
+        throw e;
+    }
+    if (ret instanceof Promise) {
+        return ret.finally(cleanup) as T;
+    }
+    cleanup();
+    return ret;
+}
+
+// Calls `fn` with `value`, or with what it resolves to.
+function andThen<T>(value: any, fn: (v: any) => T): T | Promise<T> {
+    return value instanceof Promise ? value.then(fn) : fn(value);
+}
+
 // Control-flow signal thrown to unwind out of a plugin call.
 //
 // It extends Error so that JCO-transpiled glue never intercepts it: JCO's
@@ -189,18 +211,18 @@ export class Supervisor implements AppInterface {
                 }
             }
 
-            setQueryToken(this.getActiveQueryToken());
+            setQueryToken(await this.getActiveQueryToken());
 
             // Phase 1: Compile app plugins (NO instantiation yet — Memory deferred).
-            // The sync call to getAuthServices below only touches Phase 0 plugins.
+            // The call to getAuthServices below only touches Phase 0 plugins.
             this.loader.trackPlugins([...plugins]);
             await this.loader.processPlugins();
             await this.loader.awaitReady();
             const app = this.loader.loaded();
 
             // Phase 2: Load the auth services for all connected accounts.
-            // This sync call uses accounts:plugin (Phase 0, already instantiated).
-            const auth_services: string[] = this.supervisorCall(
+            // This call uses accounts:plugin (Phase 0, already instantiated).
+            const auth_services: string[] = await this.supervisorCall(
                 getCallArgs(
                     "accounts",
                     "plugin",
@@ -260,35 +282,26 @@ export class Supervisor implements AppInterface {
     private supervisorCall(callArgs: QualifiedFunctionCallArgs): any {
         const context = this.getCallContext();
         context.stack.push("supervisor", "callFunction");
-
-        let ret: any;
-        try {
-            ret = this.call(callArgs);
-        } finally {
-            context.stack.pop();
-        }
-
-        return ret;
+        return settled(
+            () => this.call(callArgs),
+            () => context.stack.pop(),
+        );
     }
 
     private supervisorResourceCall(callArgs: QualifiedResourceCallArgs): any {
         const context = this.getCallContext();
         context.stack.push("supervisor", "callResource");
-        let ret: any;
-        try {
-            ret = this.callResource(callArgs);
-        } finally {
-            context.stack.pop();
-        }
-
-        return ret;
+        return settled(
+            () => this.callResource(callArgs),
+            () => context.stack.pop(),
+        );
     }
 
-    private getActiveQueryToken(): string | undefined {
+    private async getActiveQueryToken(): Promise<string | undefined> {
         assertTruthy(this.parentOrigination, "Parent origination corrupted");
         assertTruthy(this.parentOrigination.app, "Root app unrecognized");
 
-        const user = this.supervisorCall(
+        const user = await this.supervisorCall(
             getCallArgs("host", "accounts", "api", "get-current-user", []),
         );
 
@@ -296,7 +309,7 @@ export class Supervisor implements AppInterface {
             return undefined;
         }
 
-        const token = this.supervisorCall(
+        const token = await this.supervisorCall(
             getCallArgs("host", "auth", "api", "get-active-query-token", [
                 this.parentOrigination.app,
                 user,
@@ -418,50 +431,39 @@ export class Supervisor implements AppInterface {
         if (!stackManagedByTracer) {
             stack.push(service, debugInfo);
         }
-        try {
-            return fn();
-        } finally {
+        return settled(fn, () => {
             stack.unwindTo(mark);
-        }
+        });
     }
 
     callDyn(args: QualifiedDynCallArgs): any {
-        const service = this.supervisorResourceCall(
-            getResourceCallArgs(
-                "host",
-                "types",
-                "api",
-                "plugin-ref",
-                args.handle,
-                "get-service",
-                [],
-            ),
-        );
-        const plugin = this.supervisorResourceCall(
-            getResourceCallArgs(
-                "host",
-                "types",
-                "api",
-                "plugin-ref",
-                args.handle,
-                "get-plugin",
-                [],
-            ),
-        );
-        const intf = this.supervisorResourceCall(
-            getResourceCallArgs(
-                "host",
-                "types",
-                "api",
-                "plugin-ref",
-                args.handle,
-                "get-intf",
-                [],
-            ),
-        );
+        const pluginRef = (method: string) =>
+            this.supervisorResourceCall(
+                getResourceCallArgs(
+                    "host",
+                    "types",
+                    "api",
+                    "plugin-ref",
+                    args.handle,
+                    method,
+                    [],
+                ),
+            );
 
-        return this.call(
-            getCallArgs(service, plugin, intf, args.method, args.params),
+        return andThen(pluginRef("get-service"), (service) =>
+            andThen(pluginRef("get-plugin"), (plugin) =>
+                andThen(pluginRef("get-intf"), (intf) =>
+                    this.call(
+                        getCallArgs(
+                            service,
+                            plugin,
+                            intf,
+                            args.method,
+                            args.params,
+                        ),
+                    ),
+                ),
+            ),
         );
     }
 
@@ -574,16 +576,16 @@ export class Supervisor implements AppInterface {
             this.context.stack.mirrorTo(this.callstackMirror(members));
 
             // Starts the tx context.
-            this.supervisorCall(
+            await this.supervisorCall(
                 getCallArgs("transact", "admin", "admin", "start-tx", []),
             );
 
-            // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
-            //   preloaded.
-            const callResult = this.call(args);
+            // Everything was preloaded, so the call only waits on the plugins' own
+            //   requests, which suspend it under JSPI.
+            const callResult = await this.call(args);
 
             // Closes the current tx context. If actions were added, tx is submitted.
-            const txResult = this.supervisorCall(
+            const txResult = await this.supervisorCall(
                 getCallArgs("transact", "admin", "admin", "finish-tx", []),
             );
             txSubmitted = true;

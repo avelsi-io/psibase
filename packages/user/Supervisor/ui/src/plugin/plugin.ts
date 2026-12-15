@@ -269,11 +269,16 @@ export class Plugin {
                 throw new InvalidCall(this.id, intf, `${type}.constructor`);
             }
 
+            const store = (resource: any) => {
+                const resourceHandle = this.nextResourceHandle++;
+                this.resources.set(resourceHandle, resource);
+                return resourceHandle;
+            };
+            // Under JSPI, constructing a plugin's resource is async.
             const resource = new resourceClass(...params);
-            const resourceHandle = this.nextResourceHandle++;
-            this.resources.set(resourceHandle, resource);
-
-            return resourceHandle;
+            return resource instanceof Promise
+                ? resource.then(store)
+                : store(resource);
         }
 
         if (handle === undefined) {

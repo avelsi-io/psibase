@@ -5,16 +5,13 @@ use wac_graph::types::Package;
 use wac_graph::CompositionGraph;
 
 use crate::ids::{
-    is_hook_provider_export, is_unplugged, may_export, parse_extern_name, plugin_id_from_extern,
-    PluginId, WasmPlugin,
+    is_hook_provider_export, is_unplugged, may_export, parse_extern_name, resolve_import, PluginId,
+    ServiceMap, WasmPlugin,
 };
 
 #[derive(Clone, Debug)]
 pub struct PluginMeta {
-    pub id: PluginId,
-    /// WIT `ns:pkg` identities taken from the component's exports.
-    /// Chain account can differ (e.g. `perms` serves `permissions:plugin`).
-    pub wit_ids: Vec<PluginId>,
+    pub services: ServiceMap,
     pub imports: Vec<String>,
     pub exports: Vec<String>,
 }
@@ -23,37 +20,12 @@ impl PluginMeta {
     fn is_hook_provider(&self) -> bool {
         self.exports.iter().any(|e| is_hook_provider_export(e))
     }
-}
 
-fn wit_ids_from_externs(names: &[String]) -> Vec<PluginId> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for name in names {
-        if let Some(id) = plugin_id_from_extern(name) {
-            if seen.insert(id.clone()) {
-                out.push(id);
-            }
-        }
+    fn deps(&self) -> impl Iterator<Item = PluginId> + '_ {
+        self.imports
+            .iter()
+            .filter_map(|import| resolve_import(&self.services, import))
     }
-    out
-}
-
-fn wit_to_chain(metas: &HashMap<PluginId, PluginMeta>) -> HashMap<PluginId, PluginId> {
-    let mut map = HashMap::new();
-    for meta in metas.values() {
-        map.insert(meta.id.clone(), meta.id.clone());
-        for wit in &meta.wit_ids {
-            if may_export(&meta.id, &wit.service) {
-                map.insert(wit.clone(), meta.id.clone());
-            }
-        }
-    }
-    map
-}
-
-fn resolve_wit_dep(import: &str, by_wit: &HashMap<PluginId, PluginId>) -> Option<PluginId> {
-    let wit = plugin_id_from_extern(import)?;
-    by_wit.get(&wit).cloned()
 }
 
 pub fn inspect_plugin(plugin: &WasmPlugin) -> Result<PluginMeta> {
@@ -68,8 +40,7 @@ pub fn inspect_plugin(plugin: &WasmPlugin) -> Result<PluginMeta> {
     let world = &graph.types()[pkg.ty()];
     let exports: Vec<String> = world.exports.keys().cloned().collect();
     Ok(PluginMeta {
-        id: plugin.id.clone(),
-        wit_ids: wit_ids_from_externs(&exports),
+        services: plugin.services.clone(),
         imports: world.imports.keys().cloned().collect(),
         exports,
     })
@@ -116,16 +87,15 @@ fn check_wiring_policy(compose: &[PluginId], metas: &HashMap<PluginId, PluginMet
     Ok(())
 }
 
-/// WIT import closure of `entry`, minus unplugged plugins and hook
-/// providers other than `entry` itself. Plugins in the closure whose wasm
-/// is not in `plugins` stay out (their imports remain open).
+/// WIT import closure of `entry`, each import resolved through its importer's
+/// service map, minus unplugged plugins and hook providers other than `entry`
+/// itself. Plugins in the closure whose wasm is not in `plugins` stay out
+/// (their imports remain open).
 pub fn partition(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<Vec<PluginId>> {
     let metas = inspect_all(plugins)?;
     if !metas.contains_key(entry) {
         anyhow::bail!("entry plugin {entry} is not in the provided plugin list");
     }
-    let by_wit = wit_to_chain(&metas);
-
     let mut compose = Vec::new();
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([entry.clone()]);
@@ -140,11 +110,7 @@ pub fn partition(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<Vec<PluginI
             continue;
         }
         compose.push(id);
-        for import in &meta.imports {
-            if let Some(dep) = resolve_wit_dep(import, &by_wit) {
-                queue.push_back(dep);
-            }
-        }
+        queue.extend(meta.deps());
     }
     check_wiring_policy(&compose, &metas)?;
     Ok(compose)
@@ -153,15 +119,12 @@ pub fn partition(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<Vec<PluginI
 fn in_set_deps(
     id: &PluginId,
     metas: &HashMap<PluginId, PluginMeta>,
-    by_wit: &HashMap<PluginId, PluginId>,
     set: &HashSet<PluginId>,
 ) -> HashSet<PluginId> {
     let Some(meta) = metas.get(id) else {
         return HashSet::new();
     };
-    meta.imports
-        .iter()
-        .filter_map(|import| resolve_wit_dep(import, by_wit))
+    meta.deps()
         .filter(|dep| dep != id && set.contains(dep))
         .collect()
 }
@@ -201,11 +164,10 @@ pub fn dag_order(
         .cloned()
         .collect();
     let metas = inspect_all(&members)?;
-    let by_wit = wit_to_chain(&metas);
 
     let deps: HashMap<PluginId, HashSet<PluginId>> = compose_set
         .iter()
-        .map(|id| (id.clone(), in_set_deps(id, &metas, &by_wit, &set)))
+        .map(|id| (id.clone(), in_set_deps(id, &metas, &set)))
         .collect();
 
     let mut color = HashMap::new();

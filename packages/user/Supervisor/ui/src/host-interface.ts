@@ -28,18 +28,24 @@ export interface PluginPostDetails {
     body: BodyType;
 }
 
-/// Imports exposed to privileged plugins
+type MaybeAsync<T> = T | Promise<T>;
+
+/// Imports exposed to privileged plugins. Under JSPI, the functions that fetch
+/// or call back into a plugin return a promise the caller suspends on.
 export interface BridgeImports {
     "supervisor:bridge/intf": {
         sendRequest: (
             req: HttpRequest,
             withCredentials?: boolean,
-        ) => HttpResponse;
+        ) => MaybeAsync<HttpResponse>;
         getRootDomain: () => string;
-        sign: (msg: Uint8Array, publicKey: string) => Uint8Array;
-        signExplicit: (msg: Uint8Array, privateKey: string) => Uint8Array;
-        importKey: (privateKey: string) => string;
-        importKeyTransient: (privateKey: string) => string;
+        sign: (msg: Uint8Array, publicKey: string) => MaybeAsync<Uint8Array>;
+        signExplicit: (
+            msg: Uint8Array,
+            privateKey: string,
+        ) => MaybeAsync<Uint8Array>;
+        importKey: (privateKey: string) => MaybeAsync<string>;
+        importKeyTransient: (privateKey: string) => MaybeAsync<string>;
         getClientKey: () => Uint8Array;
     };
     "supervisor:bridge/database": {
@@ -76,7 +82,7 @@ export interface HostInterface {
 
     // Proxy entry points used by buildInterfaceProxy. Not exposed to plugins
     //   directly; reachable only through closures the proxy installs.
-    syncCall: (args: QualifiedFunctionCallArgs) => any;
-    syncCallResource: (args: QualifiedResourceCallArgs) => any;
-    syncCallDyn: (args: QualifiedDynCallArgs) => any;
+    call: (args: QualifiedFunctionCallArgs) => any;
+    callResource: (args: QualifiedResourceCallArgs) => any;
+    callDyn: (args: QualifiedDynCallArgs) => any;
 }

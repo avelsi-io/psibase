@@ -5,6 +5,7 @@ import {
     assertTruthy,
 } from "@psibase/common-lib";
 
+import { isWasmJspiAvailable } from "../component-loading/loader";
 import {
     BridgeImports,
     CallstackImports,
@@ -102,11 +103,105 @@ export class PluginHost implements HostInterface {
         return bytes;
     }
 
-    // A synchronous web request.
-    // This allows the plugin to make http queries.
+    private toResponse(
+        status: number,
+        headers: Array<[string, string]>,
+        contentType: string,
+        bytes: Uint8Array | undefined,
+    ): HttpResponse {
+        const decodeText = (b: Uint8Array) => new TextDecoder().decode(b);
+
+        if (status >= 400) {
+            if (bytes) {
+                console.error(decodeText(bytes));
+            }
+        }
+        if (status === 500) {
+            throw this.recoverableError(
+                `Http request error: ${bytes ? decodeText(bytes) : "No response body"}`,
+            );
+        }
+        if (!bytes) {
+            return {
+                status,
+                headers: convertBack(headers),
+                body: null,
+            };
+        }
+
+        const tag = this.getBodyTagFromContentType(contentType);
+
+        return {
+            status,
+            headers: convertBack(headers),
+            body: {
+                tag,
+                val: tag === "bytes" ? bytes : decodeText(bytes),
+            },
+        };
+    }
+
+    private rethrowAsRecoverable(err: any): never {
+        if (`message` in err && !err.message.includes("Http request error")) {
+            throw this.recoverableError(`Http request error: ${err.message}`);
+        }
+
+        throw err;
+    }
+
+    private requestHeaders(req: HttpRequest): Headers {
+        const headers = new Headers(convert(req.headers));
+        headers.delete("user-agent");
+        headers.delete("host");
+        return headers;
+    }
+
+    // This allows the plugin to make http queries. Under JSPI the plugin's
+    //   import suspends on a fetch; otherwise a synchronous XHR blocks.
+    private sendRequest(
+        req: HttpRequest,
+        withCredentials: boolean = false,
+    ): HttpResponse | Promise<HttpResponse> {
+        return isWasmJspiAvailable()
+            ? this.fetchRequest(req, withCredentials)
+            : this.syncRequest(req, withCredentials);
+    }
+
+    private async fetchRequest(
+        req: HttpRequest,
+        withCredentials: boolean,
+    ): Promise<HttpResponse> {
+        try {
+            const body = req.body?.val;
+            const response = await fetch(this.rewriteUriHook(req.uri), {
+                method: req.method.toString(),
+                headers: this.requestHeaders(req),
+                // Copied out of wasm memory, which the plugin may reuse once
+                //   another call resumes.
+                body: body && body.length > 0 ? body.slice() : undefined,
+                credentials: withCredentials ? "include" : "same-origin",
+            });
+            const headers: Array<[string, string]> = [];
+            response.headers.forEach((value, key) => {
+                headers.push([key, value]);
+            });
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            return this.toResponse(
+                response.status,
+                headers,
+                response.headers.get("content-type") || "",
+                bytes.byteLength > 0 ? bytes : undefined,
+            );
+        } catch (err: any) {
+            this.rethrowAsRecoverable(err);
+        }
+    }
+
+    // A synchronous web request, for browsers without JSPI and for host:db's
+    //   synchronous reads.
     // It is a typescript-ified version of the wasip2 browser http shim
     //    from BytecodeAlliance's JCO project.
-    private sendRequest(
+    private syncRequest(
         req: HttpRequest,
         withCredentials: boolean = false,
     ): HttpResponse {
@@ -124,11 +219,8 @@ export class PluginHost implements HostInterface {
             // interpret it based on the response Content-Type below.
             xhr.overrideMimeType("text/plain; charset=x-user-defined");
 
-            const requestHeaders = new Headers(convert(req.headers));
-            for (const [name, value] of requestHeaders.entries()) {
-                if (name !== "user-agent" && name !== "host") {
-                    xhr.setRequestHeader(name, value);
-                }
+            for (const [name, value] of this.requestHeaders(req).entries()) {
+                xhr.setRequestHeader(name, value);
             }
             xhr.send(
                 req.body && req.body.val.length > 0
@@ -140,18 +232,6 @@ export class PluginHost implements HostInterface {
                 raw == null || raw === ""
                     ? undefined
                     : this.binaryStringToBytes(raw);
-            const decodeText = (b: Uint8Array) => new TextDecoder().decode(b);
-
-            if (xhr.status >= 400) {
-                if (bytes) {
-                    console.error(decodeText(bytes));
-                }
-            }
-            if (xhr.status === 500) {
-                throw this.recoverableError(
-                    `Http request error: ${bytes ? decodeText(bytes) : "No response body"}`,
-                );
-            }
             const headers: Array<[string, string]> = [];
             xhr.getAllResponseHeaders()
                 .trim()
@@ -163,36 +243,14 @@ export class PluginHost implements HostInterface {
                     const value = parts.join(": ");
                     headers.push([key, value]);
                 });
-            if (!bytes) {
-                return {
-                    status: xhr.status,
-                    headers: convertBack(headers),
-                    body: null,
-                };
-            }
-
-            const contentType = xhr.getResponseHeader("content-type") || "";
-            const tag = this.getBodyTagFromContentType(contentType);
-
-            return {
-                status: xhr.status,
-                headers: convertBack(headers),
-                body: {
-                    tag,
-                    val: tag === "bytes" ? bytes : decodeText(bytes),
-                },
-            };
+            return this.toResponse(
+                xhr.status,
+                headers,
+                xhr.getResponseHeader("content-type") || "",
+                bytes,
+            );
         } catch (err: any) {
-            if (
-                `message` in err &&
-                !err.message.includes("Http request error")
-            ) {
-                throw this.recoverableError(
-                    `Http request error: ${err.message}`,
-                );
-            }
-
-            throw err;
+            this.rethrowAsRecoverable(err);
         }
     }
 
@@ -215,7 +273,7 @@ export class PluginHost implements HostInterface {
             "supervisor:bridge/database": {
                 get: (duration, key, debugKey) =>
                     hostDb.get(duration, key, debugKey, (req) =>
-                        this.sendRequest(req, true),
+                        this.syncRequest(req, true),
                     ),
                 set: (duration, key, value) => hostDb.set(duration, key, value),
                 remove: (duration, key) => hostDb.remove(duration, key),
@@ -240,15 +298,15 @@ export class PluginHost implements HostInterface {
     }
 
     // Args arrive in canonical WIT kebab-case from loader.ts.
-    syncCall(args: QualifiedFunctionCallArgs) {
+    call(args: QualifiedFunctionCallArgs) {
         return this.supervisor.call(args);
     }
 
-    syncCallDyn(args: QualifiedDynCallArgs) {
+    callDyn(args: QualifiedDynCallArgs) {
         return this.supervisor.callDyn(args);
     }
 
-    syncCallResource(args: QualifiedResourceCallArgs) {
+    callResource(args: QualifiedResourceCallArgs) {
         return this.supervisor.callResource(args);
     }
 }

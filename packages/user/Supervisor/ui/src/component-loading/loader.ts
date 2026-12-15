@@ -39,6 +39,76 @@ function getWasiImports(): PluginImports {
         "wasi:random/random": random.random,
     };
 }
+export function isWasmJspiAvailable(): boolean {
+    return (
+        typeof WebAssembly !== "undefined" &&
+        typeof (WebAssembly as typeof WebAssembly & { Suspending?: unknown })
+            .Suspending === "function"
+    );
+}
+
+// Bridge functions that may fetch or call back into a plugin.
+const JSPI_BRIDGE_FUNCS = new Set([
+    "send-request",
+    "sign",
+    "sign-explicit",
+    "import-key",
+    "import-key-transient",
+]);
+
+function collectJspiImportNames({ interfaces }: Functions): string[] {
+    const names: string[] = [];
+    for (const intf of interfaces) {
+        if (intf.namespace === "wasi") continue;
+        const id = `${intf.namespace}:${intf.package}/${intf.name}`;
+        for (const func of intf.funcs) {
+            if (
+                intf.namespace === "supervisor" &&
+                !(intf.package === "bridge" && JSPI_BRIDGE_FUNCS.has(func.name))
+            ) {
+                continue;
+            }
+            names.push(`${id}#${func.name}`);
+        }
+    }
+    return names;
+}
+
+// The callstack leaf's exports stay synchronous: the Supervisor mirrors
+//   frames onto it from synchronous code.
+function collectJspiExportNames({ interfaces, funcs }: Functions): string[] {
+    const names: string[] = [];
+    for (const intf of interfaces) {
+        if (intf.namespace === "wasi" || intf.namespace === "supervisor") {
+            continue;
+        }
+        const id = `${intf.namespace}:${intf.package}/${intf.name}`;
+        for (const func of intf.funcs) {
+            names.push(`${id}#${func.name}`, `${intf.name}#${func.name}`);
+        }
+    }
+    for (const func of funcs) {
+        names.push(func.name);
+    }
+    return names;
+}
+
+// Under JSPI every plugin export is promising, because jco makes any export
+//   that may reach a suspending import promising. Proxies return the callee's
+//   promise, and the caller's import suspends on it.
+function jspiNames(api: ComponentAPI): JspiNames | undefined {
+    if (!isWasmJspiAvailable()) return undefined;
+    return {
+        imports: collectJspiImportNames(api.importedFuncs),
+        exports: collectJspiExportNames(api.exportedFuncs),
+    };
+}
+
+interface JspiNames {
+    imports: string[];
+    exports: string[];
+}
+
 export interface ServiceMap {
     [key: string]: string;
 }
@@ -105,7 +175,7 @@ function buildInterfaceProxy(
                 pluginRef: { handle: number },
                 ...args: unknown[]
             ) =>
-                host.syncCallDyn({
+                host.callDyn({
                     handle: pluginRef.handle,
                     method: func.name,
                     params: args,
@@ -113,7 +183,7 @@ function buildInterfaceProxy(
         } else {
             const service = getPluginService(services, intf.namespace);
             proxy[kebabToCamel(func.name)] = (...args: unknown[]) =>
-                host.syncCall({
+                host.call({
                     service,
                     plugin: intf.package,
                     intf: intf.name,
@@ -176,7 +246,7 @@ function addResourceProxy(
     const service = getPluginService(services, intf.namespace);
 
     const callResource = (handle: number | undefined, ...args: unknown[]) =>
-        host.syncCallResource({
+        host.callResource({
             service,
             plugin: intf.package,
             intf: intf.name,
@@ -191,7 +261,15 @@ function addResourceProxy(
         const newClass = class {
             handle: number | undefined;
             constructor(...args: unknown[]) {
-                this.handle = callResource(undefined, ...args) as number;
+                const handle = callResource(undefined, ...args);
+                // Under JSPI the importer suspends on the constructed instance.
+                if (handle instanceof Promise) {
+                    return handle.then((h: number) => {
+                        this.handle = h;
+                        return this;
+                    }) as any;
+                }
+                this.handle = handle as number;
             }
         };
 
@@ -228,6 +306,7 @@ async function compileWasmComponent(
     imports: PluginImports,
     debugFileName: string,
     namespacedExports = false,
+    jspi?: JspiNames,
 ): Promise<CompiledPlugin> {
     const name = "component";
     const opts: GenerateOptions = {
@@ -239,6 +318,7 @@ async function compileWasmComponent(
         validLiftingOptimization: false,
         noNamespacedExports: !namespacedExports,
         tracing: false,
+        ...(jspi && { asyncMode: { tag: "jspi", val: jspi } }),
     };
 
     const { files: transpiledFiles } = await generate(wasmBytes, opts);
@@ -462,6 +542,8 @@ export async function compilePlugin(
             bytes,
             imports,
             `${service}.plugin.js`,
+            false,
+            jspiNames(api),
         ),
         stackManagedByTracer: traced,
     };
@@ -490,7 +572,13 @@ export async function compileComposite(
         api.importedFuncs,
         imports,
     );
-    return compileWasmComponent(wasmBytes, imports, debugFileName, true);
+    return compileWasmComponent(
+        wasmBytes,
+        imports,
+        debugFileName,
+        true,
+        jspiNames(api),
+    );
 }
 
 // Loads a utility WASM component (not a plugin) with only WASI imports.

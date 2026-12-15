@@ -5,7 +5,7 @@ mod tracer;
 mod wrap;
 
 pub use compose::{compose, ComposeResult};
-pub use ids::{PluginId, WasmPlugin};
+pub use ids::{PluginId, ServiceMap, WasmPlugin};
 pub use partition::partition;
 pub use tracer::make_tracer;
 pub use wrap::wrap;
@@ -33,6 +33,7 @@ impl bindings::Guest for Component {
             .map(|p| WasmPlugin {
                 id: PluginId::new(p.service, p.plugin),
                 wasm: p.wasm,
+                services: p.services.map(|pairs| pairs.into_iter().collect()),
             })
             .collect();
         let result = compose(&entry, &plugins).map_err(|e| format!("{e:#}"))?;
@@ -46,6 +47,7 @@ impl bindings::Guest for Component {
                     plugin: id.plugin,
                 })
                 .collect(),
+            services: result.services.into_iter().collect(),
         })
     }
 }
