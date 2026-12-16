@@ -98,7 +98,7 @@ impl TokenRelay {
         if !fwd.is_live() {
             return face;
         }
-        invert_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
+        invert_hop_fee(face, fwd.fee_fixed, fwd.fee_ppm)
     }
 
     /// Tally the owner owes a taker who sells into the pool, after the same
@@ -107,7 +107,7 @@ impl TokenRelay {
         let Some(fwd) = Self::live_forward(owner, asset_id) else {
             return face;
         };
-        apply_hop_fee(face, fwd.fee_fixed, fwd.fee_percent)
+        apply_hop_fee(face, fwd.fee_fixed, fwd.fee_ppm)
     }
 
     /// The owner's live global forward on `asset_id`, if any.
@@ -126,7 +126,7 @@ impl TokenRelay {
         match Self::live_forward(owner, asset_id) {
             None => Some(face),
             Some(fwd) => {
-                crate::math::try_invert_hop_fee(face.value, fwd.fee_fixed.value, fwd.fee_percent)
+                crate::math::try_invert_hop_fee(face.value, fwd.fee_fixed.value, fwd.fee_ppm)
                     .map(Quantity::new)
             }
         }
@@ -142,7 +142,7 @@ impl TokenRelay {
         match Self::live_forward(owner, asset_id) {
             None => Some(face),
             Some(fwd) => {
-                crate::math::try_apply_hop_fee(face.value, fwd.fee_fixed.value, fwd.fee_percent)
+                crate::math::try_apply_hop_fee(face.value, fwd.fee_fixed.value, fwd.fee_ppm)
                     .map(Quantity::new)
             }
         }

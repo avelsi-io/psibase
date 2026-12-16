@@ -95,11 +95,11 @@ impl ForwardOffer {
         next_hop: AccountNumber,
         asset_id: u16,
         fee_fixed: Quantity,
-        fee_percent: u32,
+        fee_ppm: u32,
         expires_at: TimePointSec,
         allow_unknown: bool,
     ) {
-        assert!(fee_percent < PPM_SCALE, "fee must be under 100%");
+        assert!(fee_ppm < PPM_SCALE, "fee must be under 100%");
         Asset::get_assert(asset_id);
         if next_hop != GLOBAL {
             assert_account_exists(next_hop);
@@ -107,7 +107,7 @@ impl ForwardOffer {
         let mut policy = RoutingPolicy::load(poster, next_hop, asset_id);
         policy.forwarding = Some(Self {
             fee_fixed,
-            fee_percent,
+            fee_ppm,
             expires_at,
             allow_unknown,
         });
@@ -117,18 +117,6 @@ impl ForwardOffer {
     pub fn remove(poster: AccountNumber, next_hop: AccountNumber, asset_id: u16) {
         let mut policy = RoutingPolicy::load(poster, next_hop, asset_id);
         policy.forwarding.take().expect("forward offer not found");
-        policy.store();
-    }
-
-    pub fn set_allow_unknown(
-        poster: AccountNumber,
-        next_hop: AccountNumber,
-        asset_id: u16,
-        allow_unknown: bool,
-    ) {
-        let mut policy = RoutingPolicy::load(poster, next_hop, asset_id);
-        let offer = policy.forwarding.as_mut().expect("forward offer not found");
-        offer.allow_unknown = allow_unknown;
         policy.store();
     }
 

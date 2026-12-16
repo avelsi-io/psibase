@@ -1,3 +1,4 @@
+use super::RequestKind;
 use psibase::{services::tokens::Quantity, AccountNumber, Memo, TimePointSec};
 
 use super::{assert_account_exists, emit_pair_activity, expires_live, now, ActivityKind, Row};
@@ -33,7 +34,7 @@ impl PayRequest {
     }
 
     pub fn create(
-        kind: u8,
+        kind: RequestKind,
         poster: AccountNumber,
         counterparty: AccountNumber,
         asset_id: u16,
@@ -41,10 +42,10 @@ impl PayRequest {
         memo: Memo,
         expires_at: TimePointSec,
     ) -> u32 {
-        assert!(
-            kind == Self::INVOICE || kind == Self::PLEASE_BOOK,
-            "request kind must be invoice (1) or please-book (2)"
-        );
+        let kind = match kind {
+            RequestKind::Invoice(()) => Self::INVOICE,
+            RequestKind::PleaseBook(()) => Self::PLEASE_BOOK,
+        };
         assert!(poster != counterparty, "cannot request to self");
         if kind != Self::INVOICE {
             assert!(

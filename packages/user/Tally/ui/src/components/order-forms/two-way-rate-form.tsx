@@ -117,7 +117,7 @@ export function TwoWayRateForm({
                 await setOffer.mutateAsync({
                     fromAsset: value.assetA,
                     toAsset: value.assetB,
-                    posterIsCreditor: true,
+                    side: "buy",
                     feeFixed: "0",
                     toRate: formatFxToRate(
                         quoted.forwardFx.toString(),

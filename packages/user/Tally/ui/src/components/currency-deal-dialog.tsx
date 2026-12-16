@@ -178,7 +178,7 @@ export function OfferRepayDialog({
                     {
                         fromAsset: current.fromAsset,
                         toAsset: value.toAsset!,
-                        posterIsCreditor: current.posterIsCreditor,
+                        side: current.posterIsCreditor ? "buy" : "sell",
                         feeFixed: current.editPolicy?.feeFixed ?? "0",
                         toRate,
                         remaining: value.remaining.trim(),
@@ -503,8 +503,9 @@ export function OfferRepayDialog({
                                         {
                                             fromAsset,
                                             toAsset: editPolicy.toAsset,
-                                            posterIsCreditor:
-                                                editPolicy.posterIsCreditor,
+                                            side: editPolicy.posterIsCreditor
+                                                ? "buy"
+                                                : "sell",
                                         },
                                         {
                                             onSuccess: () =>

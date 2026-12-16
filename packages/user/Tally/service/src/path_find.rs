@@ -53,7 +53,7 @@ pub struct RoutingEdge {
     pub debtor: AccountNumber,
     pub asset_id: u16,
     pub hop_fee_fixed: u64,
-    pub hop_fee_percent_ppm: u32,
+    pub hop_fee_ppm: u32,
     /// Unix seconds; `0` = never.
     pub expires_at: i64,
     /// If false, the poster must have a credit line to the next hop.
@@ -547,7 +547,7 @@ fn path_terms(
         terms.hops.push(Hop {
             swap,
             fee_fixed: policy.hop_fee_fixed,
-            fee_ppm: policy.hop_fee_percent_ppm,
+            fee_ppm: policy.hop_fee_ppm,
         });
     }
     Some(terms)
@@ -654,7 +654,7 @@ pub fn find_tally_swap(
         let offer = routing.resolve(line.creditor, line.debtor, line.asset_id)?;
         let fee = split::Fee {
             fixed: offer.hop_fee_fixed,
-            ppm: offer.hop_fee_percent_ppm,
+            ppm: offer.hop_fee_ppm,
         };
         Some((fee, line.forward_limit(offer, &index.known)))
     };
@@ -1076,7 +1076,7 @@ fn expand_hops(
         let Some(rpol) = routing.resolve(line.creditor, debtor, hop_asset) else {
             continue;
         };
-        let Ok(draw) = forward_fee(amount_in, rpol.hop_fee_fixed, rpol.hop_fee_percent_ppm) else {
+        let Ok(draw) = forward_fee(amount_in, rpol.hop_fee_fixed, rpol.hop_fee_ppm) else {
             continue;
         };
         if draw > i64::MAX as u64 || draw > line.forward_limit(rpol, known) {
@@ -1198,13 +1198,13 @@ mod tests {
         }
     }
 
-    fn global_rte(debtor: &str, asset: u16, fee_pct_ppm: u32) -> RoutingEdge {
+    fn global_rte(debtor: &str, asset: u16, fee_ppm: u32) -> RoutingEdge {
         RoutingEdge {
             creditor: AccountNumber::new(0),
             debtor: acct(debtor),
             asset_id: asset,
             hop_fee_fixed: 0,
-            hop_fee_percent_ppm: fee_pct_ppm,
+            hop_fee_ppm: fee_ppm,
             expires_at: 0,
             allow_unknown: true,
         }
@@ -1430,7 +1430,7 @@ mod tests {
             debtor: acct("gary"),
             asset_id: 1,
             hop_fee_fixed: 10,
-            hop_fee_percent_ppm: 0,
+            hop_fee_ppm: 0,
             expires_at: 0,
             allow_unknown: true,
         }];
@@ -1469,7 +1469,7 @@ mod tests {
                 debtor: acct("bob"),
                 asset_id: 1,
                 hop_fee_fixed: 100,
-                hop_fee_percent_ppm: 0,
+                hop_fee_ppm: 0,
                 expires_at: 0,
                 allow_unknown: true,
             },
@@ -1771,7 +1771,7 @@ mod tests {
                 debtor: acct("gary"),
                 asset_id: 1,
                 hop_fee_fixed: 0,
-                hop_fee_percent_ppm: 0,
+                hop_fee_ppm: 0,
                 expires_at: 1,
                 allow_unknown: true,
             },
@@ -1780,7 +1780,7 @@ mod tests {
                 debtor: acct("gary"),
                 asset_id: 1,
                 hop_fee_fixed: 10,
-                hop_fee_percent_ppm: 0,
+                hop_fee_ppm: 0,
                 expires_at: 0,
                 allow_unknown: true,
             },
@@ -2208,7 +2208,7 @@ mod tests {
             debtor: acct("john"),
             asset_id: 1,
             hop_fee_fixed: 0,
-            hop_fee_percent_ppm: PPM_SCALE / 100,
+            hop_fee_ppm: PPM_SCALE / 100,
             expires_at: 0,
             allow_unknown: false,
         };
@@ -2498,9 +2498,9 @@ mod tests {
         entry.creditor = acct("james");
         entry.hop_fee_fixed = 9_000;
         market.routing.push(entry);
-        market.routing[1].hop_fee_percent_ppm = 20_000;
+        market.routing[1].hop_fee_ppm = 20_000;
         market.routing[1].hop_fee_fixed = 5_000;
-        market.routing[2].hop_fee_percent_ppm = 100_000;
+        market.routing[2].hop_fee_ppm = 100_000;
         market.routing[2].hop_fee_fixed = 3_000;
 
         let quote = market.quote(3_000_000, 4).unwrap();

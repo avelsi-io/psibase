@@ -254,11 +254,11 @@ pub fn smallest_input_for_output(
 }
 
 /// Stripe-style hop fee: `out = in * (PPM_SCALE - percent) / PPM_SCALE - fixed`.
-pub fn try_apply_hop_fee(amount_in: u64, fee_fixed: u64, fee_percent_ppm: u32) -> Option<u64> {
-    if fee_percent_ppm >= PPM_SCALE {
+pub fn try_apply_hop_fee(amount_in: u64, fee_fixed: u64, fee_ppm: u32) -> Option<u64> {
+    if fee_ppm >= PPM_SCALE {
         return None;
     }
-    try_apply_spread(amount_in, fee_fixed, fee_percent_ppm as i32)
+    try_apply_spread(amount_in, fee_fixed, fee_ppm as i32)
 }
 
 fn invert_until(amount_out: u64, mut inn: u64, f: impl Fn(u64) -> Option<u64>) -> Option<u64> {
@@ -286,16 +286,16 @@ pub fn try_invert_rate(amount_out: u64, fee_fixed: u64, rate: u64) -> Option<u64
 }
 
 /// Smallest `in` such that [`try_apply_hop_fee`] ≥ `amount_out`.
-pub fn try_invert_hop_fee(amount_out: u64, fee_fixed: u64, fee_percent_ppm: u32) -> Option<u64> {
-    if amount_out == 0 || fee_percent_ppm >= PPM_SCALE {
+pub fn try_invert_hop_fee(amount_out: u64, fee_fixed: u64, fee_ppm: u32) -> Option<u64> {
+    if amount_out == 0 || fee_ppm >= PPM_SCALE {
         return None;
     }
-    let keep = (PPM_SCALE - fee_percent_ppm) as u128;
+    let keep = (PPM_SCALE - fee_ppm) as u128;
     let need = amount_out.checked_add(fee_fixed)?;
     let num = (need as u128).checked_mul(PPM_SCALE as u128)?;
     let inn = u64::try_from((num + keep - 1) / keep).ok()?;
     invert_until(amount_out, inn, |x| {
-        try_apply_hop_fee(x, fee_fixed, fee_percent_ppm)
+        try_apply_hop_fee(x, fee_fixed, fee_ppm)
     })
 }
 

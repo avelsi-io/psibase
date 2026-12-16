@@ -32,6 +32,75 @@ pub use path::{draw_path, path_required_send, run_path, run_sell_path};
 pub(crate) use path::{peek_hop_amounts, peek_required_send};
 pub use vault::{pay_from_vault, vault_balance};
 
+// Fracpack requires a payload for each variant. These action enums carry only a tag.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psibase::Pack,
+    psibase::Unpack,
+    psibase::ToSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum ClaimSide {
+    Buy(()),
+    Sell(()),
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psibase::Pack,
+    psibase::Unpack,
+    psibase::ToSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum FxSide {
+    Buy(()),
+    Sell(()),
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psibase::Pack,
+    psibase::Unpack,
+    psibase::ToSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum CashDirection {
+    In(()),
+    Out(()),
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psibase::Pack,
+    psibase::Unpack,
+    psibase::ToSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum RequestKind {
+    Invoice(()),
+    PleaseBook(()),
+}
+
 #[psibase::service_tables]
 pub mod tables {
     use async_graphql::SimpleObject;
@@ -42,9 +111,6 @@ pub mod tables {
     use serde::{Deserialize, Serialize};
 
     pub use crate::math::{PPM_SCALE, RATE_SCALE};
-
-    /// Alias of [`RATE_SCALE`] (1:1 FX).
-    pub const FX_RATE_SCALE: u64 = RATE_SCALE;
 
     #[table(name = "InitTable", index = 0)]
     #[derive(Serialize, Deserialize, ToSchema, Pack, Unpack, Debug)]
@@ -120,7 +186,7 @@ pub mod tables {
     pub struct ForwardOffer {
         pub fee_fixed: Quantity,
         /// ppm (`10_000` = 1%); must be `< PPM_SCALE`.
-        pub fee_percent: u32,
+        pub fee_ppm: u32,
         /// Absolute expiry (`seconds == 0` → never).
         pub expires_at: TimePointSec,
         /// If false, poster must already know the next hop (lined them in any
@@ -147,8 +213,8 @@ pub mod tables {
         pub fee_fixed: Quantity,
         /// ppm (`10_000` = 1%). Buy: positive haircuts the seller, negative
         /// is a premium the buyer pays. Sell: positive is the seller's
-        /// profit, negative is a discount. `|fee_percent| < PPM_SCALE`.
-        pub fee_percent: i32,
+        /// profit, negative is a discount. `|fee_ppm| < PPM_SCALE`.
+        pub fee_ppm: i32,
         /// Face still available. 0 means spent; the row stays so it can be topped up.
         pub remaining: Quantity,
         /// Absolute expiry (`seconds == 0` → never).
@@ -278,8 +344,7 @@ pub mod tables {
         /// Tracks `limit` until depletion is first enabled, then can only decrease.
         pub remaining: Quantity,
         /// Stays true even if a limit cut makes `remaining == limit` again.
-        /// Optional for lines written before budget history was recorded.
-        pub budget_started: Option<bool>,
+        pub budget_started: bool,
     }
 
     /// Everything between two accounts in one asset: the net balance and each

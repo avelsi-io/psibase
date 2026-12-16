@@ -64,7 +64,7 @@ const zForwardOffer = z.object({
     nextHop: z.string(),
     assetId: z.number(),
     feeFixed: z.string(),
-    feePercentPpm: z.number(),
+    feePpm: z.number(),
     expiresAt: z.number(),
     isGlobal: z.boolean(),
     allowUnknown: z.boolean(),
@@ -79,7 +79,7 @@ const zClaimOffer = z.object({
     assetId: z.number(),
     side: z.number(),
     feeFixed: z.string(),
-    feePercentPpm: z.number(),
+    feePpm: z.number(),
     remaining: z.string(),
     expiresAt: z.number(),
     isGlobal: z.boolean(),
@@ -281,7 +281,7 @@ export async function fetchCreditLines(account: string): Promise<CreditLine[]> {
     return zCreditLine.array().parse(data.creditLines);
 }
 
-const forwardOfferFields = `poster nextHop assetId feeFixed feePercentPpm expiresAt isGlobal allowUnknown`;
+const forwardOfferFields = `poster nextHop assetId feeFixed feePpm expiresAt isGlobal allowUnknown`;
 
 export async function fetchObligations(account: string): Promise<Obligation[]> {
     const data = await gqlAuth<{ obligations: Obligation[] }>(
@@ -324,7 +324,7 @@ export async function fetchForwardOffers(
 export async function fetchClaimOffers(account: string): Promise<ClaimOffer[]> {
     const data = await gql<{ claimOffers: ClaimOffer[] }>(
         `{ claimOffers(poster: "${account}") {
-            poster debtor assetId side feeFixed feePercentPpm remaining expiresAt
+            poster debtor assetId side feeFixed feePpm remaining expiresAt
             isGlobal isBuy isSell
         } }`,
     );

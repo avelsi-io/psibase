@@ -155,8 +155,11 @@ function RequestForm({
             );
             try {
                 await create.mutateAsync({
-                    kind: value.kind,
-                    counterparty: account || "0",
+                    kind:
+                        value.kind === REQUEST_INVOICE
+                            ? "invoice"
+                            : "please-book",
+                    counterparty: account || undefined,
                     assetId,
                     amount: value.amount.trim(),
                     memo: value.memo.trim(),

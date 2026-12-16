@@ -60,19 +60,19 @@ function offerLive(p: ClaimOffer, nowSec: number): boolean {
 function applyTakeFee(
     amountRaw: bigint,
     feeFixedRaw: bigint,
-    feePercentPpm: number,
+    feePpm: number,
     isSell = false,
 ): bigint | null {
-    if (feePercentPpm >= PPM_SCALE || feePercentPpm <= -PPM_SCALE) {
+    if (feePpm >= PPM_SCALE || feePpm <= -PPM_SCALE) {
         return null;
     }
     const scale = BigInt(PPM_SCALE);
     if (isSell) {
-        const pay = BigInt(PPM_SCALE + feePercentPpm);
+        const pay = BigInt(PPM_SCALE + feePpm);
         const cost = (amountRaw * pay + scale - 1n) / scale + feeFixedRaw;
         return cost > 0n ? cost : null;
     }
-    const keep = BigInt(PPM_SCALE - feePercentPpm);
+    const keep = BigInt(PPM_SCALE - feePpm);
     const afterPct = (amountRaw * keep) / scale;
     if (feeFixedRaw >= afterPct) return null;
     const out = afterPct - feeFixedRaw;
@@ -213,9 +213,9 @@ function costCapacityRaw(
 function maxFaceForCost(
     capRaw: bigint,
     feeFixedRaw: bigint,
-    feePercentPpm: number,
+    feePpm: number,
 ): bigint {
-    const pay = BigInt(PPM_SCALE + feePercentPpm);
+    const pay = BigInt(PPM_SCALE + feePpm);
     if (capRaw <= feeFixedRaw || pay <= 0n) return 0n;
     return ((capRaw - feeFixedRaw) * BigInt(PPM_SCALE)) / pay;
 }
@@ -243,8 +243,8 @@ function pickOffer(
         const aSpec = !a.isGlobal && a.debtor === debtor ? 0 : 1;
         const bSpec = !b.isGlobal && b.debtor === debtor ? 0 : 1;
         if (aSpec !== bSpec) return aSpec - bSpec;
-        if (a.feePercentPpm !== b.feePercentPpm) {
-            return a.feePercentPpm - b.feePercentPpm;
+        if (a.feePpm !== b.feePpm) {
+            return a.feePpm - b.feePpm;
         }
         // feeFixed is human decimal; compare numerically via string number
         const af = Number(a.feeFixed);
@@ -422,7 +422,7 @@ export function SellClaimDialog({
                         target.precision,
                     ),
                     humanToRaw(offer.feeFixed || "0", target.precision),
-                    offer.feePercentPpm,
+                    offer.feePpm,
                 );
                 if (byCost < maxFace) maxFace = byCost;
             }
@@ -477,7 +477,7 @@ export function SellClaimDialog({
             const proceedsRaw = applyTakeFee(
                 amountRaw,
                 humanToRaw(selected.offer.feeFixed || "0", target.precision),
-                selected.offer.feePercentPpm,
+                selected.offer.feePpm,
                 takingAsk,
             );
             if (proceedsRaw === null) {
@@ -609,7 +609,7 @@ export function SellClaimDialog({
                                                 o.offer.feeFixed || "0",
                                                 precision,
                                             ),
-                                            o.offer.feePercentPpm,
+                                            o.offer.feePpm,
                                             takingAsk,
                                         );
                                         return (
@@ -647,7 +647,7 @@ export function SellClaimDialog({
                                                             fee{" "}
                                                             {(
                                                                 o.offer
-                                                                    .feePercentPpm /
+                                                                    .feePpm /
                                                                 10_000
                                                             ).toString()}
                                                             %
@@ -741,7 +741,7 @@ export function SellClaimDialog({
                                         ? applyTakeFee(
                                               amountRaw,
                                               feeFixedRaw,
-                                              selected.offer.feePercentPpm,
+                                              selected.offer.feePpm,
                                               takingAsk,
                                           )
                                         : null;

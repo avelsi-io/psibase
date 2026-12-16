@@ -67,12 +67,12 @@ If John owes Brandon $12, Brandon owes Mike $5, and Mike owes John $8, settling 
 
 ## Requests
 
-Two kinds (`st_req` / `createRequest`). Counterparty, amount, memo (80 bytes), optional expiry. Invoice `counterparty` may be `0` (anyone). Please-book requires a named party.
+Two kinds (`st_req` / `createRequest`). Counterparty, amount, memo (80 bytes), optional expiry. Invoice `counterparty` may be omitted (anyone). Please-book requires a named party.
 
 | Kind | Poster | Fulfiller | Effect |
 |------|--------|-----------|--------|
-| **Invoice** (`1`) | Payee | Anyone with a path to the poster, via `pay_inv` (`counterparty` is who was billed; `0` = open) | Walks hops backward from remaining; `max_spend` is the send budget. Does **not** shrink an existing loan to that payee. |
-| **Please-book** (`2`) | Debtor (or whoever sent value off-graph) | **Only** the named recipient (the creditor for a repayment), via `deposit` with `request_id` | Opposite claim + auto-net. The poster cannot book this themselves. |
+| **Invoice** | Payee | Anyone with a path to the poster, via `pay_inv` (`counterparty` is who was billed; omit for open) | Walks hops backward from remaining; `max_spend` is the send budget. Does **not** shrink an existing loan to that payee. |
+| **Please-book** | Debtor (or whoever sent value off-graph) | **Only** the named recipient (the creditor for a repayment), via `deposit` with `request_id` | Opposite claim + auto-net. The poster cannot book this themselves. |
 
 The protocol allows partial fulfillment (`remaining` declines). Poster can `rm_req` while still open. Activity records `request_id` and memo on create / cancel / fulfill (and on the deposit that books a please-book).
 
@@ -126,14 +126,14 @@ Forwarding lets others pay through you and can change who owes you and whom you 
 
 `RoutingPolicy` is keyed by `(account, counterparty, asset_id)`. Its optional forwarding terms and optional settlement permission are independent. Counterparty `0` is the currency default. A settlement-only row neither enables nor overrides forwarding; removing or expiring a forward leaves settlement preferences intact. The layout replaces the old `ForwardOffer` table at index 1; old rows are not compatible.
 
-Posted by the **poster** (`st_fwd_ofr` / `st_glb_fwd`): poster is an intermediate; `next_hop` is the next creditor or global. Fees are Stripe-style: `out = in × (1 − percent) − fixed`. The fee is the only price of sitting in the middle: lines carry no interest. A specific offer can be posted before that hop knows the poster; the hop still needs a line or live claim at `path_pay` time. The named next hop must exist. `allow_unknown` (checked at pay time): if off, the poster must already know the next hop (a line to them in any asset, even at 0); a hop that only unwinds a reverse claim is allowed without that. If on, anyone who lined the poster can become their creditor. `st_fwd_unk` is a flag-only update without re-posting fees.
+Posted by the **poster** (`set_forward`): poster is an intermediate; `next_hop` is the next creditor or global. Fees are Stripe-style: `out = in × (1 − percent) − fixed`. The fee is the only price of sitting in the middle: lines carry no interest. A specific offer can be posted before that hop knows the poster; the hop still needs a line or live claim at `path_pay` time. The named next hop must exist. `allow_unknown` (checked at pay time): if off, the poster must already know the next hop (a line to them in any asset, even at 0); a hop that only unwinds a reverse claim is allowed without that. If on, anyone who lined the poster can become their creditor. Replace the full offer to change `allow_unknown`.
 
 ## Claim offers
 
 One table, `side` in the primary key (`1` buy, `2` sell). Spread ppm is signed (`10_000` = 1%). **Buy:** positive haircuts the seller, negative is a premium the buyer pays. **Sell:** positive is the seller’s profit (`+10_000` = 1% over face), negative is a discount. The debtor must know the buyer (a line to them in any asset) when the take creates new exposure. New exposure requires the buyer’s credit line to the debtor and is capped like a path hop (reverse claim + headroom). That line’s depleting budget is spent only on **new_draw**; a take that only unwinds a reverse claim needs no buyer line. The offer itself has a separate face budget, spent on every take and left at 0 so it can be topped up. The line is who and how much new exposure.
 
-- **Buy** (`st_buy_clm` / `st_glb_buy`): poster’s bid. Taker calls `sell_claim`.
-- **Sell** (`st_sell_clm` / `st_glb_sell`): poster’s ask. Taker calls `buy_claim`.
+- **Buy** (`set_claim`, side `Buy`): poster’s bid. Taker calls `sell_claim`.
+- **Sell** (`set_claim`, side `Sell`): poster’s ask. Taker calls `buy_claim`.
 
 ## Transferring a claim
 
@@ -147,11 +147,11 @@ Claims are fungible: a claim on a debtor is just part of the debtor’s `Pair` b
 
 ## Currency (FX)
 
-Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which debt direction the offer applies to), fixed fee in from-asset, rate (human “to per 1 from” in the plugin), `remaining` (from-asset still accepted), expiry. That is an **offer**.
+Anyone posts `st_fx_ofr`: from-asset → to-asset, `side` (`Buy` for the creditor, `Sell` for the debtor) (which debt direction the offer applies to), fixed fee in from-asset, rate (human “to per 1 from” in the plugin), `remaining` (from-asset still accepted), expiry. That is an **offer**.
 
 `convert` is a take: sender uses the **counterparty’s** live quote, not their own. It reduces the leftover `from_asset` claim between the two and rebooks that amount in `to_asset` at that offer, auto-netting against any `to_asset` claim the other way. Neither party can re-denominate a claim at a rate they set themselves.
 
-`take_fx` takes a posted order (`poster_is_creditor` picks the row). A **buy** rebooks any from-asset the taker still owes the poster (as in `convert`), then opens both legs for the rest: the taker owes the poster the from-asset and the poster owes the taker the priced to-asset (each leg needs that party’s line as capacity, or a reverse claim to unwind). A **sell** only rebooks from-asset the poster owes the taker. A creditor-side order posted with `rebook_only` behaves like a buy that can only rebook: it refuses a take larger than what the taker owes the poster, and path pay ignores it.
+`take_fx` takes a posted order (`side` (`Buy` for the creditor, `Sell` for the debtor) picks the row). A **buy** rebooks any from-asset the taker still owes the poster (as in `convert`), then opens both legs for the rest: the taker owes the poster the from-asset and the poster owes the taker the priced to-asset (each leg needs that party’s line as capacity, or a reverse claim to unwind). A **sell** only rebooks from-asset the poster owes the taker. A creditor-side order posted with `rebook_only` behaves like a buy that can only rebook: it refuses a take larger than what the taker owes the poster, and path pay ignores it.
 
 Path pay does **not** rebook. It only uses the middle man’s quote to size the next hop.
 
@@ -186,6 +186,10 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 
 ### Actions (service)
 
+Omit `next_hop` or `debtor` for global offers. Omit `expires_at` for no expiry, and `request_id` for an unlinked deposit or payment. Explicit zero values are not substitutes for omitted arguments. Fees use `fee_ppm` (`feePpm` in GraphQL); 10,000 ppm = 1%. Claim spreads are signed.
+
+The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `removeClaimOffer`. Claim and FX sides are `buy` or `sell`, cash directions `in` or `out`, and request kinds `invoice` or `please-book`. The new action ABI and required `Line.budget_started` field require a coordinated deployment and fresh or migrated ledger data.
+
 | Action | Purpose |
 |--------|---------|
 | `st_crd_lne` | Set credit line (limit, deplete) |
@@ -193,21 +197,17 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `cr_invite` / `rm_invite` | Create / delete a Tally invite. The first accept extends a credit line (limit, deplete) to the claimee and/or books a `deposit` the inviter owes them (limit or deposit must be positive). Nothing is booked until the claim, so revoking an unclaimed invite leaves nothing to undo. The deposit nets like any other |
 | `st_bk_ath` / `rm_bk_ath` | Debtor lets a creditor `book` onto them up to `remaining` (optional expiry) |
 | `book` | Creditor books onto a debtor under their book-auth; same ledger as `deposit`, auto-nets |
-| `st_fwd_ofr` / `st_glb_fwd` | Specific / global path-forward offer (fee, expiry, `allow_unknown`) |
-| `st_fwd_unk` | Flag-only `allow_unknown` update (`next_hop` 0 = global) |
-| `rm_fwd_ofr` / `rm_glb_fwd` | Remove path-forward offer |
-| `st_netting` | Set or clear a settlement preference (`setNetting` in the plugin; empty account for currency default, `undefined` to inherit) |
+| `set_forward` | Specific / global path-forward offer (fee, expiry, `allow_unknown`) |
+| `rm_forward` | Remove path-forward offer |
+| `st_netting` | Set or clear a settlement preference (`setNetting` in the plugin; omit account for currency default, `undefined` to inherit) |
 | `settle` | Submit a sealed three-person proposal with its currency and exact reduction |
-| `st_buy_clm` / `st_glb_buy` | Specific / global buy claim offer |
-| `rm_buy_clm` / `rm_glb_buy` | Remove buy claim offer |
-| `st_sell_clm` / `st_glb_sell` | Specific / global sell claim offer |
-| `rm_sell_clm` / `rm_glb_sell` | Remove sell claim offer |
+| `set_claim` / `rm_claim` | Post / remove a buy or sell claim offer; omit debtor for global |
 | `path_pay` | Multi-hop draw (`min_return`; optional `request_id` ticks an invoice) |
 | `pay_inv` | Pay invoice: exact remaining, `max_spend` budget |
 | `st_pay_ath` / `run_pay_ath` / `rm_pay_ath` | Repeating payment: create (`max_spend` per period) / run the oldest due period / delete. The route starts and ends in the series asset; hops between may convert. A payee-run must start at the payee, an account the payer knows, or an account that owes the payer |
 | `sell_claim` | Sell a claim into a buyer’s offer |
 | `buy_claim` | Buy a claim from a seller’s offer |
-| `deposit` | Book a deposit and auto-net (`request_id` 0 or please-book) |
+| `deposit` | Book a deposit and auto-net (optional `request_id` for please-book) |
 | `st_req` / `rm_req` | Create / cancel invoice or please-book |
 | `forgive` | Creditor write-off of what a debtor owes them (one-sided) |
 | `disown` | Debtor reduces what they owe one account, to zero and no further, with an optional memo (one-sided, irreversible) |
@@ -220,7 +220,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | `tok_split_in` | Sell one token credit across 2–4 direct pools, atomically, with one minimum net Tally return |
 | `tok_sell_path` | Sell tokens into one pool and route the proceeds back to the seller |
 | `path_cash` | Path-pay that ends by selling the last hop’s Tally for tokens from their relay |
-| `st_csh_qte` / `rm_csh_qte` | Post / remove a Tally↔Tokens cash quote (`is_out` true = out). `st_csh_qte` takes `fund_tokens` for an out quote |
+| `st_csh_qte` / `rm_csh_qte` | Post / remove a Tally↔Tokens cash quote (`direction`: `In` or `Out`). `st_csh_qte` takes `fund_tokens` for an out quote |
 | `csh_wd` | Withdraw from the cash vault, Tokens sub-account `{owner}/{token_id}` on Tally. Tokens go in only through `st_csh_qte` (`fund_tokens`) and `cash_in`; there is no standalone deposit |
 | `cash_out` | Draw Tally on the cashier; tokens from their vault |
 | `cash_in` | Take tokens from the sender’s credit to Tally (`tokens.credit` first); book Tally onto the cashier; tokens go into the cashier’s vault |

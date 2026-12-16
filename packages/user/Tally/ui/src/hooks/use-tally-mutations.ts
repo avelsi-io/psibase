@@ -75,6 +75,17 @@ function useInvalidateTally() {
     };
 }
 
+type OfferSide = "buy" | "sell";
+type CashDirection = "in" | "out";
+
+// The picker and GraphQL use zero for no expiry; WIT uses none.
+function optionalExpiry(seconds?: number) {
+    if (seconds === undefined || seconds === 0) return undefined;
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > 0xffffffff)
+        throw new RangeError("Expiry must fit in unsigned 32-bit seconds");
+    return seconds;
+}
+
 async function tallyCall(method: string, params: unknown[]) {
     await supervisor.functionCall({
         service: TALLY_SERVICE,
@@ -128,13 +139,13 @@ export function useSetBookAuth() {
             creditor: string;
             assetId: number;
             remaining: string;
-            expiresAtSeconds: number;
+            expiresAtSeconds?: number;
         }) =>
             tallyCall("setBookAuth", [
                 p.creditor,
                 p.assetId,
                 p.remaining,
-                p.expiresAtSeconds,
+                optionalExpiry(p.expiresAtSeconds),
             ]),
         onSuccess: () => {
             invalidate();
@@ -187,7 +198,7 @@ export function useDeposit() {
                 p.depositor,
                 p.assetId,
                 p.amount,
-                p.requestId ?? 0,
+                p.requestId,
             ]),
         onSuccess: (_, { requestId }) => {
             invalidate();
@@ -201,12 +212,12 @@ export function useCreateRequest() {
     const invalidate = useInvalidateTally();
     return useMutation({
         mutationFn: async (p: {
-            kind: number;
-            counterparty: string;
+            kind: "invoice" | "please-book";
+            counterparty?: string;
             assetId: number;
             amount: string;
             memo: string;
-            expiresAtSeconds: number;
+            expiresAtSeconds?: number;
         }) =>
             tallyCall("createRequest", [
                 p.kind,
@@ -214,7 +225,7 @@ export function useCreateRequest() {
                 p.assetId,
                 p.amount,
                 p.memo,
-                p.expiresAtSeconds,
+                optionalExpiry(p.expiresAtSeconds),
             ]),
         onSuccess: () => {
             invalidate();
@@ -288,7 +299,7 @@ export function useSetNetting() {
     return useMutation({
         networkMode: "always",
         mutationFn: (p: {
-            counterparty: string;
+            counterparty?: string;
             assetId: number;
             allowed: boolean | undefined;
         }) => tallyCall("setNetting", [p.counterparty, p.assetId, p.allowed]),
@@ -348,7 +359,7 @@ export function usePathPay() {
                 p.route,
                 p.amount,
                 p.minReturn,
-                p.requestId ?? 0,
+                p.requestId,
             ]),
         onSuccess: () => {
             invalidate();
@@ -667,45 +678,19 @@ export function useSetForwardOffer() {
     const invalidate = useInvalidateTally();
     return useMutation({
         mutationFn: async (p: {
-            nextHop: string;
+            nextHop?: string;
             assetId: number;
             feeFixed: string;
-            feePercentPpm: number;
-            expiresAtSeconds: number;
+            feePpm: number;
+            expiresAtSeconds?: number;
             allowUnknown: boolean;
         }) => {
             await tallyCall("setForwardOffer", [
                 p.nextHop,
                 p.assetId,
                 p.feeFixed,
-                p.feePercentPpm,
-                p.expiresAtSeconds,
-                p.allowUnknown,
-            ]);
-        },
-        onSuccess: () => {
-            invalidate();
-            toast.success("Forwarding saved");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useSetGlobalForwardOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: {
-            assetId: number;
-            feeFixed: string;
-            feePercentPpm: number;
-            expiresAtSeconds: number;
-            allowUnknown: boolean;
-        }) => {
-            await tallyCall("setGlobalForwardOffer", [
-                p.assetId,
-                p.feeFixed,
-                p.feePercentPpm,
-                p.expiresAtSeconds,
+                p.feePpm,
+                optionalExpiry(p.expiresAtSeconds),
                 p.allowUnknown,
             ]);
         },
@@ -720,7 +705,7 @@ export function useSetGlobalForwardOffer() {
 export function useRemoveForwardOffer() {
     const invalidate = useInvalidateTally();
     return useMutation({
-        mutationFn: async (p: { nextHop: string; assetId: number }) =>
+        mutationFn: async (p: { nextHop?: string; assetId: number }) =>
             tallyCall("removeForwardOffer", [p.nextHop, p.assetId]),
         onSuccess: () => {
             invalidate();
@@ -730,170 +715,47 @@ export function useRemoveForwardOffer() {
     });
 }
 
-export function useRemoveGlobalForwardOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: { assetId: number }) =>
-            tallyCall("removeGlobalForwardOffer", [p.assetId]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Forwarding removed");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useSetBuyClaimOffer() {
+export function useSetClaimOffer() {
     const invalidate = useInvalidateTally();
     return useMutation({
         mutationFn: async (p: {
-            debtor: string;
+            debtor?: string;
             assetId: number;
+            side: OfferSide;
             feeFixed: string;
-            feePercentPpm: number;
+            feePpm: number;
             remaining: string;
-            expiresAtSeconds: number;
+            expiresAtSeconds?: number;
         }) =>
-            tallyCall("setBuyClaimOffer", [
+            tallyCall("setClaimOffer", [
                 p.debtor,
                 p.assetId,
+                p.side,
                 p.feeFixed,
-                p.feePercentPpm,
+                p.feePpm,
                 p.remaining,
-                p.expiresAtSeconds,
+                optionalExpiry(p.expiresAtSeconds),
             ]),
         onSuccess: () => {
             invalidate();
-            toast.success("Buy-claim offer saved");
+            toast.success("Claim offer saved");
         },
         onError: (e: Error) => toast.error(e.message),
     });
 }
 
-export function useSetGlobalBuyClaimOffer() {
+export function useRemoveClaimOffer() {
     const invalidate = useInvalidateTally();
     return useMutation({
         mutationFn: async (p: {
+            debtor?: string;
             assetId: number;
-            feeFixed: string;
-            feePercentPpm: number;
-            remaining: string;
-            expiresAtSeconds: number;
+            side: OfferSide;
         }) =>
-            tallyCall("setGlobalBuyClaimOffer", [
-                p.assetId,
-                p.feeFixed,
-                p.feePercentPpm,
-                p.remaining,
-                p.expiresAtSeconds,
-            ]),
+            tallyCall("removeClaimOffer", [p.debtor, p.assetId, p.side]),
         onSuccess: () => {
             invalidate();
-            toast.success("Global buy-claim offer saved");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useRemoveBuyClaimOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: { debtor: string; assetId: number }) =>
-            tallyCall("removeBuyClaimOffer", [p.debtor, p.assetId]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Buy-claim offer removed");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useRemoveGlobalBuyClaimOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: { assetId: number }) =>
-            tallyCall("removeGlobalBuyClaimOffer", [p.assetId]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Global buy-claim offer removed");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useSetSellClaimOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: {
-            debtor: string;
-            assetId: number;
-            feeFixed: string;
-            feePercentPpm: number;
-            remaining: string;
-            expiresAtSeconds: number;
-        }) =>
-            tallyCall("setSellClaimOffer", [
-                p.debtor,
-                p.assetId,
-                p.feeFixed,
-                p.feePercentPpm,
-                p.remaining,
-                p.expiresAtSeconds,
-            ]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Sell-claim offer saved");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useSetGlobalSellClaimOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: {
-            assetId: number;
-            feeFixed: string;
-            feePercentPpm: number;
-            remaining: string;
-            expiresAtSeconds: number;
-        }) =>
-            tallyCall("setGlobalSellClaimOffer", [
-                p.assetId,
-                p.feeFixed,
-                p.feePercentPpm,
-                p.remaining,
-                p.expiresAtSeconds,
-            ]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Global sell-claim offer saved");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useRemoveSellClaimOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: { debtor: string; assetId: number }) =>
-            tallyCall("removeSellClaimOffer", [p.debtor, p.assetId]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Sell-claim offer removed");
-        },
-        onError: (e: Error) => toast.error(e.message),
-    });
-}
-
-export function useRemoveGlobalSellClaimOffer() {
-    const invalidate = useInvalidateTally();
-    return useMutation({
-        mutationFn: async (p: { assetId: number }) =>
-            tallyCall("removeGlobalSellClaimOffer", [p.assetId]),
-        onSuccess: () => {
-            invalidate();
-            toast.success("Global sell-claim offer removed");
+            toast.success("Claim offer removed");
         },
         onError: (e: Error) => toast.error(e.message),
     });
@@ -955,14 +817,13 @@ export function useSetFxOffer() {
         mutationFn: async (p: {
             fromAsset: number;
             toAsset: number;
-            /** True when they owe you the from-asset. False when you owe them. */
-            posterIsCreditor: boolean;
+            side: OfferSide;
             feeFixed: string;
             /** Human to-asset units per 1 from-asset unit, e.g. `"0.45"`. */
             toRate: string;
             /** From-asset still accepted on this side. Saving replaces what is left. */
             remaining: string;
-            expiresAtSeconds: number;
+            expiresAtSeconds?: number;
             /**
              * Creditor side only. The offer settles debt the taker already owes
              * you. It never opens a new trade and path pay does not use it.
@@ -972,11 +833,11 @@ export function useSetFxOffer() {
             tallyCall("setFxOffer", [
                 p.fromAsset,
                 p.toAsset,
-                p.posterIsCreditor,
+                p.side,
                 p.feeFixed,
                 p.toRate,
                 p.remaining,
-                p.expiresAtSeconds,
+                optionalExpiry(p.expiresAtSeconds),
                 p.rebookOnly ?? false,
             ]),
         onSuccess: () => {
@@ -999,7 +860,7 @@ export function useSetExchangeQuotes() {
             spreadPpm: number;
             remainingA: string;
             remainingB: string;
-            expiresAtSeconds: number;
+            expiresAtSeconds?: number;
         }) =>
             tallyCall("setExchangeQuotes", [
                 p.assetA,
@@ -1008,7 +869,7 @@ export function useSetExchangeQuotes() {
                 p.spreadPpm,
                 p.remainingA,
                 p.remainingB,
-                p.expiresAtSeconds,
+                optionalExpiry(p.expiresAtSeconds),
             ]),
         onSuccess: () => {
             invalidate();
@@ -1024,12 +885,12 @@ export function useRemoveFxOffer() {
         mutationFn: async (p: {
             fromAsset: number;
             toAsset: number;
-            posterIsCreditor: boolean;
+            side: OfferSide;
         }) =>
             tallyCall("removeFxOffer", [
                 p.fromAsset,
                 p.toAsset,
-                p.posterIsCreditor,
+                p.side,
             ]),
         onSuccess: () => {
             invalidate();
@@ -1047,14 +908,14 @@ export function useRemoveFxOffers() {
             rows: {
                 fromAsset: number;
                 toAsset: number;
-                posterIsCreditor: boolean;
+                side: OfferSide;
             }[],
         ) => {
             for (const p of rows) {
                 await tallyCall("removeFxOffer", [
                     p.fromAsset,
                     p.toAsset,
-                    p.posterIsCreditor,
+                    p.side,
                 ]);
             }
         },
@@ -1079,22 +940,22 @@ export function useSetCashQuote() {
         mutationFn: async (p: {
             assetId: number;
             tokenId: number;
-            isOut: boolean;
+            direction: CashDirection;
             feeFixed: string;
             toRate: string;
             remaining: string;
-            expiresAtSeconds: number;
+            expiresAtSeconds?: number;
             fundTokens: string;
         }) => {
             const post = () =>
                 tallyCall("setCashQuote", [
                     p.assetId,
                     p.tokenId,
-                    p.isOut,
+                    p.direction,
                     p.feeFixed,
                     p.toRate,
                     p.remaining,
-                    p.expiresAtSeconds,
+                    optionalExpiry(p.expiresAtSeconds),
                     p.fundTokens,
                 ]);
             if (!isPositive(p.fundTokens)) return post();
@@ -1122,8 +983,8 @@ export function useRemoveCashQuote() {
         mutationFn: async (p: {
             assetId: number;
             tokenId: number;
-            isOut: boolean;
-        }) => tallyCall("removeCashQuote", [p.assetId, p.tokenId, p.isOut]),
+            direction: CashDirection;
+        }) => tallyCall("removeCashQuote", [p.assetId, p.tokenId, p.direction]),
         onSuccess: () => {
             invalidate();
             toast.success("Rate removed");
@@ -1377,7 +1238,7 @@ export function useTakeFx() {
             poster: string;
             fromAsset: number;
             toAsset: number;
-            posterIsCreditor: boolean;
+            side: OfferSide;
             amountFrom: string;
             /** Signed human to-asset. Positive floors a receipt. Negative caps a debt. */
             toBound: string;
@@ -1386,7 +1247,7 @@ export function useTakeFx() {
                 p.poster,
                 p.fromAsset,
                 p.toAsset,
-                p.posterIsCreditor,
+                p.side,
                 p.amountFrom,
                 p.toBound,
             ]),

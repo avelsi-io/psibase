@@ -142,13 +142,9 @@ pub(super) fn checked_pool_fee(fee_ppm: u32) -> u32 {
 }
 
 /// Same-asset hop fee (Stripe-style): percent of gross, then fixed.
-pub(crate) fn apply_hop_fee(
-    amount_in: Quantity,
-    fee_fixed: Quantity,
-    fee_percent_ppm: u32,
-) -> Quantity {
-    assert!(fee_percent_ppm < PPM_SCALE, "hop fee must be under 100%");
-    apply_spread(amount_in, fee_fixed, fee_percent_ppm as i32)
+pub(crate) fn apply_hop_fee(amount_in: Quantity, fee_fixed: Quantity, fee_ppm: u32) -> Quantity {
+    assert!(fee_ppm < PPM_SCALE, "hop fee must be under 100%");
+    apply_spread(amount_in, fee_fixed, fee_ppm as i32)
 }
 
 /// Claim-sale spread: `out = in * (1 - spread_ppm) - fee_fixed`.
@@ -166,16 +162,12 @@ pub(crate) fn apply_spread(amount_in: Quantity, fee_fixed: Quantity, spread_ppm:
 }
 
 /// Smallest `in` such that [`apply_hop_fee`] ≥ `amount_out`.
-pub(crate) fn invert_hop_fee(
-    amount_out: Quantity,
-    fee_fixed: Quantity,
-    fee_percent_ppm: u32,
-) -> Quantity {
-    crate::math::try_invert_hop_fee(amount_out.value, fee_fixed.value, fee_percent_ppm)
+pub(crate) fn invert_hop_fee(amount_out: Quantity, fee_fixed: Quantity, fee_ppm: u32) -> Quantity {
+    crate::math::try_invert_hop_fee(amount_out.value, fee_fixed.value, fee_ppm)
         .map(Quantity::new)
         .unwrap_or_else(|| {
             assert!(amount_out.value > 0, "invert hop output must be positive");
-            assert!(fee_percent_ppm < PPM_SCALE, "hop fee must be under 100%");
+            assert!(fee_ppm < PPM_SCALE, "hop fee must be under 100%");
             panic!("invert hop overflow")
         })
 }

@@ -346,7 +346,7 @@ export function TakeTradeDialog({
                         poster,
                         fromAsset: policy.fromAsset,
                         toAsset: policy.toAsset,
-                        posterIsCreditor: policy.posterIsCreditor,
+                        side: policy.posterIsCreditor ? "buy" : "sell",
                         amountFrom: amount,
                         toBound: rawToFixed(received, toPrec),
                     },

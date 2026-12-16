@@ -204,7 +204,7 @@ mod service {
         let fee = TokenRelay::live_forward(relay.owner, relay.asset_id)
             .map(|f| split::Fee {
                 fixed: f.fee_fixed.value,
-                ppm: f.fee_percent,
+                ppm: f.fee_ppm,
             })
             .unwrap_or_default();
         split::Pool {
@@ -411,7 +411,7 @@ mod service {
         nextHop: AccountNumber,
         assetId: u16,
         feeFixed: Decimal,
-        feePercentPpm: u32,
+        feePpm: u32,
         expiresAt: i64,
         isGlobal: bool,
         allowUnknown: bool,
@@ -425,7 +425,7 @@ mod service {
                 nextHop: policy.counterparty,
                 assetId: policy.asset_id,
                 feeFixed: Decimal::new(offer.fee_fixed, asset_precision(policy.asset_id)),
-                feePercentPpm: offer.fee_percent,
+                feePpm: offer.fee_ppm,
                 expiresAt: time_sec(offer.expires_at),
                 isGlobal: policy.counterparty == GLOBAL,
                 allowUnknown: offer.allow_unknown,
@@ -442,7 +442,7 @@ mod service {
         /// `1` buy, `2` sell.
         side: u8,
         feeFixed: Decimal,
-        feePercentPpm: i32,
+        feePpm: i32,
         /// Face still available.
         remaining: Decimal,
         expiresAt: i64,
@@ -459,7 +459,7 @@ mod service {
                 assetId: p.asset_id,
                 side: p.side,
                 feeFixed: Decimal::new(p.fee_fixed, asset_precision(p.asset_id)),
-                feePercentPpm: p.fee_percent,
+                feePpm: p.fee_ppm,
                 remaining: Decimal::new(p.remaining, asset_precision(p.asset_id)),
                 expiresAt: time_sec(p.expires_at),
                 isGlobal: p.is_global(),
@@ -2111,7 +2111,7 @@ mod service {
                 debtor: r.poster,
                 asset_id: r.assetId,
                 hop_fee_fixed: raw_qty(&r.feeFixed),
-                hop_fee_percent_ppm: r.feePercentPpm,
+                hop_fee_ppm: r.feePpm,
                 expires_at: r.expiresAt,
                 allow_unknown: r.allowUnknown,
             })

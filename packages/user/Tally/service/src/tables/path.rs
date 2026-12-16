@@ -63,7 +63,7 @@ fn read_path(hops: &[PathHop], now: i64) -> Result<ReadPath, &'static str> {
         read.terms.hops.push(Hop {
             swap,
             fee_fixed: forward.fee_fixed.value,
-            fee_ppm: forward.fee_percent,
+            fee_ppm: forward.fee_ppm,
         });
         read.forwards.push(forward);
         read.orders.push(order);

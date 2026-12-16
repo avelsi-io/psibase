@@ -290,10 +290,10 @@ Counterparty, amount, memo (80 bytes), optional expiry. The protocol allows part
 
 | Kind | Poster | Who fulfills | Effect |
 |------|--------|----------------|--------|
-| **Invoice** (`1`) | Payee | Anyone with a path to the poster (`pay_inv`). `counterparty` is who was billed; `0` = anyone | Last hop must be the poster. Does not shrink a prior loan to that payee. |
-| **Please-book** (`2`) | Person who sent value off-graph | **Only** the named recipient (the creditor for a repayment), via `deposit` | Opposite claim + auto-net. The poster cannot book this themselves. |
+| **Invoice** | Payee | Anyone with a path to the poster (`pay_inv`). `counterparty` is who was billed; omit for anyone | Last hop must be the poster. Does not shrink a prior loan to that payee. |
+| **Please-book** | Person who sent value off-graph | **Only** the named recipient (the creditor for a repayment), via `deposit` | Opposite claim + auto-net. The poster cannot book this themselves. |
 
-Invoice `counterparty` may be 0. Please-book requires a named, existing account.
+Invoice `counterparty` may be omitted. Please-book requires a named, existing account.
 
 ---
 
@@ -320,7 +320,7 @@ When the take creates new exposure, the **debtor must know the buyer** (a line t
 
 ## Currency (FX)
 
-Anyone posts `st_fx_ofr`: from-asset → to-asset, `poster_is_creditor` (which debt direction the offer applies to), fixed fee in from-asset, `fx_rate` (`RATE_SCALE` fixed-point, `1_000_000` = 1:1), `remaining` (from-asset still accepted), expiry.
+Anyone posts `st_fx_ofr`: from-asset → to-asset, `side` (`Buy` for the creditor, `Sell` for the debtor) (which debt direction the offer applies to), fixed fee in from-asset, `fx_rate` (`RATE_SCALE` fixed-point, `1_000_000` = 1:1), `remaining` (from-asset still accepted), expiry.
 
 `to = (from − fee_fixed) × fx_rate / RATE_SCALE`. On `convert` the fee is added to the from-asset instead when the poster is the creditor (they are owed that asset); path pay always subtracts it. The poster keeps the rounding: a rebooked debt the taker owes rounds up, and an amount the poster owes rounds down, so splitting a convert into small pieces saves nothing.
 
@@ -376,10 +376,10 @@ Tally claims stay claims. Tokens stay Tokens. A **cash quote** is the edge: the 
 
 `to = (from − fee_fixed) × fx_rate / RATE_SCALE`.
 
-| `is_out` | From | To | Take |
+| `direction` | From | To | Take |
 |----------|------|-----|------|
-| true | Tally | tokens | `cash_out`: draw on the poster’s line, receive tokens from their vault |
-| false | tokens | Tally | `cash_in`: send tokens into the poster’s vault, book a deposit onto the poster |
+| Out | Tally | tokens | `cash_out`: draw on the poster’s line, receive tokens from their vault |
+| In | tokens | Tally | `cash_in`: send tokens into the poster’s vault, book a deposit onto the poster |
 
 Inventory is Tally’s Tokens sub-account `{account}/{token_id}`, the cash vault. There is no standalone deposit: tokens only enter a vault inside an action that needs them, from a `tokens.credit` to Tally made first. `st_csh_qte` on an out quote takes `fund_tokens` into the poster’s vault (zero adds none, and posting again tops it up). `cash_in` takes the taker’s tokens from their credit and `toSub`s them into the cashier’s vault, the same bucket `cash_out` spends. `csh_wd` is `fromSub` back to you. Tally keeps a small index of which tokens each vault holds (`VaultTokenTab`), because the Tokens tables are not Tally’s to read.
 

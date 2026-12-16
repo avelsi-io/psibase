@@ -9,14 +9,8 @@ import {
 } from "@/components/form-fields";
 import { useBuyClaimOffers } from "@/hooks/use-tally-data";
 import {
-    useRemoveGlobalBuyClaimOffer,
-    useRemoveBuyClaimOffer,
-    useSetGlobalBuyClaimOffer,
-    useSetBuyClaimOffer,
-    useRemoveGlobalSellClaimOffer,
-    useRemoveSellClaimOffer,
-    useSetGlobalSellClaimOffer,
-    useSetSellClaimOffer,
+    useRemoveClaimOffer,
+    useSetClaimOffer,
 } from "@/hooks/use-tally-mutations";
 import { amountPlaceholder, displayAmount } from "@/lib/amount";
 import {
@@ -75,7 +69,7 @@ function feesFromOffer(p: BuyClaimOffer): FeeFields {
     return {
         assetId: p.assetId,
         feeFixed: displayAmount(p.feeFixed),
-        feePct: ppmToPercentInput(p.feePercentPpm),
+        feePct: ppmToPercentInput(p.feePpm),
         remaining: displayAmount(p.remaining),
         expiresAtSeconds: p.expiresAt,
     };
@@ -99,25 +93,16 @@ export function BuyClaimOfferDialog({
 }) {
     const debtor = prefill?.debtor?.trim() ?? "";
     const isSpecific = !!debtor;
-    const isSell = prefill?.side === "sell";
+    const side = prefill?.side ?? "buy";
+    const isSell = side === "sell";
     const { data: user } = useCurrentUser();
     const you = user?.trim() || "you";
 
     const { data: allOffers = [], isSuccess: offersReady } =
         useBuyClaimOffers();
     const offers = allOffers.filter((o) => (isSell ? o.isSell : o.isBuy));
-    const setGlobalBuy = useSetGlobalBuyClaimOffer();
-    const setSpecificBuy = useSetBuyClaimOffer();
-    const removeGlobalBuy = useRemoveGlobalBuyClaimOffer();
-    const removeSpecificBuy = useRemoveBuyClaimOffer();
-    const setGlobalSell = useSetGlobalSellClaimOffer();
-    const setSpecificSell = useSetSellClaimOffer();
-    const removeGlobalSell = useRemoveGlobalSellClaimOffer();
-    const removeSpecificSell = useRemoveSellClaimOffer();
-    const setGlobal = isSell ? setGlobalSell : setGlobalBuy;
-    const setSpecific = isSell ? setSpecificSell : setSpecificBuy;
-    const removeGlobal = isSell ? removeGlobalSell : removeGlobalBuy;
-    const removeSpecific = isSell ? removeSpecificSell : removeSpecificBuy;
+    const setOffer = useSetClaimOffer();
+    const removeOffer = useRemoveClaimOffer();
 
     const precisionOf = (id: number) =>
         assets.find((a) => a.id === id)?.precision ?? 0;
@@ -162,9 +147,10 @@ export function BuyClaimOfferDialog({
     }, [isSpecific, prefill?.assetId, liveGlobalByAsset]);
 
     const payload = (value: FeeFields) => ({
+        side,
         assetId: value.assetId!,
         feeFixed: value.feeFixed.trim(),
-        feePercentPpm: signedPercentStringToPpm(value.feePct, MAX_HOP_FEE_PPM),
+        feePpm: signedPercentStringToPpm(value.feePct, MAX_HOP_FEE_PPM),
         remaining: value.remaining.trim(),
         expiresAtSeconds: value.expiresAtSeconds,
     });
@@ -179,8 +165,8 @@ export function BuyClaimOfferDialog({
             if (assetId === undefined) return;
             if (!value.enabled) {
                 await new Promise<void>((resolve, reject) => {
-                    removeGlobal.mutate(
-                        { assetId },
+                    removeOffer.mutate(
+                        { assetId, side },
                         {
                             onSuccess: () => {
                                 onOpenChange(false);
@@ -193,7 +179,7 @@ export function BuyClaimOfferDialog({
                 return;
             }
             await new Promise<void>((resolve, reject) => {
-                setGlobal.mutate(payload({ ...value, assetId }), {
+                setOffer.mutate(payload({ ...value, assetId }), {
                     onSuccess: () => {
                         onOpenChange(false);
                         resolve();
@@ -214,8 +200,8 @@ export function BuyClaimOfferDialog({
             if (assetId === undefined) return;
             if (!value.enabled) {
                 await new Promise<void>((resolve, reject) => {
-                    removeSpecific.mutate(
-                        { debtor, assetId },
+                    removeOffer.mutate(
+                        { debtor, assetId, side },
                         {
                             onSuccess: () => {
                                 onOpenChange(false);
@@ -228,7 +214,7 @@ export function BuyClaimOfferDialog({
                 return;
             }
             await new Promise<void>((resolve, reject) => {
-                setSpecific.mutate(
+                setOffer.mutate(
                     { debtor, ...payload({ ...value, assetId }) },
                     {
                         onSuccess: () => {
@@ -410,7 +396,7 @@ export function BuyClaimOfferDialog({
     };
 
     if (isSpecific) {
-        const pending = setSpecific.isPending || removeSpecific.isPending;
+        const pending = setOffer.isPending || removeOffer.isPending;
         return (
             <Dialog open={open} onOpenChange={onOpenChange}>
                 <DialogContent className="sm:max-w-lg">
@@ -444,8 +430,8 @@ export function BuyClaimOfferDialog({
                                     prefill?.assetId ??
                                     specificForm.state.values.assetId;
                                 if (assetId === undefined || !debtor) return;
-                                removeSpecific.mutate(
-                                    { debtor, assetId },
+                                removeOffer.mutate(
+                                    { debtor, assetId, side },
                                     {
                                         onSuccess: () => onOpenChange(false),
                                     },
@@ -538,7 +524,7 @@ export function BuyClaimOfferDialog({
         );
     }
 
-    const globalPending = setGlobal.isPending || removeGlobal.isPending;
+    const globalPending = setOffer.isPending || removeOffer.isPending;
     const lockedSymbol =
         prefill?.assetId !== undefined
             ? assets
@@ -590,8 +576,8 @@ export function BuyClaimOfferDialog({
                                 globalForm.state.values.assetId ??
                                 prefill?.assetId;
                             if (assetId === undefined) return;
-                            removeGlobal.mutate(
-                                { assetId },
+                            removeOffer.mutate(
+                                { assetId, side },
                                 { onSuccess: () => onOpenChange(false) },
                             );
                             return;

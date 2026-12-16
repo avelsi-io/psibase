@@ -62,8 +62,10 @@ export function SettlementSettings({
     const people = specific ? [specific.account] : [...exceptions.keys()];
     const busy = save.isPending || settings.fetchStatus !== "idle";
 
-    const update = (counterparty: string, allowed: boolean | undefined) =>
-        save.mutate({ counterparty, assetId, allowed });
+    const update = (
+        counterparty: string | undefined,
+        allowed: boolean | undefined,
+    ) => save.mutate({ counterparty, assetId, allowed });
 
     const renderChoice = (account: string) => {
         const name = label(account);
@@ -169,7 +171,7 @@ export function SettlementSettings({
                                 checked={defaultOn}
                                 disabled={busy}
                                 onCheckedChange={(allowed) =>
-                                    update("", allowed)
+                                    update(undefined, allowed)
                                 }
                             />
                         </Label>

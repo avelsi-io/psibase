@@ -19,9 +19,7 @@ import { QueryError } from "@/components/query-error";
 import { useForwardOffers } from "@/hooks/use-tally-data";
 import {
     useRemoveForwardOffer,
-    useRemoveGlobalForwardOffer,
     useSetForwardOffer,
-    useSetGlobalForwardOffer,
 } from "@/hooks/use-tally-mutations";
 import {
     MAX_HOP_FEE_PERCENT,
@@ -99,10 +97,8 @@ function ForwardingForm({
     onClose: () => void;
 }) {
     const { data: user } = useCurrentUser();
-    const setGlobal = useSetGlobalForwardOffer();
-    const setSpecific = useSetForwardOffer();
-    const removeGlobal = useRemoveGlobalForwardOffer();
-    const removeSpecific = useRemoveForwardOffer();
+    const setOffer = useSetForwardOffer();
+    const removeOffer = useRemoveForwardOffer();
     const { id: assetId, symbol, precision } = asset;
     // Snapshot the terms once so a background refetch can't overwrite a draft.
     const [initial] = useState(() => {
@@ -121,7 +117,7 @@ function ForwardingForm({
             defaultOn: !!global,
             values: {
                 fixed: terms?.feeFixed ?? "0",
-                percent: ppmToPercentInput(terms?.feePercentPpm ?? 0),
+                percent: ppmToPercentInput(terms?.feePpm ?? 0),
                 expiresAtSeconds: terms?.expiresAt ?? 0,
                 allowUnknown: terms?.allowUnknown ?? false,
             },
@@ -129,30 +125,21 @@ function ForwardingForm({
     });
     const [enabled, setEnabled] = useState(initial.enabled);
     const canSave = enabled || initial.enabled;
-    const pending =
-        setGlobal.isPending ||
-        setSpecific.isPending ||
-        removeGlobal.isPending ||
-        removeSpecific.isPending;
+    const pending = setOffer.isPending || removeOffer.isPending;
     const form = useAppForm({
         defaultValues: initial.values,
         onSubmit: async ({ value }) => {
             const terms = {
                 assetId,
                 feeFixed: value.fixed.trim(),
-                feePercentPpm: percentStringToPpm(
-                    value.percent,
-                    MAX_HOP_FEE_PPM,
-                ),
+                feePpm: percentStringToPpm(value.percent, MAX_HOP_FEE_PPM),
                 expiresAtSeconds: value.expiresAtSeconds,
                 allowUnknown: value.allowUnknown,
             };
-            if (nextHop)
-                setSpecific.mutate(
-                    { nextHop, ...terms },
-                    { onSuccess: onClose },
-                );
-            else setGlobal.mutate(terms, { onSuccess: onClose });
+            setOffer.mutate(
+                { nextHop: nextHop || undefined, ...terms },
+                { onSuccess: onClose },
+            );
         },
     });
     const values = useStore(form.store, (s) => s.values);
@@ -167,16 +154,10 @@ function ForwardingForm({
                 if (pending || e.target !== e.currentTarget) return;
                 if (enabled) void form.handleSubmit();
                 else if (initial.enabled) {
-                    if (nextHop)
-                        removeSpecific.mutate(
-                            { nextHop, assetId },
-                            { onSuccess: onClose },
-                        );
-                    else
-                        removeGlobal.mutate(
-                            { assetId },
-                            { onSuccess: onClose },
-                        );
+                    removeOffer.mutate(
+                        { nextHop: nextHop || undefined, assetId },
+                        { onSuccess: onClose },
+                    );
                 }
             }}
         >

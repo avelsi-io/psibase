@@ -94,7 +94,7 @@ export function TokenOrderForm({
                 await setCash.mutateAsync({
                     assetId: value.assetId,
                     tokenId: token,
-                    isOut: true,
+                    direction: "out",
                     feeFixed: fee,
                     toRate: value.price.trim(),
                     remaining: value.quantity.trim(),
@@ -126,7 +126,7 @@ export function TokenOrderForm({
             await setCash.mutateAsync({
                 assetId: value.assetId,
                 tokenId: token,
-                isOut: false,
+                direction: "in",
                 feeFixed: feeTokens,
                 toRate: rate,
                 remaining,

@@ -18,20 +18,15 @@ fn to_i64(amount: u64) -> i64 {
 
 impl Line {
     fn with_terms(self, limit: Quantity, deplete_on_debit: bool) -> Self {
-        // Legacy lines have only the current mode and amounts to go on.
-        // Preserve that evidence before a limit cut can erase it.
-        let started = self
-            .budget_started
-            .unwrap_or(self.deplete_on_debit || self.remaining != self.limit);
         Self {
             limit,
             deplete_on_debit,
-            remaining: if started {
+            remaining: if self.budget_started {
                 self.remaining.min(limit)
             } else {
                 limit
             },
-            budget_started: Some(started || deplete_on_debit),
+            budget_started: self.budget_started || deplete_on_debit,
         }
     }
 }
@@ -305,31 +300,13 @@ impl Pair {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use psibase::fracpack::{Pack, Unpack};
-
-    #[derive(psibase::Pack)]
-    struct LegacyLine {
-        limit: Quantity,
-        deplete_on_debit: bool,
-        remaining: Quantity,
-    }
 
     #[test]
-    fn legacy_lines_keep_their_budget_on_the_first_edit() {
-        let legacy = |deplete_on_debit, remaining| {
-            let bytes = LegacyLine {
-                limit: 100.into(),
-                deplete_on_debit,
-                remaining: Quantity::new(remaining),
-            }
-            .packed();
-            Line::unpacked(&bytes).unwrap()
-        };
-        let enable = |line: Line| line.with_terms(200.into(), true).remaining.value;
-        assert_eq!(enable(legacy(false, 100)), 200);
-        assert_eq!(enable(legacy(true, 100)), 100);
-        assert_eq!(enable(legacy(false, 0)), 0);
-        let reduced = legacy(false, 40).with_terms(40.into(), false);
-        assert_eq!(enable(reduced), 40);
+    fn a_limit_cut_does_not_reset_budget_history() {
+        let line = Line::default().with_terms(100.into(), false);
+        let line = line.with_terms(200.into(), true);
+        assert_eq!(line.remaining.value, 200);
+        let paused = line.with_terms(40.into(), false);
+        assert_eq!(paused.with_terms(200.into(), true).remaining.value, 40);
     }
 }

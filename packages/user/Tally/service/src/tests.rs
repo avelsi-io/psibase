@@ -3,9 +3,9 @@
 #[cfg(test)]
 mod tests {
     use crate::tables::{
-        Asset, BookAuth, CashQuote, ClaimOffer, FxOffer, InitTable, Pair, PairTable, PathHop,
-        PayAuth, PayAuthTab, PayRequest, TallyInvite, TallyInviteTable, TallyRelay, TokenRelay,
-        TokenSellLeg, PPM_SCALE, RATE_SCALE,
+        Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, FxOffer, FxSide,
+        InitTable, Pair, PairTable, PathHop, PayAuth, PayAuthTab, PayRequest, RequestKind,
+        TallyInvite, TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
     };
     use crate::Wrapper;
     use psibase::fracpack::Pack;
@@ -303,7 +303,7 @@ mod tests {
             route,
             Quantity::new(amount),
             Quantity::new(min_return),
-            0,
+            None,
         );
         pushed
             .trace
@@ -445,7 +445,7 @@ mod tests {
             .get()
             .unwrap();
         Wrapper::push_from(chain, alice)
-            .st_glb_fwd(usd, Quantity::new(0), 10_000, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 10_000, None, true)
             .get()
             .unwrap();
         (alice, gary, carol, usd)
@@ -539,7 +539,7 @@ mod tests {
                 seal(&chain, carol, vec![hop(gary, usd)], Quantity::new(10)),
                 Quantity::new(10),
                 Quantity::new(0),
-                0,
+                None,
             )
             .get()?;
         let owed = tally_gql_as(
@@ -650,7 +650,7 @@ mod tests {
             .get()
             .unwrap();
         Wrapper::push_from(chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()
             .unwrap();
         ensure_route_key(chain);
@@ -670,7 +670,7 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, alice)
-            .path_pay(route, Quantity::new(amount_in), Quantity::new(490), 0)
+            .path_pay(route, Quantity::new(amount_in), Quantity::new(490), None)
             .get()?;
         assert_eq!(exp(&chain, gary, alice, usd), amount_in);
         assert_eq!(exp(&chain, steve, gary, usd), amount_out);
@@ -688,7 +688,7 @@ mod tests {
 
         // Gary raises his fee from 2% to 10% after the quote.
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         let err = pay_error(&chain, alice, route.clone(), amount_in, 0);
         assert!(err.contains("path price changed since the quote"), "{err}");
@@ -697,10 +697,10 @@ mod tests {
 
         // Put the fee back and the same quote runs.
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .path_pay(route, Quantity::new(amount_in), Quantity::new(0), 0)
+            .path_pay(route, Quantity::new(amount_in), Quantity::new(0), None)
             .get()?;
         assert_eq!(exp(&chain, gary, alice, usd), amount_in);
         Ok(())
@@ -750,7 +750,7 @@ mod tests {
                 seal_amounts([500, 490]),
                 Quantity::new(500),
                 Quantity::new(0),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 490);
@@ -845,11 +845,11 @@ mod tests {
             .get()
             .unwrap();
         Wrapper::push_from(chain, john)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()
             .unwrap();
         Wrapper::push_from(chain, mike)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE / 100, None, true)
             .get()
             .unwrap();
         post_fx(chain, john, aud, usd, 65);
@@ -870,11 +870,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(10),
                 RATE_SCALE * percent / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()
@@ -904,7 +904,7 @@ mod tests {
                 q.route,
                 Quantity::new(q.amount_in),
                 Quantity::new(q.min_return),
-                0,
+                None,
             )
             .get()?;
 
@@ -950,7 +950,7 @@ mod tests {
                 q.route,
                 Quantity::new(10_000),
                 Quantity::new(q.min_return),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, n.john, n.isabelle, n.aud), 10_000);
@@ -989,7 +989,7 @@ mod tests {
                 fresh.route,
                 Quantity::new(fresh.amount_in),
                 Quantity::new(fresh.min_return),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, n.john, n.isabelle, n.aud), fresh.amount_in);
@@ -1018,7 +1018,7 @@ mod tests {
                 first.route,
                 Quantity::new(first.amount_in),
                 Quantity::new(first.min_return),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, net.brandon, net.bob, net.usd), first.amount_in);
@@ -1041,7 +1041,7 @@ mod tests {
                 third.route,
                 Quantity::new(third.amount_in),
                 Quantity::new(third.min_return),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(
@@ -1079,11 +1079,11 @@ mod tests {
         forward_any(chain, john, aud);
         // John owes Zac 50 AUD, and Zac owes John 40 USD.
         Wrapper::push_from(chain, john)
-            .deposit(zac, aud, Quantity::new(500_000), 0)
+            .deposit(zac, aud, Quantity::new(500_000), None)
             .get()
             .unwrap();
         Wrapper::push_from(chain, zac)
-            .deposit(john, usd, Quantity::new(400_000), 0)
+            .deposit(john, usd, Quantity::new(400_000), None)
             .get()
             .unwrap();
         ensure_route_key(chain);
@@ -1144,7 +1144,7 @@ mod tests {
                 leg.route,
                 Quantity::new(leg.amount_in),
                 Quantity::new(leg.min_return),
-                0,
+                None,
             ));
         }
         chain.fill_tapos(&mut tx, 2);
@@ -1288,12 +1288,12 @@ mod tests {
         let (alice, gary, steve, usd) = quoted_net(&chain);
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                alice,
+                RequestKind::Invoice(()),
+                Some(alice),
                 usd,
                 Quantity::new(400),
                 "lunch".into(),
-                never(),
+                None,
             )
             .get()?;
         let q = quote_between(&chain, alice, alice, steve, (usd, usd), 400, true);
@@ -1311,7 +1311,7 @@ mod tests {
         // Gary raises his fee. A generous budget would absorb it. The price
         // check does not.
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         let moved = Wrapper::push_from(&chain, alice)
             .pay_inv(q.route.clone(), Quantity::new(q.amount_in * 2), id)
@@ -1326,7 +1326,7 @@ mod tests {
         assert!(PayRequest::get(id).is_some());
 
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
             .pay_inv(q.route, Quantity::new(q.amount_in), id)
@@ -1355,7 +1355,7 @@ mod tests {
         assert_eq!(q.amount_in, 400);
 
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         let moved = Wrapper::push_from(&chain, steve)
             .run_pay_ath(id, q.route.clone())
@@ -1371,7 +1371,7 @@ mod tests {
         assert_eq!(exp(&chain, gary, alice, usd), 0);
 
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, steve)
             .run_pay_ath(id, q.route)
@@ -1406,7 +1406,14 @@ mod tests {
             .get()
             .unwrap();
         Wrapper::push_from(chain, carol)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 60 / 100, never(), true)
+            .set_forward(
+                None,
+                usd,
+                Quantity::new(0),
+                PPM_SCALE * 60 / 100,
+                None,
+                true,
+            )
             .get()
             .unwrap();
         (alice, gary, steve, carol, usd)
@@ -1481,7 +1488,7 @@ mod tests {
         // create one. With no line from Alice, the payee cannot start her
         // payment at Carol.
         Wrapper::push_from(&chain, alice)
-            .deposit(carol, usd, Quantity::new(50), 0)
+            .deposit(carol, usd, Quantity::new(50), None)
             .get()?;
         assert_eq!(exp(&chain, carol, alice, usd), 50);
         let run = Wrapper::push_from(&chain, steve).run_pay_ath(
@@ -1505,7 +1512,7 @@ mod tests {
         // Gary owes Alice more than a period costs, so the draw only cancels
         // his debt. Alice never lined Gary and creates no new debt.
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, steve)
             .run_pay_ath(
@@ -1593,7 +1600,14 @@ mod tests {
             .st_crd_lne(carol, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, carol)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 58 / 100, never(), true)
+            .set_forward(
+                None,
+                usd,
+                Quantity::new(0),
+                PPM_SCALE * 58 / 100,
+                None,
+                true,
+            )
             .get()?;
         let start = chain_seconds(&chain);
         let id = schedule(&chain, alice, steve, usd, 400, 1_000, 100, start, 0);
@@ -1694,22 +1708,22 @@ mod tests {
                 .st_fx_ofr(
                     from,
                     to,
-                    true,
+                    FxSide::Buy(()),
                     Quantity::new(0),
                     RATE_SCALE,
                     Quantity::new(u64::MAX),
-                    never(),
+                    None,
                     false,
                 )
                 .get()
                 .unwrap();
         }
         Wrapper::push_from(chain, gary)
-            .st_glb_fwd(eur, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, eur, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()
             .unwrap();
         Wrapper::push_from(chain, hans)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()
             .unwrap();
         ensure_route_key(chain);
@@ -1820,7 +1834,7 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -1828,7 +1842,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, usd), hop(steve, usd)], amount),
                 amount,
                 Quantity::new(490),
-                0,
+                None,
             )
             .get()?;
 
@@ -1858,7 +1872,7 @@ mod tests {
         let leftover = Quantity::new(chores.value - popper.value);
 
         Wrapper::push_from(&chain, bandit)
-            .deposit(bluey, aud, chores, 0)
+            .deposit(bluey, aud, chores, None)
             .get()?;
         assert_eq!(exp(&chain, bluey, bandit, aud), chores.value);
 
@@ -1873,11 +1887,11 @@ mod tests {
 
         // Bandit allows forwarding to his children, free of charge.
         Wrapper::push_from(&chain, bandit)
-            .st_fwd_ofr(bingo, aud, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(bingo), aud, Quantity::new(0), 0, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, bandit)
-            .st_fwd_ofr(bluey, aud, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(bluey), aud, Quantity::new(0), 0, None, true)
             .get()?;
 
         assert!(Wrapper::push_from(&chain, bluey)
@@ -1885,7 +1899,7 @@ mod tests {
                 seal(&chain, bluey, vec![hop(bingo, aud)], popper),
                 popper,
                 popper,
-                0
+                None
             )
             .get()
             .is_err());
@@ -1900,7 +1914,7 @@ mod tests {
                 ),
                 popper,
                 popper,
-                0,
+                None,
             )
             .get()?;
 
@@ -1920,7 +1934,7 @@ mod tests {
                 ),
                 Quantity::new(leftover.value + 1),
                 Quantity::new(leftover.value + 1),
-                0,
+                None
             )
             .get()
             .is_err());
@@ -1935,7 +1949,7 @@ mod tests {
                 ),
                 leftover,
                 leftover,
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bluey, bandit, aud), 0);
@@ -1969,17 +1983,17 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         // Gary routes same-asset USD to Steve (no fee).
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -1992,7 +2006,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(700),
-                0,
+                None,
             )
             .get()?;
 
@@ -2051,26 +2065,26 @@ mod tests {
         // --- Routing (same-asset fees) ---
         // Mitchell → John, AUD, 5% hop fee
         Wrapper::push_from(&chain, mitchell)
-            .st_glb_fwd(aud, Quantity::new(0), PPM_SCALE * 5 / 100, never(), true)
+            .set_forward(None, aud, Quantity::new(0), PPM_SCALE * 5 / 100, None, true)
             .get()?;
         // John → Mike, USD (after convert), no fee
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         // Mike → Brandon, USD, 1% hop fee
         Wrapper::push_from(&chain, mike)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 1 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 1 / 100, None, true)
             .get()?;
         // John (AUD creditor / middle man into USD) posts AUD→USD at 0.65
         Wrapper::push_from(&chain, john)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 65 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -2097,7 +2111,7 @@ mod tests {
                 ),
                 amount_aud,
                 min_brandon,
-                0,
+                None,
             )
             .get()?;
 
@@ -2158,24 +2172,24 @@ mod tests {
         let aud = Asset::get_by_symbol_assert(account!("aud")).id;
 
         Wrapper::push_from(&chain, cafe)
-            .deposit(john, aud, 100_0000.into(), 0)
+            .deposit(john, aud, 100_0000.into(), None)
             .get()?;
 
         Wrapper::push_from(&chain, john)
             .st_crd_lne(mitchell, aud, 10_0000.into(), false)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_fwd_ofr(cafe, aud, 0.into(), PPM_SCALE / 100, never(), false)
+            .set_forward(Some(cafe), aud, 0.into(), PPM_SCALE / 100, None, false)
             .get()?;
 
         let id = Wrapper::push_from(&chain, cafe)
             .st_req(
-                PayRequest::INVOICE,
-                mitchell,
+                RequestKind::Invoice(()),
+                Some(mitchell),
                 aud,
                 5_0000.into(),
                 "coffee".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -2190,7 +2204,7 @@ mod tests {
                 ),
                 5_0506.into(),
                 5_0000.into(),
-                id,
+                Some(id),
             )
             .get()?;
 
@@ -2206,13 +2220,14 @@ mod tests {
             .st_crd_lne(pippa, aud, 85_0001.into(), false)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_sell_clm(
-                cafe,
+            .set_claim(
+                Some(cafe),
                 aud,
+                ClaimSide::Sell(()),
                 Quantity::new(0),
                 -((PPM_SCALE as i32) * 5 / 90),
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, cafe)
@@ -2267,23 +2282,23 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, mitchell)
-            .st_glb_fwd(aud, Quantity::new(0), PPM_SCALE * 5 / 100, never(), true)
+            .set_forward(None, aud, Quantity::new(0), PPM_SCALE * 5 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, mike)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 1 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 1 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 65 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -2304,7 +2319,7 @@ mod tests {
                 ),
                 Quantity::new(10_000),
                 Quantity::new(7_000),
-                0,
+                None,
             )
             .get();
         assert!(result.is_err());
@@ -2338,11 +2353,11 @@ mod tests {
         let zero = Wrapper::push_from(&chain, gary).st_fx_ofr(
             aud,
             usd,
-            true,
+            FxSide::Buy(()),
             Quantity::new(0),
             RATE_SCALE * 50 / 100,
             Quantity::new(0),
-            never(),
+            None,
             false,
         );
         let err = zero.trace.error.as_deref().unwrap_or("(no error)");
@@ -2357,17 +2372,17 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(500),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -2381,7 +2396,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(700),
-            0,
+            None,
         );
         let err = too_big.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -2397,12 +2412,12 @@ mod tests {
 
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                alice,
+                RequestKind::Invoice(()),
+                Some(alice),
                 usd,
                 Quantity::new(700),
                 "x".into(),
-                never(),
+                None,
             )
             .get()?;
         let inv = Wrapper::push_from(&chain, alice).pay_inv(
@@ -2428,7 +2443,7 @@ mod tests {
                 ),
                 Quantity::new(500),
                 Quantity::new(350),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 500);
@@ -2444,7 +2459,7 @@ mod tests {
                 ),
                 Quantity::new(1),
                 Quantity::new(0),
-                0,
+                None
             )
             .get()
             .is_err());
@@ -2466,22 +2481,22 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         assert!(FxOffer::get(gary, aud, usd, true).is_some());
 
         Wrapper::push_from(&chain, gary)
-            .rm_fx_ofr(aud, usd, true)
+            .rm_fx_ofr(aud, usd, FxSide::Buy(()))
             .get()?;
         assert!(FxOffer::get(gary, aud, usd, true).is_none());
         assert!(Wrapper::push_from(&chain, gary)
-            .rm_fx_ofr(aud, usd, true)
+            .rm_fx_ofr(aud, usd, FxSide::Buy(()))
             .get()
             .is_err());
         Ok(())
@@ -2516,7 +2531,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(0),
-                0,
+                None,
             )
             .get();
         assert!(result.is_err());
@@ -2543,7 +2558,7 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(50), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(50), 0, None, true)
             .get()?;
 
         let result = Wrapper::push_from(&chain, alice)
@@ -2556,7 +2571,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(80),
-                0,
+                None,
             )
             .get();
         assert!(result.is_err());
@@ -2571,7 +2586,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(50),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 50);
@@ -2599,12 +2614,12 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], amount),
                 amount,
                 amount,
-                0,
+                None,
             )
             .get()?;
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, amount, 0)
+            .deposit(alice, usd, amount, None)
             .get()?;
 
         assert_eq!(exp(&chain, bob, alice, usd), 0);
@@ -2639,7 +2654,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 100);
@@ -2651,7 +2666,7 @@ mod tests {
                 seal(&chain, bob, vec![hop(alice, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 0);
@@ -2663,7 +2678,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
@@ -2671,7 +2686,7 @@ mod tests {
                 seal(&chain, bob, vec![hop(alice, usd)], Quantity::new(40)),
                 Quantity::new(40),
                 Quantity::new(40),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 60);
@@ -2699,7 +2714,7 @@ mod tests {
         // deposit: sender=receiver owes depositor. Alice deposit depositor=bob → Alice owes Bob.
         // We need Bob owes Alice: Bob deposit depositor=alice.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(10_000), 0)
+            .deposit(alice, usd, Quantity::new(10_000), None)
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 10_000);
 
@@ -2709,12 +2724,14 @@ mod tests {
             .get()?;
         // Global buy-claim: 5% take fee (no forward offer needed).
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(
+            .set_claim(
+                None,
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 (PPM_SCALE * 5 / 100) as i32,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
@@ -2749,19 +2766,21 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(10_000), 0)
+            .deposit(alice, usd, Quantity::new(10_000), None)
             .get()?;
 
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(
+            .set_claim(
+                None,
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 -(PPM_SCALE as i32) * 5 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
@@ -2801,7 +2820,7 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(10_000), 0)
+            .deposit(alice, usd, Quantity::new(10_000), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
@@ -2810,12 +2829,14 @@ mod tests {
             .st_crd_lne(peter, usd, Quantity::new(0), false)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(
+            .set_claim(
+                None,
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 (PPM_SCALE * 20 / 100) as i32,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
 
@@ -2853,7 +2874,7 @@ mod tests {
                 .unwrap();
         };
         Wrapper::push_from(chain, bob)
-            .deposit(alice, usd, Quantity::new(100), 0)
+            .deposit(alice, usd, Quantity::new(100), None)
             .get()
             .unwrap();
         line(peter, bob, 100);
@@ -2861,12 +2882,14 @@ mod tests {
         line(alice, peter, 1_000);
         // Positive on a sell post is the seller's profit.
         Wrapper::push_from(chain, alice)
-            .st_glb_sell(
+            .set_claim(
+                None,
                 usd,
+                ClaimSide::Sell(()),
                 Quantity::new(0),
                 (PPM_SCALE * 5 / 100) as i32,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()
             .unwrap();
@@ -2938,17 +2961,18 @@ mod tests {
             .get()?;
         // Specific buy-claim must not affect path forward.
         Wrapper::push_from(&chain, gary)
-            .st_buy_clm(
-                steve,
+            .set_claim(
+                Some(steve),
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 0,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 2 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 2 / 100, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -2961,7 +2985,7 @@ mod tests {
                 ),
                 Quantity::new(500),
                 Quantity::new(490),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 490);
@@ -2987,17 +3011,17 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_fwd_ofr(
-                steve,
+            .set_forward(
+                Some(steve),
                 usd,
                 Quantity::new(0),
                 0,
-                TimePointSec { seconds: 1 },
+                Some(TimePointSec { seconds: 1 }),
                 true,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(10), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(10), 0, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -3010,7 +3034,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(90),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 90);
@@ -3038,7 +3062,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(60)),
                 Quantity::new(60),
                 Quantity::new(60),
-                0,
+                None,
             )
             .get()?;
         let line = Pair::line(bob, alice, usd).unwrap();
@@ -3053,7 +3077,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(40)),
                 Quantity::new(40),
                 Quantity::new(40),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 100);
@@ -3061,7 +3085,7 @@ mod tests {
 
         // Repay does not restore remaining.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(100), 0)
+            .deposit(alice, usd, Quantity::new(100), None)
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 0);
         let over = Wrapper::push_from(&chain, alice)
@@ -3069,7 +3093,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(1)),
                 Quantity::new(1),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get();
         assert!(over.is_err());
@@ -3089,13 +3113,21 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(50), 0)
+            .deposit(alice, usd, Quantity::new(50), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(100), true)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, bob)
             .st_crd_lne(peter, usd, Quantity::new(0), false)
@@ -3141,17 +3173,25 @@ mod tests {
 
         // Alice holds 50 on Bob.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(50), 0)
+            .deposit(alice, usd, Quantity::new(50), None)
             .get()?;
         // Peter owes Bob 50. Same pair, other way: the reverse claim.
         Wrapper::push_from(&chain, peter)
-            .deposit(bob, usd, Quantity::new(50), 0)
+            .deposit(bob, usd, Quantity::new(50), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(100), true)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         // Debtor must know the buyer. Live claims already exist both ways;
         // a 0-limit line is the same consent `path_pay` would use.
@@ -3196,13 +3236,21 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
 
         assert!(Wrapper::push_from(&chain, alice)
@@ -3236,10 +3284,18 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, carol)
-            .deposit(steve, usd, Quantity::new(2_000), 0)
+            .deposit(steve, usd, Quantity::new(2_000), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, carol)
             .st_crd_lne(peter, usd, Quantity::new(0), false)
@@ -3287,13 +3343,21 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, carol)
-            .deposit(steve, usd, Quantity::new(500), 0)
+            .deposit(steve, usd, Quantity::new(500), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .deposit(carol, usd, Quantity::new(500), 0)
+            .deposit(carol, usd, Quantity::new(500), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
 
         Wrapper::push_from(&chain, steve)
@@ -3320,16 +3384,24 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, mallory)
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, mallory)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, mallory)
-            .deposit(bob, usd, Quantity::new(1), 0)
+            .deposit(bob, usd, Quantity::new(1), None)
             .get()?;
 
         assert!(
@@ -3359,10 +3431,18 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         // Bob owes Alice 10,000. Alice sells it with a 100 fixed fee.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(10_000), 0)
+            .deposit(alice, usd, Quantity::new(10_000), None)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_glb_sell(usd, Quantity::new(100), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Sell(()),
+                Quantity::new(100),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         // Peter lines Bob to hold his debt, Bob knows Peter, and Alice takes
         // Peter's IOU as payment.
@@ -3408,13 +3488,21 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(100), 0)
+            .deposit(alice, usd, Quantity::new(100), None)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_glb_sell(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Sell(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, mallory)
-            .deposit(bob, usd, Quantity::new(100), 0)
+            .deposit(bob, usd, Quantity::new(100), None)
             .get()?;
 
         assert!(
@@ -3457,7 +3545,7 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(100), 0)
+            .deposit(alice, usd, Quantity::new(100), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(100), false)
@@ -3466,7 +3554,15 @@ mod tests {
             .st_crd_lne(peter, usd, Quantity::new(0), false)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_glb_sell(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Sell(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_crd_lne(peter, usd, Quantity::new(99), false)
@@ -3517,10 +3613,10 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(150), 0)
+            .deposit(alice, usd, Quantity::new(150), None)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .deposit(peter, usd, Quantity::new(100), 0)
+            .deposit(peter, usd, Quantity::new(100), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(150), false)
@@ -3529,7 +3625,15 @@ mod tests {
             .st_crd_lne(peter, usd, Quantity::new(0), false)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_glb_sell(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Sell(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
 
         assert!(
@@ -3574,7 +3678,7 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), false)
+            .set_forward(None, usd, Quantity::new(0), 0, None, false)
             .get()?;
 
         assert!(Wrapper::push_from(&chain, alice)
@@ -3587,7 +3691,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None
             )
             .get()
             .is_err());
@@ -3605,7 +3709,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 100);
@@ -3641,25 +3745,25 @@ mod tests {
 
         // Requests: alice posts to bob and to anyone, bob posts to alice, carol
         // posts to bob.
-        let post = |poster: AccountNumber, to: AccountNumber| -> u64 {
+        let post = |poster: AccountNumber, to: Option<AccountNumber>| -> u64 {
             u64::from(
                 Wrapper::push_from(&chain, poster)
                     .st_req(
-                        PayRequest::INVOICE,
+                        RequestKind::Invoice(()),
                         to,
                         usd,
                         Quantity::new(100),
                         "m".into(),
-                        never(),
+                        None,
                     )
                     .get()
                     .unwrap(),
             )
         };
-        let a_to_bob = post(alice, bob);
-        let bob_to_a = post(bob, alice);
-        let carol_to_bob = post(carol, bob);
-        let a_open = post(alice, AccountNumber::new(0));
+        let a_to_bob = post(alice, Some(bob));
+        let bob_to_a = post(bob, Some(alice));
+        let carol_to_bob = post(carol, Some(bob));
+        let a_open = post(alice, None);
         let requests = |who: AccountNumber, account: &str, extra: &str| {
             tally_gql_as(
                 &chain,
@@ -3734,7 +3838,7 @@ mod tests {
             (carol, bob, usd),
         ] {
             Wrapper::push_from(&chain, debtor)
-                .st_bk_ath(creditor, asset, Quantity::new(1_000), never())
+                .st_bk_ath(creditor, asset, Quantity::new(1_000), None)
                 .get()?;
         }
         let grants =
@@ -3804,7 +3908,7 @@ mod tests {
             .st_crd_lne(bob, usd, Quantity::new(100_000), false)
             .get()?;
         Wrapper::push_from(&chain, bob)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         let pay = |chain: &psibase::Chain, amount: u64| {
             let route = seal(
@@ -3857,7 +3961,7 @@ mod tests {
             .get()
             .ok();
         Wrapper::push_from(&chain, alice)
-            .deposit(bob, usd, Quantity::new(300), 0)
+            .deposit(bob, usd, Quantity::new(300), None)
             .get()?;
         Wrapper::push_from(&chain, alice)
             .disown(bob, usd, Quantity::new(300), "".into())
@@ -3891,7 +3995,7 @@ mod tests {
             .st_crd_lne(john, aud, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), false)
+            .set_forward(None, aud, Quantity::new(0), 0, None, false)
             .get()?;
         let pay = |chain: &psibase::Chain| {
             let route = seal(
@@ -3942,17 +4046,17 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         // Alice owes Gary 100 AUD. Gary converts what he is owed at 1:1.
         Wrapper::push_from(&chain, alice)
-            .deposit(gary, aud, Quantity::new(100), 0)
+            .deposit(gary, aud, Quantity::new(100), None)
             .get()?;
         Wrapper::push_from(&chain, gary)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(1_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -4002,7 +4106,7 @@ mod tests {
             .get()?;
         for asset in [aud, usd] {
             Wrapper::push_from(&chain, john)
-                .st_glb_fwd(asset, Quantity::new(0), 0, never(), false)
+                .set_forward(None, asset, Quantity::new(0), 0, None, false)
                 .get()?;
         }
         post_relay(&chain, john, usd, aud);
@@ -4023,7 +4127,7 @@ mod tests {
                 quote.route,
                 Quantity::new(quote.amount_in),
                 Quantity::new(quote.min_return),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), quote.amount_in);
@@ -4070,14 +4174,14 @@ mod tests {
 
         // Forwarding the currency paid in is not enough.
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), false)
+            .set_forward(None, aud, Quantity::new(0), 0, None, false)
             .get()?;
         let err = swap(&chain);
         assert!(err.contains("ForwardOffer not found"), "AUD only: {err}");
 
         // The currency paid out is what the swap needs.
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), false)
+            .set_forward(None, usd, Quantity::new(0), 0, None, false)
             .get()?;
         assert_eq!(swap(&chain), "(no error: path_pay succeeded)");
         Ok(())
@@ -4100,14 +4204,14 @@ mod tests {
         // John owes Isabelle AUD, which she can unwind to pay him, so the first
         // hop needs no line. John signs this himself.
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, aud, Quantity::new(5_000), 0)
+            .deposit(isabelle, aud, Quantity::new(5_000), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
             .st_crd_lne(john, usd, Quantity::new(100_000), false)
             .get()?;
         for asset in [aud, usd] {
             Wrapper::push_from(&chain, john)
-                .st_glb_fwd(asset, Quantity::new(0), 0, never(), false)
+                .set_forward(None, asset, Quantity::new(0), 0, None, false)
                 .get()?;
         }
         post_relay(&chain, john, usd, aud);
@@ -4134,7 +4238,7 @@ mod tests {
             Quantity::new(1_000),
         );
         Wrapper::push_from(&chain, isabelle)
-            .path_pay(route, Quantity::new(1_000), Quantity::new(1), 0)
+            .path_pay(route, Quantity::new(1_000), Quantity::new(1), None)
             .get()?;
         Ok(())
     }
@@ -4160,10 +4264,10 @@ mod tests {
             .st_crd_lne(alice, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), false)
+            .set_forward(None, usd, Quantity::new(0), 0, None, false)
             .get()?;
         Wrapper::push_from(&chain, mallory)
-            .deposit(alice, usd, Quantity::new(1), 0)
+            .deposit(alice, usd, Quantity::new(1), None)
             .get()?;
 
         assert!(
@@ -4177,7 +4281,7 @@ mod tests {
                     ),
                     Quantity::new(100),
                     Quantity::new(100),
-                    0,
+                    None
                 )
                 .get()
                 .is_err(),
@@ -4204,10 +4308,10 @@ mod tests {
             .st_crd_lne(mitchell, usd, Quantity::new(1_000_000), false)
             .get()?;
         Wrapper::push_from(&chain, cafe)
-            .deposit(john, usd, Quantity::new(100_0000), 0)
+            .deposit(john, usd, Quantity::new(100_0000), None)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_fwd_ofr(cafe, usd, Quantity::new(0), 0, never(), false)
+            .set_forward(Some(cafe), usd, Quantity::new(0), 0, None, false)
             .get()?;
 
         Wrapper::push_from(&chain, mitchell)
@@ -4220,7 +4324,7 @@ mod tests {
                 ),
                 Quantity::new(50_0000),
                 Quantity::new(50_0000),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, john, cafe, usd), 50_0000);
@@ -4245,7 +4349,7 @@ mod tests {
             .st_crd_lne(alice, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_fwd_ofr(steve, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(steve), usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         assert!(Wrapper::push_from(&chain, alice)
@@ -4258,7 +4362,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None
             )
             .get()
             .is_err());
@@ -4276,7 +4380,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 100);
@@ -4284,7 +4388,7 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Tally"))]
-    fn test_st_fwd_unk_opens_closed_forward(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_replacing_closed_forward_opens_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let gary = account!("gary");
@@ -4300,7 +4404,7 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), false)
+            .set_forward(None, usd, Quantity::new(0), 0, None, false)
             .get()?;
         assert!(Wrapper::push_from(&chain, alice)
             .path_pay(
@@ -4312,13 +4416,13 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None
             )
             .get()
             .is_err());
 
         Wrapper::push_from(&chain, gary)
-            .st_fwd_unk(AccountNumber::new(0), usd, true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
             .path_pay(
@@ -4330,7 +4434,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 100);
@@ -4339,7 +4443,7 @@ mod tests {
 
     /// Re-posting a forward offer applies `allow_unknown` (not insert-only).
     #[psibase::test_case(packages("Tally"))]
-    fn test_st_glb_fwd_update_sets_allow_unknown(
+    fn test_global_forward_update_sets_allow_unknown(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -4357,10 +4461,10 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), false)
+            .set_forward(None, usd, Quantity::new(0), 0, None, false)
             .get()?;
         assert!(Wrapper::push_from(&chain, alice)
             .path_pay(
@@ -4372,13 +4476,13 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None
             )
             .get()
             .is_err());
 
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
             .path_pay(
@@ -4390,7 +4494,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 100);
@@ -4410,13 +4514,21 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, bob)
             .st_crd_lne(peter, usd, Quantity::new(0), false)
@@ -4458,16 +4570,16 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, weetbix, Quantity::new(12), 0)
+            .deposit(isabelle, weetbix, Quantity::new(12), None)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, coffee, Quantity::new(800), 0)
+            .deposit(isabelle, coffee, Quantity::new(800), None)
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, weetbix), 12);
         assert_eq!(exp(&chain, isabelle, john, coffee), 800);
 
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, weetbix, Quantity::new(3), 0)
+            .deposit(john, weetbix, Quantity::new(3), None)
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, weetbix), 9);
         assert_eq!(exp(&chain, john, isabelle, weetbix), 0);
@@ -4513,16 +4625,16 @@ mod tests {
             .st_fx_ofr(
                 merlo,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50,
                 grams,
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .st_fwd_ofr(michelle, aud, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(michelle), aud, Quantity::new(0), 0, None, true)
             .get()?;
 
         let direct = Wrapper::push_from(&chain, john)
@@ -4530,7 +4642,7 @@ mod tests {
                 seal(&chain, john, vec![hop(michelle, aud)], dollars),
                 dollars,
                 dollars,
-                0,
+                None,
             )
             .get();
         assert!(
@@ -4550,7 +4662,7 @@ mod tests {
                 ),
                 grams,
                 dollars,
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, merlo), grams.value);
@@ -4597,17 +4709,17 @@ mod tests {
             .st_crd_lne(isabelle, weetbix, Quantity::new(BISCUITS), false)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .st_glb_fwd(weetbix, Quantity::new(0), 0, never(), true)
+            .set_forward(None, weetbix, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, michelle)
             .st_fx_ofr(
                 weetbix,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 rate,
                 Quantity::new(BISCUITS),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -4622,7 +4734,7 @@ mod tests {
                 ),
                 Quantity::new(BISCUITS),
                 Quantity::new(DOLLARS),
-                0,
+                None,
             )
             .get()
             .expect_err("a return to John would need Isabelle's rate");
@@ -4640,7 +4752,7 @@ mod tests {
                 ),
                 Quantity::new(BISCUITS),
                 Quantity::new(BISCUITS),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, weetbix), BISCUITS);
@@ -4743,10 +4855,10 @@ mod tests {
             .st_crd_lne(isabelle, kwh, Quantity::new(CHARGE), false)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .st_glb_fwd(weetbix, Quantity::new(0), 0, never(), true)
+            .set_forward(None, weetbix, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .st_glb_fwd(kwh, Quantity::new(0), 0, never(), true)
+            .set_forward(None, kwh, Quantity::new(0), 0, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, john)
@@ -4759,7 +4871,7 @@ mod tests {
                 ),
                 Quantity::new(BISCUITS),
                 Quantity::new(BISCUITS),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, john)
@@ -4772,7 +4884,7 @@ mod tests {
                 ),
                 Quantity::new(CHARGE),
                 Quantity::new(CHARGE),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, weetbix), BISCUITS);
@@ -4784,7 +4896,7 @@ mod tests {
 
         // Isabelle owes John 4 kWh. Debtor-signed, so it nets his claim to 8.
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, kwh, Quantity::new(ISABELLE_OWES_JOHN), 0)
+            .deposit(john, kwh, Quantity::new(ISABELLE_OWES_JOHN), None)
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, kwh), JOHN_KEEPS);
         assert_eq!(exp(&chain, john, isabelle, kwh), 0);
@@ -4794,11 +4906,11 @@ mod tests {
             .st_fx_ofr(
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 rate,
                 Quantity::new(CHARGE),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -4808,7 +4920,7 @@ mod tests {
                 michelle,
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(CHARGE),
                 quoted_aud as i64,
             )
@@ -4856,7 +4968,7 @@ mod tests {
                 michelle,
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(CHARGE),
                 -(quoted_aud as i64),
             )
@@ -4921,23 +5033,23 @@ mod tests {
             .st_crd_lne(isabelle, aud, Quantity::new(AUD_LINE), false)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .st_fwd_ofr(michelle, kwh, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(michelle), kwh, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, michelle)
-            .st_fwd_ofr(isabelle, aud, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(isabelle), aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .st_fwd_ofr(john, aud, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(john), aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, michelle)
             .st_fx_ofr(
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 rate,
                 Quantity::new(LINE),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -4949,7 +5061,7 @@ mod tests {
                 michelle,
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(TRADE),
                 quoted_aud as i64,
             )
@@ -4977,7 +5089,7 @@ mod tests {
                 ),
                 Quantity::new(TRADE),
                 Quantity::new(quoted_aud),
-                0,
+                None,
             )
             .get()?;
 
@@ -5022,20 +5134,20 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         // Reverse AUD book: Gary owes Alice 1000. Hop-0 debit nets it away.
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, aud, Quantity::new(1_000), 0)
+            .deposit(alice, aud, Quantity::new(1_000), None)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -5048,7 +5160,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(700),
-                0,
+                None,
             )
             .get()?;
         // Full unwind: Alice–Gary AUD clears; hop notional still FX'd to Steve.
@@ -5082,7 +5194,7 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         // Fee equal to the send. The hop prices nothing, and the books stay put.
@@ -5090,11 +5202,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(1_000),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(1_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5102,11 +5214,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                false,
+                FxSide::Sell(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(9_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5119,7 +5231,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(0),
-            0,
+            None,
         );
         let err = consumed
             .trace
@@ -5138,11 +5250,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(100),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(1_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5157,7 +5269,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(700),
-            0,
+            None,
         );
         let err = short
             .trace
@@ -5185,7 +5297,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(630),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 1_000);
@@ -5229,17 +5341,17 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
             .st_fx_ofr(
                 aud,
                 usd,
-                false,
+                FxSide::Sell(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(5_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5284,7 +5396,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(0),
-            0,
+            None,
         );
         let err = debtor_only
             .trace
@@ -5304,11 +5416,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(2_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5329,7 +5441,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(700),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 1_000);
@@ -5344,7 +5456,7 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, gary)
-            .rm_fx_ofr(aud, usd, true)
+            .rm_fx_ofr(aud, usd, FxSide::Buy(()))
             .get()?;
         let again = Wrapper::push_from(&chain, alice).path_pay(
             seal(
@@ -5355,7 +5467,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(0),
-            0,
+            None,
         );
         let err = again
             .trace
@@ -5404,19 +5516,19 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, aud, Quantity::new(400), 0)
+            .deposit(alice, aud, Quantity::new(400), None)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -5429,7 +5541,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(700),
-                0,
+                None,
             )
             .get()?;
         // 400 unwind + 600 new: Alice owes Gary 600 AUD; Sam gets 1000×0.70 USD.
@@ -5478,11 +5590,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5491,22 +5603,22 @@ mod tests {
             .st_fx_ofr(
                 usd,
                 gbp,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 80 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, steve)
-            .st_glb_fwd(gbp, Quantity::new(0), 0, never(), true)
+            .set_forward(None, gbp, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, aud, Quantity::new(400), 0)
+            .deposit(alice, aud, Quantity::new(400), None)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -5519,7 +5631,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(560),
-                0,
+                None,
             )
             .get()?;
 
@@ -5566,17 +5678,17 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5591,7 +5703,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get();
         assert!(
@@ -5603,11 +5715,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -5621,7 +5733,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(700),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 1_000);
@@ -5659,13 +5771,67 @@ mod tests {
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
-            .deposit(alice, usd, Quantity::new(1), 0)
+            .deposit(alice, usd, Quantity::new(1), None)
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
-            .deposit(bob, usd, Quantity::new(0), 0)
+            .deposit(bob, usd, Quantity::new(0), None)
             .get()
             .is_err());
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_optional_arguments_reject_explicit_zero(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        chain.new_account(alice).unwrap();
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let owner = Wrapper::push_from(&chain, alice);
+        let zero = Some(AccountNumber::new(0));
+        let invalid = "account must not be zero";
+
+        owner
+            .set_forward(zero, usd, 0.into(), 0, None, true)
+            .match_error(invalid)?;
+        owner.rm_forward(zero, usd).match_error(invalid)?;
+        owner
+            .set_claim(zero, usd, ClaimSide::Buy(()), 0.into(), 0, 100.into(), None)
+            .match_error(invalid)?;
+        owner
+            .rm_claim(zero, usd, ClaimSide::Buy(()))
+            .match_error(invalid)?;
+        owner
+            .st_netting(zero, usd, Some(true))
+            .match_error(invalid)?;
+        owner
+            .st_req(
+                RequestKind::Invoice(()),
+                zero,
+                usd,
+                100.into(),
+                "".into(),
+                None,
+            )
+            .match_error(invalid)?;
+        owner
+            .set_forward(
+                None,
+                usd,
+                0.into(),
+                0,
+                Some(TimePointSec { seconds: 0 }),
+                false,
+            )
+            .match_error("expiry must be positive")?;
+        owner
+            .deposit(alice, usd, 1.into(), Some(0))
+            .match_error("request id must not be zero")?;
+        owner
+            .path_pay(String::new(), 1.into(), 1.into(), Some(0))
+            .match_error("request id must not be zero")?;
         Ok(())
     }
 
@@ -5682,44 +5848,46 @@ mod tests {
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
-            .st_fwd_ofr(ghost, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(ghost), usd, Quantity::new(0), 0, None, true)
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
-            .st_buy_clm(
-                ghost,
+            .set_claim(
+                Some(ghost),
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 0,
                 Quantity::new(u64::MAX),
-                never()
+                None
             )
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
-            .st_sell_clm(
-                ghost,
+            .set_claim(
+                Some(ghost),
                 usd,
+                ClaimSide::Sell(()),
                 Quantity::new(0),
                 0,
                 Quantity::new(u64::MAX),
-                never()
+                None
             )
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
             .st_req(
-                PayRequest::INVOICE,
-                ghost,
+                RequestKind::Invoice(()),
+                Some(ghost),
                 usd,
                 Quantity::new(1),
                 "".into(),
-                never(),
+                None
             )
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
-            .deposit(ghost, usd, Quantity::new(1), 0)
+            .deposit(ghost, usd, Quantity::new(1), None)
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, alice)
@@ -5744,11 +5912,11 @@ mod tests {
             .st_fx_ofr(
                 usd,
                 missing,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get();
@@ -5757,26 +5925,28 @@ mod tests {
             .st_fx_ofr(
                 missing,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get();
         assert!(fx_from.is_err());
         let fwd = Wrapper::push_from(&chain, alice)
-            .st_glb_fwd(missing, Quantity::new(0), 0, never(), true)
+            .set_forward(None, missing, Quantity::new(0), 0, None, true)
             .get();
         assert!(fwd.is_err());
         let buy = Wrapper::push_from(&chain, alice)
-            .st_glb_buy(
+            .set_claim(
+                None,
                 missing,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 0,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get();
         assert!(buy.is_err());
@@ -5800,28 +5970,31 @@ mod tests {
         }
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(
+            .set_claim(
+                None,
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 (PPM_SCALE * 5 / 100) as i32,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, peter)
-            .st_buy_clm(
-                bob,
+            .set_claim(
+                Some(bob),
                 usd,
+                ClaimSide::Buy(()),
                 Quantity::new(0),
                 0,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
@@ -5846,7 +6019,7 @@ mod tests {
 
         // Bob books a deposit from Alice → Alice holds 1000 on Bob.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 1_000);
         assert_eq!(exp(&chain, bob, alice, usd), 0);
@@ -5901,10 +6074,10 @@ mod tests {
 
         // Bob owes Alice 1000 and Carol 50.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, bob)
-            .deposit(carol, usd, Quantity::new(50), 0)
+            .deposit(carol, usd, Quantity::new(50), None)
             .get()?;
 
         // Alice owes Bob nothing, so she has nothing to disown.
@@ -5978,7 +6151,7 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
 
         Wrapper::push_from(&chain, alice)
-            .deposit(bob, usd, Quantity::new(i64::MAX as u64), 0)
+            .deposit(bob, usd, Quantity::new(i64::MAX as u64), None)
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), i64::MAX as u64);
 
@@ -6015,10 +6188,18 @@ mod tests {
             .st_crd_lne(bob, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), PPM_SCALE * 5 / 100, never(), true)
+            .set_forward(None, usd, Quantity::new(0), PPM_SCALE * 5 / 100, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(u64::MAX), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(u64::MAX),
+                None,
+            )
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -6031,13 +6212,13 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(950),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, steve, gary, usd), 950);
 
         Wrapper::push_from(&chain, bob)
-            .deposit(carol, usd, Quantity::new(1_000), 0)
+            .deposit(carol, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, bob)
             .st_crd_lne(gary, usd, Quantity::new(0), false)
@@ -6070,7 +6251,7 @@ mod tests {
             .st_crd_lne(b, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, b)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         Wrapper::push_from(&chain, a)
@@ -6083,7 +6264,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1_000),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, b, a, usd), 1_000);
@@ -6099,7 +6280,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1_000),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, b, a, usd), 0);
@@ -6126,17 +6307,17 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                alice,
+                RequestKind::Invoice(()),
+                Some(alice),
                 usd,
                 Quantity::new(400),
                 "for lunch".into(),
-                never(),
+                None,
             )
             .get()?;
         assert_eq!(PayRequest::get_assert(id).remaining.value, 400);
@@ -6151,7 +6332,7 @@ mod tests {
                 ),
                 Quantity::new(400),
                 Quantity::new(400),
-                id,
+                Some(id),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -6169,12 +6350,12 @@ mod tests {
         post_fx(&chain, n.john, n.aud, n.usd, 200);
         let id = Wrapper::push_from(&chain, n.mike)
             .st_req(
-                PayRequest::INVOICE,
-                n.isabelle,
+                RequestKind::Invoice(()),
+                Some(n.isabelle),
                 n.usd,
                 101.into(),
                 "".into(),
-                never(),
+                None,
             )
             .get()?;
         let quote = |send| {
@@ -6200,7 +6381,7 @@ mod tests {
             "{err}"
         );
         let err = Wrapper::push_from(&chain, n.isabelle)
-            .path_pay(over.route, 61.into(), 102.into(), id)
+            .path_pay(over.route, 61.into(), 102.into(), Some(id))
             .get()
             .expect_err("path_pay must not overpay either");
         assert!(
@@ -6219,7 +6400,7 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, n.isabelle)
-            .path_pay(quote(60).route, 60.into(), 100.into(), id)
+            .path_pay(quote(60).route, 60.into(), 100.into(), Some(id))
             .get()?;
         assert_eq!(PayRequest::get_assert(id).remaining.value, 1);
         assert_eq!(exp(&chain, n.mike, n.john, n.usd), 100);
@@ -6265,17 +6446,17 @@ mod tests {
             .st_crd_lne(cafe, aud, 0.into(), false)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_fwd_ofr(cafe, aud, 0.into(), 0, never(), false)
+            .set_forward(Some(cafe), aud, 0.into(), 0, None, false)
             .get()?;
 
         let id = Wrapper::push_from(&chain, cafe)
             .st_req(
-                PayRequest::INVOICE,
-                mitchell,
+                RequestKind::Invoice(()),
+                Some(mitchell),
                 aud,
                 5_0000.into(),
                 "coffee".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -6316,17 +6497,17 @@ mod tests {
             .st_crd_lne(cafe, aud, 0.into(), false)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_fwd_ofr(cafe, aud, 0.into(), PPM_SCALE / 100, never(), false)
+            .set_forward(Some(cafe), aud, 0.into(), PPM_SCALE / 100, None, false)
             .get()?;
 
         let id = Wrapper::push_from(&chain, cafe)
             .st_req(
-                PayRequest::INVOICE,
-                mitchell,
+                RequestKind::Invoice(()),
+                Some(mitchell),
                 aud,
                 5_0000.into(),
                 "coffee".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -6365,17 +6546,17 @@ mod tests {
             .st_crd_lne(cafe, aud, 0.into(), false)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_fwd_ofr(cafe, aud, 0.into(), 0, never(), false)
+            .set_forward(Some(cafe), aud, 0.into(), 0, None, false)
             .get()?;
 
         let id = Wrapper::push_from(&chain, cafe)
             .st_req(
-                PayRequest::INVOICE,
-                mitchell,
+                RequestKind::Invoice(()),
+                Some(mitchell),
                 aud,
                 5_0000.into(),
                 "coffee".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -6418,29 +6599,29 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                TimePointSec { seconds: 1 },
+                Some(TimePointSec { seconds: 1 }),
                 false,
             )
             .get()?;
 
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                alice,
+                RequestKind::Invoice(()),
+                Some(alice),
                 usd,
                 Quantity::new(700),
                 "x".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -6483,16 +6664,16 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                alice,
+                RequestKind::Invoice(()),
+                Some(alice),
                 usd,
                 Quantity::new(100),
                 "".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -6502,7 +6683,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                id,
+                Some(id)
             )
             .get()
             .is_err());
@@ -6514,7 +6695,7 @@ mod tests {
                 seal(&chain, gary, vec![hop(steve, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                id,
+                Some(id),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
@@ -6522,7 +6703,7 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Tally"))]
-    fn test_invoice_counterparty_zero_anyone_pays(
+    fn test_invoice_without_counterparty_anyone_pays(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -6537,12 +6718,12 @@ mod tests {
             .get()?;
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                AccountNumber::new(0),
+                RequestKind::Invoice(()),
+                None,
                 usd,
                 Quantity::new(100),
                 "".into(),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
@@ -6550,44 +6731,37 @@ mod tests {
                 seal(&chain, alice, vec![hop(steve, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                id,
+                Some(id),
             )
             .get()?;
         assert!(PayRequest::get(id).is_none());
         Ok(())
     }
 
-    #[psibase::test_case(packages("Tally"))]
-    fn test_st_req_rejects_unknown_kind(chain: psibase::Chain) -> Result<(), psibase::Error> {
-        Wrapper::push(&chain).init().get()?;
-        let alice = account!("alice");
-        let bob = account!("bob");
-        chain.new_account(alice).unwrap();
-        chain.new_account(bob).unwrap();
-        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
-        assert!(Wrapper::push_from(&chain, alice)
-            .st_req(3, bob, usd, Quantity::new(100), "".into(), never())
-            .get()
-            .is_err());
-        Ok(())
+    #[test]
+    fn test_st_req_rejects_unknown_kind() {
+        use psibase::fracpack::Unpack;
+
+        // The typed action cannot express an unknown variant; corrupt its wire tag.
+        let mut kind = RequestKind::Invoice(()).packed();
+        kind[0] = 3;
+        assert!(RequestKind::unpacked(&kind).is_err());
     }
 
     #[psibase::test_case(packages("Tally"))]
-    fn test_please_book_rejects_zero_counterparty(
-        chain: psibase::Chain,
-    ) -> Result<(), psibase::Error> {
+    fn test_please_book_requires_counterparty(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         chain.new_account(alice).unwrap();
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         assert!(Wrapper::push_from(&chain, alice)
             .st_req(
-                PayRequest::PLEASE_BOOK,
-                AccountNumber::new(0),
+                RequestKind::PleaseBook(()),
+                None,
                 usd,
                 Quantity::new(100),
                 "".into(),
-                never(),
+                None
             )
             .get()
             .is_err());
@@ -6610,30 +6784,30 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(1_000)),
                 Quantity::new(1_000),
                 Quantity::new(1_000),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 1_000);
 
         let id = Wrapper::push_from(&chain, alice)
             .st_req(
-                PayRequest::PLEASE_BOOK,
-                bob,
+                RequestKind::PleaseBook(()),
+                Some(bob),
                 usd,
                 Quantity::new(1_000),
                 "cash in person".into(),
-                never(),
+                None,
             )
             .get()?;
 
         // Debtor cannot book their own please-book.
         assert!(Wrapper::push_from(&chain, alice)
-            .deposit(alice, usd, Quantity::new(1_000), id)
+            .deposit(alice, usd, Quantity::new(1_000), Some(id))
             .get()
             .is_err());
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), id)
+            .deposit(alice, usd, Quantity::new(1_000), Some(id))
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 0);
         assert!(PayRequest::get(id).is_none());
@@ -6650,18 +6824,18 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         let id = Wrapper::push_from(&chain, alice)
             .st_req(
-                PayRequest::PLEASE_BOOK,
-                bob,
+                RequestKind::PleaseBook(()),
+                Some(bob),
                 usd,
                 Quantity::new(50),
                 "".into(),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice).rm_req(id).get()?;
         assert!(PayRequest::get(id).is_none());
         assert!(Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(50), id)
+            .deposit(alice, usd, Quantity::new(50), Some(id))
             .get()
             .is_err());
         Ok(())
@@ -6687,7 +6861,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(60)),
                 Quantity::new(60),
                 Quantity::new(60),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 40);
@@ -6733,7 +6907,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(60)),
                 Quantity::new(60),
                 Quantity::new(60),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 40);
@@ -6785,7 +6959,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 0);
@@ -6801,14 +6975,14 @@ mod tests {
         }
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(100), 0)
+            .deposit(alice, usd, Quantity::new(100), None)
             .get()?;
         let over = Wrapper::push_from(&chain, alice)
             .path_pay(
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(1)),
                 Quantity::new(1),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get();
         assert!(over.is_err());
@@ -6851,14 +7025,14 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(200)),
                 Quantity::new(200),
                 Quantity::new(200),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 200);
         assert_eq!(Pair::line(bob, alice, usd).unwrap().remaining.value, 0);
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(200), 0)
+            .deposit(alice, usd, Quantity::new(200), None)
             .get()?;
         assert_eq!(exp(&chain, bob, alice, usd), 0);
         let over = Wrapper::push_from(&chain, alice)
@@ -6866,7 +7040,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(bob, usd)], Quantity::new(1)),
                 Quantity::new(1),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get();
         assert!(over.is_err());
@@ -6898,19 +7072,19 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, aud, Quantity::new(1_000), 0)
+            .deposit(alice, aud, Quantity::new(1_000), None)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -6923,7 +7097,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(0),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 0);
@@ -7152,11 +7326,11 @@ mod tests {
             .st_csh_qte(
                 aud,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(1),
-                never(),
+                None,
                 Quantity::new(5_000),
             )
             .get()?;
@@ -7232,7 +7406,7 @@ mod tests {
             )
             .get()?;
         owner
-            .st_glb_fwd(aud, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .set_forward(None, aud, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         owner
             .st_crd_lne(alice, aud, Quantity::new(100_000), false)
@@ -7333,11 +7507,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(5_000_000),
             )
             .get()?;
@@ -7345,11 +7519,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                false,
+                CashDirection::In(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -7406,11 +7580,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 rate,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(5_000_000),
             )
             .get()?;
@@ -7444,11 +7618,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                false,
+                CashDirection::In(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -7501,23 +7675,23 @@ mod tests {
             )
             .get()?;
 
-        let post = |is_out: bool, fund: u64| {
+        let post = |direction: CashDirection, fund: u64| {
             Wrapper::push_from(&chain, bob)
                 .st_csh_qte(
                     usd,
                     gas,
-                    is_out,
+                    direction,
                     0.into(),
                     RATE_SCALE,
                     Quantity::new(1_000),
-                    never(),
+                    None,
                     Quantity::new(fund),
                 )
                 .get()
         };
 
         // Funding with nothing credited fails, and leaves no quote behind.
-        assert!(post(true, 500).is_err());
+        assert!(post(CashDirection::Out(()), 500).is_err());
         assert!(crate::tables::CashQuoteTab::read()
             .get_index_pk()
             .get(&(bob, usd, gas, true))
@@ -7525,22 +7699,22 @@ mod tests {
 
         // The credit becomes the vault when the quote is posted.
         credit_tally(&chain, bob, gas, 500, "cash_quote");
-        post(true, 500)?;
+        post(CashDirection::Out(()), 500)?;
         assert_eq!(vault_bal(&chain, bob, gas), 500);
         assert_eq!(token_balance(&chain, gas, bob), 200);
 
         // Posting again with an amount tops the vault up. Zero adds none.
         credit_tally(&chain, bob, gas, 100, "cash_quote");
-        post(true, 100)?;
+        post(CashDirection::Out(()), 100)?;
         assert_eq!(vault_bal(&chain, bob, gas), 600);
-        post(true, 0)?;
+        post(CashDirection::Out(()), 0)?;
         assert_eq!(vault_bal(&chain, bob, gas), 600);
 
         // An in quote pays nothing out, so it takes no deposit.
         credit_tally(&chain, bob, gas, 100, "cash_quote");
-        assert!(post(false, 100).is_err());
+        assert!(post(CashDirection::In(()), 100).is_err());
         assert_eq!(vault_bal(&chain, bob, gas), 600);
-        post(false, 0)?;
+        post(CashDirection::In(()), 0)?;
 
         // Selling into an in quote takes the credit, not a vault.
         let sell = || {
@@ -7576,11 +7750,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -7617,11 +7791,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                false,
+                CashDirection::In(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -7658,11 +7832,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(1),
-                never(),
+                None,
                 Quantity::new(400_000),
             )
             .get()?;
@@ -7697,11 +7871,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(100_000),
-                never(),
+                None,
                 Quantity::new(500_000),
             )
             .get()?;
@@ -7742,11 +7916,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(1),
-                never(),
+                None,
                 Quantity::new(400_000),
             )
             .get()?;
@@ -7789,11 +7963,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 out_rate,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(400_000),
             )
             .get()?;
@@ -7820,11 +7994,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                false,
+                CashDirection::In(()),
                 0.into(),
                 in_rate,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -8076,7 +8250,7 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
         // Bob already owes Alice 2_000.
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(2_000), 0)
+            .deposit(alice, usd, Quantity::new(2_000), None)
             .get()?;
 
         let invite_id = 13u32;
@@ -8279,7 +8453,7 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
 
         Wrapper::push_from(&chain, alice)
-            .st_bk_ath(bob, usd, Quantity::new(10_000), never())
+            .st_bk_ath(bob, usd, Quantity::new(10_000), None)
             .get()?;
         let auth = BookAuth::get_assert(alice, bob, usd);
         assert_eq!(auth.remaining.value, 10_000);
@@ -8303,7 +8477,7 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
 
         Wrapper::push_from(&chain, alice)
-            .st_bk_ath(bob, usd, Quantity::new(5_000), never())
+            .st_bk_ath(bob, usd, Quantity::new(5_000), None)
             .get()?;
         Wrapper::push_from(&chain, bob)
             .book(alice, usd, Quantity::new(100), "".into())
@@ -8320,7 +8494,12 @@ mod tests {
             .is_err());
 
         Wrapper::push_from(&chain, alice)
-            .st_bk_ath(bob, usd, Quantity::new(5_000), TimePointSec { seconds: 1 })
+            .st_bk_ath(
+                bob,
+                usd,
+                Quantity::new(5_000),
+                Some(TimePointSec { seconds: 1 }),
+            )
             .get()?;
         assert!(Wrapper::push_from(&chain, bob)
             .book(alice, usd, Quantity::new(100), "".into())
@@ -8340,12 +8519,12 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(2_000), 0)
+            .deposit(alice, usd, Quantity::new(2_000), None)
             .get()?;
         assert_eq!(exp(&chain, alice, bob, usd), 2_000);
 
         Wrapper::push_from(&chain, alice)
-            .st_bk_ath(bob, usd, Quantity::new(5_000), never())
+            .st_bk_ath(bob, usd, Quantity::new(5_000), None)
             .get()?;
         Wrapper::push_from(&chain, bob)
             .book(alice, usd, Quantity::new(2_000), "tab".into())
@@ -8372,7 +8551,7 @@ mod tests {
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
 
         Wrapper::push_from(&chain, bob)
-            .deposit(alice, usd, Quantity::new(1_000), 0)
+            .deposit(alice, usd, Quantity::new(1_000), None)
             .get()?;
         Wrapper::push_from(&chain, peter)
             .st_crd_lne(bob, usd, Quantity::new(1_000), false)
@@ -8381,11 +8560,27 @@ mod tests {
             .st_crd_lne(peter, usd, Quantity::new(0), false)
             .get()?;
         assert!(Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(0), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(0),
+                None
+            )
             .get()
             .is_err());
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(400), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(400),
+                None,
+            )
             .get()?;
 
         assert!(Wrapper::push_from(&chain, alice)
@@ -8396,7 +8591,7 @@ mod tests {
             .sell_claim(peter, bob, usd, Quantity::new(400), Quantity::new(0))
             .get()?;
         assert_eq!(
-            ClaimOffer::get_assert(peter, ClaimOffer::GLOBAL, usd, ClaimOffer::BUY)
+            ClaimOffer::get_assert(peter, ClaimOffer::GLOBAL, usd, ClaimSide::Buy(()))
                 .remaining
                 .value,
             0
@@ -8407,7 +8602,15 @@ mod tests {
             .is_err());
 
         Wrapper::push_from(&chain, peter)
-            .st_glb_buy(usd, Quantity::new(0), 0, Quantity::new(600), never())
+            .set_claim(
+                None,
+                usd,
+                ClaimSide::Buy(()),
+                Quantity::new(0),
+                0,
+                Quantity::new(600),
+                None,
+            )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .sell_claim(peter, bob, usd, Quantity::new(600), Quantity::new(0))
@@ -8415,11 +8618,18 @@ mod tests {
         assert_eq!(exp(&chain, alice, bob, usd), 0);
         assert_eq!(exp(&chain, peter, bob, usd), 1_000);
         assert_eq!(
-            ClaimOffer::get_assert(peter, ClaimOffer::GLOBAL, usd, ClaimOffer::BUY)
+            ClaimOffer::get_assert(peter, ClaimOffer::GLOBAL, usd, ClaimSide::Buy(()))
                 .remaining
                 .value,
             0
         );
+        Wrapper::push_from(&chain, peter)
+            .rm_claim(None, usd, ClaimSide::Buy(()))
+            .get()?;
+        assert!(crate::tables::ClaimOfferTab::read()
+            .get_index_pk()
+            .get(&(peter, ClaimOffer::GLOBAL, usd, ClaimOffer::BUY))
+            .is_none());
         Ok(())
     }
 
@@ -8443,12 +8653,12 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(0),
-                never(),
-                Quantity::new(0),
+                None,
+                Quantity::new(0)
             )
             .get()
             .is_err());
@@ -8456,11 +8666,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(100),
-                never(),
+                None,
                 Quantity::new(1_000),
             )
             .get()?;
@@ -8485,11 +8695,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(50),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -8509,11 +8719,11 @@ mod tests {
             .st_csh_qte(
                 usd,
                 gas,
-                false,
+                CashDirection::In(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(80),
-                never(),
+                None,
                 Quantity::new(0),
             )
             .get()?;
@@ -8733,7 +8943,7 @@ mod tests {
             .st_crd_lne(dave, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, dave)
-            .st_fwd_ofr(bob, usd, Quantity::new(10), 0, never(), true)
+            .set_forward(Some(bob), usd, Quantity::new(10), 0, None, true)
             .get()?;
 
         const START: i64 = 1_700_000_000;
@@ -8828,7 +9038,7 @@ mod tests {
             .st_crd_lne(carol, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, carol)
-            .st_fwd_ofr(bob, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(bob), usd, Quantity::new(0), 0, None, true)
             .get()?;
         // The payee routes this, so Alice must know the first hop: a 0 line is enough.
         Wrapper::push_from(&chain, alice)
@@ -8969,7 +9179,7 @@ mod tests {
             .st_crd_lne(alice, usd, Quantity::new(100), true)
             .get()?;
         Wrapper::push_from(&chain, carol)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         let err = Wrapper::push_from(&chain, alice)
@@ -8982,7 +9192,7 @@ mod tests {
                 ),
                 Quantity::new(100),
                 Quantity::new(0),
-                0,
+                None,
             )
             .get()
             .unwrap_err();
@@ -9030,19 +9240,19 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(10_000),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, bob)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
 
         let onward = Wrapper::push_from(&chain, alice).path_pay(
@@ -9054,7 +9264,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(0),
-            0,
+            None,
         );
         assert!(onward
             .trace
@@ -9071,7 +9281,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(0),
-            0,
+            None,
         );
         assert!(same
             .trace
@@ -9092,7 +9302,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1_000),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, bob, alice, aud), 1_000);
@@ -9186,16 +9396,16 @@ mod tests {
             .st_crd_lne(bob, usd, Quantity::new(AMOUNT), false)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .deposit(carol, usd, Quantity::new(AMOUNT), 0)
+            .deposit(carol, usd, Quantity::new(AMOUNT), None)
             .get()?;
         Wrapper::push_from(&chain, bob)
-            .st_fwd_ofr(carol, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(carol), usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, carol)
-            .st_fwd_ofr(alice, usd, Quantity::new(0), 0, never(), false)
+            .set_forward(Some(alice), usd, Quantity::new(0), 0, None, false)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_fwd_ofr(bob, usd, Quantity::new(0), 0, never(), false)
+            .set_forward(Some(bob), usd, Quantity::new(0), 0, None, false)
             .get()?;
 
         const START: i64 = 1_700_000_000;
@@ -9259,13 +9469,13 @@ mod tests {
             .st_crd_lne(alice, usd, Quantity::new(AMOUNT), true)
             .get()?;
         Wrapper::push_from(&chain, carol)
-            .st_fwd_ofr(dave, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(dave), usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, dave)
-            .st_fwd_ofr(alice, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(alice), usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .st_fwd_ofr(bob, usd, Quantity::new(0), 0, never(), true)
+            .set_forward(Some(bob), usd, Quantity::new(0), 0, None, true)
             .get()?;
         // The payee routes this, so Alice must know the first hop.
         Wrapper::push_from(&chain, alice)
@@ -9350,11 +9560,11 @@ mod tests {
             .get()
             .unwrap();
         Wrapper::push_from(chain, brandon)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()
             .unwrap();
         Wrapper::push_from(chain, john)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()
             .unwrap();
         RelayNet {
@@ -9457,7 +9667,7 @@ mod tests {
         let owner = Wrapper::push_from(&chain, john);
         post_relay(&chain, john, usd, aud);
         owner
-            .st_glb_fwd(aud, Quantity::new(1), 50_000, never(), true)
+            .set_forward(None, aud, Quantity::new(1), 50_000, None, true)
             .get()?;
         ensure_route_key(&chain);
         let quote = |amount, exact| {
@@ -9488,7 +9698,7 @@ mod tests {
                 exact.route,
                 Quantity::new(exact.amount_in),
                 Quantity::new(exact.min_return),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, john, net.brandon, usd), 1_000);
@@ -9521,7 +9731,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get();
         assert!(missing.is_err(), "a hop with no line must abort");
@@ -9542,7 +9752,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1_364),
-                0,
+                None,
             )
             .get();
         assert!(short.is_err(), "min_return above the curve must abort");
@@ -9563,7 +9773,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1_363),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, net.brandon, net.bob, net.usd), 1_000);
@@ -9581,12 +9791,12 @@ mod tests {
         post_relay(&chain, net.john, net.usd, net.aud);
         let id = Wrapper::push_from(&chain, net.alice)
             .st_req(
-                PayRequest::INVOICE,
-                net.bob,
+                RequestKind::Invoice(()),
+                Some(net.bob),
                 net.aud,
                 Quantity::new(1_363),
                 "aud".into(),
-                never(),
+                None,
             )
             .get()?;
         let hops = vec![
@@ -9630,16 +9840,16 @@ mod tests {
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         let net = relay_net(&chain);
-        let post_order = |from: u16, to: u16, creditor: bool, rate: u64| {
+        let post_order = |from: u16, to: u16, side: FxSide, rate: u64| {
             Wrapper::push_from(&chain, net.john)
                 .st_fx_ofr(
                     from,
                     to,
-                    creditor,
+                    side,
                     Quantity::new(0),
                     rate,
                     Quantity::new(u64::MAX),
-                    never(),
+                    None,
                     false,
                 )
                 .get()
@@ -9659,7 +9869,7 @@ mod tests {
                     ),
                     Quantity::new(1_000),
                     Quantity::new(min_return),
-                    0,
+                    None,
                 )
                 .get()
         };
@@ -9667,7 +9877,7 @@ mod tests {
         // A pool is up: a creditor-side order is refused in either direction.
         post_relay(&chain, net.john, net.usd, net.aud);
         for (from, to) in [(net.usd, net.aud), (net.aud, net.usd)] {
-            let err = post_order(from, to, true, RATE_SCALE * 2)
+            let err = post_order(from, to, FxSide::Buy(()), RATE_SCALE * 2)
                 .expect_err("a pool and an order cannot both price this pair");
             assert!(
                 err.to_string().contains("you have a pool for this pair"),
@@ -9675,7 +9885,7 @@ mod tests {
             );
         }
         // The debtor side never prices a payment, so it does not conflict.
-        post_order(net.usd, net.aud, false, RATE_SCALE * 2)?;
+        post_order(net.usd, net.aud, FxSide::Sell(()), RATE_SCALE * 2)?;
         pay(1_363)?;
         assert_eq!(exp(&chain, net.alice, net.john, net.aud), 1_363);
 
@@ -9683,7 +9893,7 @@ mod tests {
         Wrapper::push_from(&chain, net.john)
             .rm_relay(net.usd, net.aud)
             .get()?;
-        post_order(net.usd, net.aud, true, RATE_SCALE * 2)?;
+        post_order(net.usd, net.aud, FxSide::Buy(()), RATE_SCALE * 2)?;
         pay(2_000)?;
         assert_eq!(exp(&chain, net.alice, net.john, net.aud), 3_363);
 
@@ -9705,7 +9915,7 @@ mod tests {
         );
         assert!(TallyRelay::get(net.john, net.usd, net.aud).is_none());
         Wrapper::push_from(&chain, net.john)
-            .rm_fx_ofr(net.usd, net.aud, true)
+            .rm_fx_ofr(net.usd, net.aud, FxSide::Buy(()))
             .get()?;
         post_relay(&chain, net.john, net.usd, net.aud);
         assert!(TallyRelay::get(net.john, net.usd, net.aud).is_some());
@@ -9721,7 +9931,7 @@ mod tests {
         let net = relay_net(&chain);
         post_relay(&chain, net.john, net.usd, net.aud);
         Wrapper::push_from(&chain, net.john)
-            .st_glb_fwd(net.aud, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .set_forward(None, net.aud, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         Wrapper::push_from(&chain, net.bob)
             .path_pay(
@@ -9737,7 +9947,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()?;
         // Curve of 1,000 is 1,363. John's forward keeps 10%.
@@ -9758,7 +9968,7 @@ mod tests {
                 ),
                 Quantity::new(500),
                 Quantity::new(500),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, net.john, net.bob, net.usd), 500);
@@ -9830,7 +10040,7 @@ mod tests {
             .st_crd_lne(brandon, aud, Quantity::new(100_000), false)
             .get()?;
         Wrapper::push_from(&chain, brandon)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()?;
 
         let ghost = account!("nobody");
@@ -9988,7 +10198,7 @@ mod tests {
         post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
         post_relay(&chain, john, usd, aud);
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         ensure_route_key(&chain);
         // Alice holds 1,000 tokens.
@@ -10156,7 +10366,7 @@ mod tests {
             .st_tok_relay(aud, gas, Quantity::new(10_000), Quantity::new(15_000), 0)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(aud, Quantity::new(0), PPM_SCALE / 10, never(), true)
+            .set_forward(None, aud, Quantity::new(0), PPM_SCALE / 10, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_crd_lne(alice, aud, Quantity::new(100_000), false)
@@ -10309,10 +10519,10 @@ mod tests {
         let gas = mint_gas(&chain, john, john, 20_000);
         post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
         Wrapper::push_from(&chain, john)
-            .deposit(alice, aud, Quantity::new(10_000), 0)
+            .deposit(alice, aud, Quantity::new(10_000), None)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(aud, Quantity::new(9_900), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(9_900), 0, None, true)
             .get()?;
 
         let face = Wrapper::push_from(&chain, alice)
@@ -10405,7 +10615,7 @@ mod tests {
         let gas = mint_gas(&chain, john, john, 20_000);
         post_token_pool(&chain, john, aud, gas, 10_000, 15_000);
         Wrapper::push_from(&chain, john)
-            .deposit(alice, aud, Quantity::new(1_000), 0)
+            .deposit(alice, aud, Quantity::new(1_000), None)
             .get()?;
 
         Wrapper::push_from(&chain, alice)
@@ -10462,7 +10672,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(john, aud)], Quantity::new(625)),
                 Quantity::new(625),
                 Quantity::new(625),
-                0,
+                None,
             )
             .get()?;
         psibase::services::tokens::Wrapper::push_from(&chain, john)
@@ -10607,11 +10817,11 @@ mod tests {
             .st_csh_qte(
                 aud,
                 gas,
-                true,
+                CashDirection::Out(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 Quantity::new(2_000),
             )
             .get()?;
@@ -10665,10 +10875,10 @@ mod tests {
         let carol = account!("carol");
         chain.new_account(carol).unwrap();
         Wrapper::push_from(&chain, net.alice)
-            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, net.john)
-            .st_glb_fwd(net.usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, carol)
             .st_crd_lne(net.john, net.usd, Quantity::new(100_000), false)
@@ -10683,12 +10893,12 @@ mod tests {
 
         let id = Wrapper::push_from(&chain, carol)
             .st_req(
-                PayRequest::INVOICE,
-                net.bob,
+                RequestKind::Invoice(()),
+                Some(net.bob),
                 net.usd,
                 Quantity::new(500),
                 "usd".into(),
-                never(),
+                None,
             )
             .get()?;
         let short = Wrapper::push_from(&chain, net.bob)
@@ -10723,7 +10933,7 @@ mod tests {
                 seal(&chain, net.bob, hops, Quantity::new(1_000)),
                 Quantity::new(1_000),
                 Quantity::new(999),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, carol, net.john, net.usd), 1_499);
@@ -10742,10 +10952,10 @@ mod tests {
         let carol = account!("carol");
         chain.new_account(carol).unwrap();
         Wrapper::push_from(&chain, net.alice)
-            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, net.john)
-            .st_glb_fwd(net.usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, carol)
             .st_crd_lne(net.john, net.usd, Quantity::new(100_000), false)
@@ -10759,12 +10969,12 @@ mod tests {
         ];
         let id = Wrapper::push_from(&chain, carol)
             .st_req(
-                PayRequest::INVOICE,
-                net.bob,
+                RequestKind::Invoice(()),
+                Some(net.bob),
                 net.usd,
                 Quantity::new(1),
                 "usd".into(),
-                never(),
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, net.bob)
@@ -10795,19 +11005,19 @@ mod tests {
             .st_fx_ofr(
                 eur,
                 net.usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(1_500),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, net.alice)
-            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, net.john)
-            .st_glb_fwd(net.usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, carol)
             .st_crd_lne(net.john, net.usd, Quantity::new(100_000), false)
@@ -10821,12 +11031,12 @@ mod tests {
         ];
         let id = Wrapper::push_from(&chain, carol)
             .st_req(
-                PayRequest::INVOICE,
-                net.bob,
+                RequestKind::Invoice(()),
+                Some(net.bob),
                 net.usd,
                 Quantity::new(1_400),
                 "usd".into(),
-                never(),
+                None,
             )
             .get()?;
         let short = Wrapper::push_from(&chain, net.bob)
@@ -10901,7 +11111,7 @@ mod tests {
 
     fn forward_any(chain: &psibase::Chain, poster: AccountNumber, asset: u16) {
         Wrapper::push_from(chain, poster)
-            .st_glb_fwd(asset, Quantity::new(0), 0, never(), true)
+            .set_forward(None, asset, Quantity::new(0), 0, None, true)
             .get()
             .unwrap();
     }
@@ -10941,12 +11151,12 @@ mod tests {
         let gold = 1_000u64;
         let id = Wrapper::push_from(&chain, billy)
             .st_req(
-                PayRequest::PLEASE_BOOK,
-                john,
+                RequestKind::PleaseBook(()),
+                Some(john),
                 wow,
                 Quantity::new(gold),
                 "mailed gold".into(),
-                never(),
+                None,
             )
             .get()?;
 
@@ -10956,7 +11166,7 @@ mod tests {
                 seal(&chain, billy, sell.clone(), Quantity::new(gold)),
                 Quantity::new(gold),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("unvalidated mail is not gold John owes Billy");
@@ -10970,15 +11180,15 @@ mod tests {
         assert_eq!(exp(&chain, billy, john, wow), 0);
 
         assert!(Wrapper::push_from(&chain, anthony)
-            .deposit(billy, wow, Quantity::new(gold), id)
+            .deposit(billy, wow, Quantity::new(gold), Some(id))
             .get()
             .is_err());
         assert!(Wrapper::push_from(&chain, billy)
-            .deposit(billy, wow, Quantity::new(gold), id)
+            .deposit(billy, wow, Quantity::new(gold), Some(id))
             .get()
             .is_err());
         Wrapper::push_from(&chain, john)
-            .deposit(billy, wow, Quantity::new(gold), id)
+            .deposit(billy, wow, Quantity::new(gold), Some(id))
             .get()?;
         assert!(PayRequest::get(id).is_none());
         assert_eq!(exp(&chain, billy, john, wow), gold);
@@ -10988,7 +11198,7 @@ mod tests {
                 seal(&chain, billy, sell.clone(), Quantity::new(gold + 1)),
                 Quantity::new(gold + 1),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("the sale cannot draw more gold than John owes");
@@ -11005,7 +11215,7 @@ mod tests {
                 seal(&chain, billy, vec![hop(john, aud)], Quantity::new(gold)),
                 Quantity::new(gold),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("John did not line Billy in AUD");
@@ -11026,7 +11236,7 @@ mod tests {
                 ),
                 Quantity::new(gold),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("Anthony has no line from Billy");
@@ -11044,7 +11254,7 @@ mod tests {
                 seal(&chain, billy, sell, Quantity::new(gold)),
                 Quantity::new(gold),
                 Quantity::new(1_363),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, billy, john, wow), 0);
@@ -11067,7 +11277,7 @@ mod tests {
                 ),
                 Quantity::new(500),
                 Quantity::new(500),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, anthony, billy, aud), 500);
@@ -11113,7 +11323,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("Matt cannot skip Josh");
@@ -11133,7 +11343,7 @@ mod tests {
                 ),
                 Quantity::new(1_000),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("Matt never lined John in gold");
@@ -11151,7 +11361,7 @@ mod tests {
                 seal(&chain, matt, buy.clone(), Quantity::new(1_000)),
                 Quantity::new(1_000),
                 Quantity::new(1),
-                0,
+                None,
             )
             .get()
             .expect_err("Josh has no WOW line to John yet");
@@ -11170,7 +11380,7 @@ mod tests {
                 seal(&chain, matt, buy, Quantity::new(1_000)),
                 Quantity::new(1_000),
                 Quantity::new(625),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, josh, matt, aud), 1_000);
@@ -11216,23 +11426,23 @@ mod tests {
             .st_crd_lne(dave, aud, Quantity::new(DEAL_AUD), false)
             .get()?;
         Wrapper::push_from(&chain, zac)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(wow, Quantity::new(0), 0, never(), true)
+            .set_forward(None, wow, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .deposit(dave, wow, Quantity::new(DEAL_GOLD), 0)
+            .deposit(dave, wow, Quantity::new(DEAL_GOLD), None)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_fx_ofr(
                 aud,
                 wow,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 2,
                 Quantity::new(DEAL_AUD),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -11244,7 +11454,7 @@ mod tests {
                 seal(&chain, dave, buy.clone(), Quantity::new(PAY_AUD)),
                 Quantity::new(PAY_AUD),
                 Quantity::new(GOLD_OUT),
-                0,
+                None,
             )
             .get()
             .expect_err("the deposit is gold John already owes");
@@ -11271,7 +11481,7 @@ mod tests {
                 seal(&chain, dave, buy, Quantity::new(PAY_AUD)),
                 Quantity::new(PAY_AUD),
                 Quantity::new(GOLD_OUT),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, zac, dave, aud), PAY_AUD);
@@ -11317,13 +11527,13 @@ mod tests {
             .st_crd_lne(dave, aud, Quantity::new(PAY_AUD), false)
             .get()?;
         Wrapper::push_from(&chain, zac)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(wow, Quantity::new(0), 0, never(), true)
+            .set_forward(None, wow, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .deposit(dave, wow, Quantity::new(WEIGHT_GOLD), 0)
+            .deposit(dave, wow, Quantity::new(WEIGHT_GOLD), None)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_relay(
@@ -11344,7 +11554,7 @@ mod tests {
                 seal(&chain, dave, buy.clone(), Quantity::new(PAY_AUD)),
                 Quantity::new(PAY_AUD),
                 Quantity::new(GOLD_OUT),
-                0,
+                None,
             )
             .get()
             .expect_err("virtual gold is not a line");
@@ -11368,7 +11578,7 @@ mod tests {
                 seal(&chain, dave, buy, Quantity::new(PAY_AUD)),
                 Quantity::new(PAY_AUD),
                 Quantity::new(GOLD_OUT),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, zac, dave, aud), PAY_AUD);
@@ -11418,10 +11628,10 @@ mod tests {
             .st_crd_lne(zac, wow, Quantity::new(PAY_GOLD), false)
             .get()?;
         Wrapper::push_from(&chain, zac)
-            .st_glb_fwd(wow, Quantity::new(0), 0, never(), true)
+            .set_forward(None, wow, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_relay(
@@ -11440,7 +11650,7 @@ mod tests {
                 seal(&chain, dave, pay.clone(), Quantity::new(PAY_GOLD)),
                 Quantity::new(PAY_GOLD),
                 Quantity::new(AUD_OUT),
-                0,
+                None,
             )
             .get()
             .expect_err("Mitchell has not lined John in AUD");
@@ -11463,7 +11673,7 @@ mod tests {
                 seal(&chain, dave, pay, Quantity::new(PAY_GOLD)),
                 Quantity::new(PAY_GOLD),
                 Quantity::new(AUD_OUT),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, zac, dave, wow), PAY_GOLD);
@@ -11499,7 +11709,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
 
@@ -11507,11 +11717,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -11547,17 +11757,17 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(10),
                 RATE_SCALE / 2,
                 Quantity::new(200),
-                never(),
+                None,
                 false,
             )
             .get()?;
 
         let missing = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 45)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 45)
             .get()
             .expect_err("Gary has not lined Alice in USD");
         assert!(
@@ -11572,7 +11782,7 @@ mod tests {
             .st_crd_lne(alice, usd, Quantity::new(1_000), false)
             .get()?;
         let short = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 46)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 46)
             .get()
             .expect_err("fee leaves 45, below the signed floor");
         assert!(
@@ -11582,7 +11792,7 @@ mod tests {
         // Nothing is owed, so the fill is a receipt. A debt cap is the
         // other side and must not open the position.
         let debt_side = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), -40)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -40)
             .get()
             .expect_err("a fresh buy signed as debt");
         assert!(
@@ -11593,7 +11803,7 @@ mod tests {
         assert_eq!(exp(&chain, gary, alice, usd), 0);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 45)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 45)
             .get()?;
         // 100 − 10 fee, then half.
         assert_eq!(exp(&chain, alice, gary, aud), 100);
@@ -11622,24 +11832,24 @@ mod tests {
                 seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(100),
-                never(),
+                None,
                 false,
             )
             .get()?;
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), -50)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -50)
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 0);
         assert_eq!(exp(&chain, alice, gary, usd), 50);
@@ -11682,7 +11892,7 @@ mod tests {
                 seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(10)),
                 Quantity::new(10),
                 Quantity::new(10),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
@@ -11692,18 +11902,18 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(200),
-                never(),
+                None,
                 false,
             )
             .get()?;
 
         // 10 rebooks to 5 of debt. 90 opens 45 of receipt. Net 40.
         let short = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 41)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 41)
             .get()
             .expect_err("net receipt is 40, below the signed floor");
         assert!(
@@ -11713,7 +11923,7 @@ mod tests {
         assert_eq!(exp(&chain, alice, gary, aud), 10);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 40)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 40)
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 90);
         assert_eq!(exp(&chain, gary, alice, usd), 40);
@@ -11747,24 +11957,24 @@ mod tests {
                 seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(500),
-                never(),
+                None,
                 true,
             )
             .get()?;
 
         let past = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(150), -50)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(150), -50)
             .get()
             .expect_err("150 is more than the 100 Gary owes");
         assert!(
@@ -11775,7 +11985,7 @@ mod tests {
         assert_eq!(exp(&chain, gary, alice, usd), 0);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), -50)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -50)
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 0);
         assert_eq!(exp(&chain, alice, gary, usd), 50);
@@ -11787,7 +11997,7 @@ mod tests {
 
         // The debt is settled. Budget is left, but it cannot open a trade.
         let none = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(10), 0)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(10), 0)
             .get()
             .expect_err("Gary owes nothing");
         assert!(
@@ -11826,16 +12036,16 @@ mod tests {
                 .st_fx_ofr(
                     aud,
                     usd,
-                    true,
+                    FxSide::Buy(()),
                     Quantity::new(0),
                     RATE_SCALE / 2,
                     Quantity::new(500),
-                    never(),
+                    None,
                     rebook_only,
                 )
                 .get()?;
             let taken = Wrapper::push_from(&chain, gary)
-                .take_fx(alice, aud, usd, true, Quantity::new(100), 50)
+                .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 50)
                 .get();
             if rebook_only {
                 let err = taken.expect_err("no debt to settle");
@@ -11871,11 +12081,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(500),
-                never(),
+                None,
                 true,
             )
             .get()?;
@@ -11891,11 +12101,11 @@ mod tests {
             .st_fx_ofr(
                 usd,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 2,
                 Quantity::new(500),
-                never(),
+                None,
                 true,
             )
             .get()?;
@@ -11903,11 +12113,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(500),
-                never(),
+                None,
                 false,
             )
             .get()
@@ -11942,18 +12152,18 @@ mod tests {
                 seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(51)),
                 Quantity::new(51),
                 Quantity::new(51),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(200),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -11961,7 +12171,7 @@ mod tests {
         // Preview at owed 49 signs a receipt of 1. Execution at owed 51 is a
         // debt of 1. The same absolute bound must not pass.
         let crossed = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 1)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 1)
             .get()
             .expect_err("a signed receipt cannot fill as a debt");
         assert!(
@@ -11972,7 +12182,7 @@ mod tests {
 
         // A previewed wash signs 0. A later debt is still rejected.
         let wash = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 0)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 0)
             .get()
             .expect_err("a signed wash cannot fill as a debt");
         assert!(
@@ -11988,12 +12198,12 @@ mod tests {
                 seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(49)),
                 Quantity::new(49),
                 Quantity::new(49),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 100);
         let covered = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 0)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 0)
             .get()
             .expect_err("a signed wash cannot fill as a pure rebook");
         assert!(
@@ -12002,7 +12212,7 @@ mod tests {
         );
         // 100 at half becomes 50 of debt. A cap of 49 is the same miss.
         let cap = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), -49)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -49)
             .get()
             .expect_err("pure rebook debt is 50, below a cap of -49");
         assert!(
@@ -12036,25 +12246,25 @@ mod tests {
                 seal(&chain, gary, vec![hop(alice, aud)], Quantity::new(80)),
                 Quantity::new(80),
                 Quantity::new(80),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(10),
                 RATE_SCALE / 2,
                 Quantity::new(200),
-                never(),
+                None,
                 false,
             )
             .get()?;
 
         // 80 + 10 rebooks to 45 of debt. 20 − 10 opens 5 of receipt. Net is -40.
         let over = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), -39)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -39)
             .get()
             .expect_err("net is -40, below a cap of -39");
         assert!(
@@ -12064,7 +12274,7 @@ mod tests {
         assert_eq!(exp(&chain, alice, gary, aud), 80);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), -40)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -40)
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 20);
         assert_eq!(exp(&chain, alice, gary, usd), 40);
@@ -12092,23 +12302,23 @@ mod tests {
             .get()?;
         // Alice owes Gary 1 AUD. That must not select a sell.
         Wrapper::push_from(&chain, alice)
-            .deposit(gary, aud, Quantity::new(1), 0)
+            .deposit(gary, aud, Quantity::new(1), None)
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE / 2,
                 Quantity::new(200),
-                never(),
+                None,
                 false,
             )
             .get()?;
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, true, Quantity::new(100), 50)
+            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 50)
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 99);
         assert_eq!(exp(&chain, gary, alice, aud), 0);
@@ -12142,18 +12352,18 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, gary)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12163,11 +12373,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 5,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12220,7 +12430,7 @@ mod tests {
 
         // Isabelle books the kWh, so she owes John.
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, kwh, Quantity::new(ten_kwh), 0)
+            .deposit(john, kwh, Quantity::new(ten_kwh), None)
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, kwh), ten_kwh);
 
@@ -12228,11 +12438,11 @@ mod tests {
             .st_fx_ofr(
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12284,7 +12494,7 @@ mod tests {
 
         // John books the kWh, so he owes Isabelle.
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, kwh, Quantity::new(ten_kwh), 0)
+            .deposit(isabelle, kwh, Quantity::new(ten_kwh), None)
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, kwh), ten_kwh);
 
@@ -12292,11 +12502,11 @@ mod tests {
             .st_fx_ofr(
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12328,11 +12538,11 @@ mod tests {
             .st_fx_ofr(
                 kwh,
                 aud,
-                false,
+                FxSide::Sell(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12386,17 +12596,17 @@ mod tests {
         let debtor_aud = aud_for_one_kwh * 4;
 
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, kwh, Quantity::new(ten_kwh), 0)
+            .deposit(john, kwh, Quantity::new(ten_kwh), None)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_fx_ofr(
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12421,26 +12631,26 @@ mod tests {
 
         // Clear that book, then the same numbers the other way.
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, kwh, Quantity::new(five_kwh), 0)
+            .deposit(isabelle, kwh, Quantity::new(five_kwh), None)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, aud, Quantity::new(creditor_aud), 0)
+            .deposit(isabelle, aud, Quantity::new(creditor_aud), None)
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, kwh), 0);
         assert_eq!(exp(&chain, john, isabelle, aud), 0);
 
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, kwh, Quantity::new(ten_kwh), 0)
+            .deposit(isabelle, kwh, Quantity::new(ten_kwh), None)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_fx_ofr(
                 kwh,
                 aud,
-                false,
+                FxSide::Sell(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12489,17 +12699,17 @@ mod tests {
         let creditor_aud = aud_for_one_kwh * 2;
 
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, kwh, Quantity::new(ten_kwh), 0)
+            .deposit(isabelle, kwh, Quantity::new(ten_kwh), None)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_fx_ofr(
                 kwh,
                 aud,
-                false,
+                FxSide::Sell(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12531,7 +12741,7 @@ mod tests {
 
         // Flip the book: Isabelle owes John 1 kWh. Adding the fee prices 2 kWh.
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, kwh, Quantity::new(ten_kwh + one_kwh), 0)
+            .deposit(john, kwh, Quantity::new(ten_kwh + one_kwh), None)
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, kwh), one_kwh);
         assert_eq!(exp(&chain, isabelle, john, kwh), 0);
@@ -12539,11 +12749,11 @@ mod tests {
             .st_fx_ofr(
                 kwh,
                 aud,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(fee_kwh),
                 rate,
                 Quantity::new(ten_kwh),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12601,11 +12811,11 @@ mod tests {
         let same = Wrapper::push_from(&chain, john).st_fx_ofr(
             usd,
             usd,
-            true,
+            FxSide::Buy(()),
             Quantity::new(0),
             forward,
             Quantity::new(ten),
-            never(),
+            None,
             false,
         );
         let err = same.trace.error.as_deref().unwrap_or("(no error)");
@@ -12615,7 +12825,7 @@ mod tests {
         );
         assert!(FxOffer::get(john, usd, usd, true).is_none());
 
-        for side in [true, false] {
+        for side in [FxSide::Buy(()), FxSide::Sell(())] {
             Wrapper::push_from(&chain, john)
                 .st_fx_ofr(
                     usd,
@@ -12624,7 +12834,7 @@ mod tests {
                     Quantity::new(0),
                     forward,
                     Quantity::new(ten),
-                    never(),
+                    None,
                     false,
                 )
                 .get()?;
@@ -12632,7 +12842,7 @@ mod tests {
 
         // She owes him 1 raw AUD. USD→AUD rows must not fill in the other way.
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, aud, Quantity::new(1), 0)
+            .deposit(john, aud, Quantity::new(1), None)
             .get()?;
         let missing = Wrapper::push_from(&chain, isabelle).convert(
             john,
@@ -12653,14 +12863,14 @@ mod tests {
         assert_eq!(exp(&chain, john, isabelle, aud), 1);
         assert_eq!(exp(&chain, john, isabelle, usd), 0);
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, aud, Quantity::new(1), 0)
+            .deposit(isabelle, aud, Quantity::new(1), None)
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), 0);
         assert_eq!(exp(&chain, isabelle, john, aud), 0);
 
         // They owe him 10 USD. 10 × 1.14 = 11.4000 AUD.
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, usd, Quantity::new(ten), 0)
+            .deposit(john, usd, Quantity::new(ten), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
             .convert(john, usd, aud, Quantity::new(ten), Quantity::new(114_000))
@@ -12674,13 +12884,13 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, aud, Quantity::new(114_000), 0)
+            .deposit(isabelle, aud, Quantity::new(114_000), None)
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), 0);
 
         // He owes her 10 USD. Same rate, the other debt side.
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, usd, Quantity::new(ten), 0)
+            .deposit(isabelle, usd, Quantity::new(ten), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
             .convert(john, usd, aud, Quantity::new(ten), Quantity::new(0))
@@ -12689,11 +12899,11 @@ mod tests {
         assert_eq!(exp(&chain, isabelle, john, aud), 114_000);
         assert!(FxOffer::get(john, usd, aud, false).is_none());
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, aud, Quantity::new(114_000), 0)
+            .deposit(john, aud, Quantity::new(114_000), None)
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, aud), 0);
 
-        for side in [true, false] {
+        for side in [FxSide::Buy(()), FxSide::Sell(())] {
             Wrapper::push_from(&chain, john)
                 .st_fx_ofr(
                     aud,
@@ -12702,7 +12912,7 @@ mod tests {
                     Quantity::new(0),
                     back,
                     Quantity::new(ten),
-                    never(),
+                    None,
                     false,
                 )
                 .get()?;
@@ -12718,7 +12928,7 @@ mod tests {
 
         // 10 AUD × 0.791666 is 7.91666 USD. Isabelle owes it, so it rounds up.
         Wrapper::push_from(&chain, isabelle)
-            .deposit(john, aud, Quantity::new(ten), 0)
+            .deposit(john, aud, Quantity::new(ten), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
             .convert(john, aud, usd, Quantity::new(ten), Quantity::new(79_167))
@@ -12732,10 +12942,10 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, usd, Quantity::new(79_167), 0)
+            .deposit(isabelle, usd, Quantity::new(79_167), None)
             .get()?;
         Wrapper::push_from(&chain, john)
-            .deposit(isabelle, aud, Quantity::new(ten), 0)
+            .deposit(isabelle, aud, Quantity::new(ten), None)
             .get()?;
         // John owes it this time, so it rounds down.
         Wrapper::push_from(&chain, isabelle)
@@ -12764,16 +12974,16 @@ mod tests {
             .st_fx_ofr(
                 n.aud,
                 n.usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 65 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
         Wrapper::push_from(&chain, n.isabelle)
-            .deposit(n.john, n.aud, Quantity::new(6), 0)
+            .deposit(n.john, n.aud, Quantity::new(6), None)
             .get()?;
         for _ in 0..2 {
             Wrapper::push_from(&chain, n.isabelle)
@@ -12809,18 +13019,18 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
 
         let zero = Wrapper::push_from(&chain, gary).st_fx_ofr(
             aud,
             usd,
-            true,
+            FxSide::Buy(()),
             Quantity::new(0),
             RATE_SCALE * 50 / 100,
             Quantity::new(0),
-            never(),
+            None,
             false,
         );
         let err = zero.trace.error.as_deref().unwrap_or("(no error)");
@@ -12834,11 +13044,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(40),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12879,11 +13089,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(50),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12910,11 +13120,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(60),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12930,17 +13140,17 @@ mod tests {
             .st_crd_lne(gary, usd, Quantity::new(10_000), false)
             .get()?;
         Wrapper::push_from(&chain, gary)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, gary)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 70 / 100,
                 Quantity::new(500),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -12954,7 +13164,7 @@ mod tests {
             ),
             Quantity::new(1_000),
             Quantity::new(700),
-            0,
+            None,
         );
         let err = too_big.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -12970,12 +13180,12 @@ mod tests {
 
         let id = Wrapper::push_from(&chain, steve)
             .st_req(
-                PayRequest::INVOICE,
-                alice,
+                RequestKind::Invoice(()),
+                Some(alice),
                 usd,
                 Quantity::new(700),
                 "x".into(),
-                never(),
+                None,
             )
             .get()?;
         let inv = Wrapper::push_from(&chain, alice).pay_inv(
@@ -13001,7 +13211,7 @@ mod tests {
                 ),
                 Quantity::new(500),
                 Quantity::new(350),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 500);
@@ -13017,7 +13227,7 @@ mod tests {
                 ),
                 Quantity::new(1),
                 Quantity::new(0),
-                0,
+                None
             )
             .get()
             .is_err());
@@ -13047,13 +13257,13 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         // Reverse 40 AUD (Gary books value from Alice). Deposit auto-nets
         // to 60; convert also nets, so a live two-way book is the same.
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, aud, Quantity::new(40), 0)
+            .deposit(alice, aud, Quantity::new(40), None)
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 60);
         assert_eq!(exp(&chain, alice, gary, aud), 0);
@@ -13062,11 +13272,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -13099,12 +13309,12 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         // Gary already owes Alice 80 USD.
         Wrapper::push_from(&chain, gary)
-            .deposit(alice, usd, Quantity::new(80), 0)
+            .deposit(alice, usd, Quantity::new(80), None)
             .get()?;
         assert_eq!(exp(&chain, alice, gary, usd), 80);
 
@@ -13112,11 +13322,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -13150,7 +13360,7 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
 
@@ -13159,11 +13369,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                false,
+                FxSide::Sell(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -13171,11 +13381,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 80 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -13209,18 +13419,18 @@ mod tests {
                 seal(&chain, alice, vec![hop(gary, aud)], 100.into()),
                 100.into(),
                 100.into(),
-                0,
+                None,
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 0.into(),
                 RATE_SCALE,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -13243,11 +13453,11 @@ mod tests {
             .st_fx_ofr(
                 aud,
                 usd,
-                true,
+                FxSide::Buy(()),
                 Quantity::new(0),
                 RATE_SCALE * 50 / 100,
                 Quantity::new(u64::MAX),
-                never(),
+                None,
                 false,
             )
             .get()?;
@@ -13289,7 +13499,7 @@ mod tests {
         // `deposit` is signed by the debtor: the depositor becomes the creditor.
         // y owes x 100.
         Wrapper::push_from(chain, y)
-            .deposit(x, usd, Quantity::new(100), 0)
+            .deposit(x, usd, Quantity::new(100), None)
             .get()
             .unwrap();
         assert_eq!(both(chain, x, y, usd), (100, 0));
@@ -13298,7 +13508,7 @@ mod tests {
 
         // x owes y 30: cancels against the 100. y owes x 70.
         Wrapper::push_from(chain, x)
-            .deposit(y, usd, Quantity::new(30), 0)
+            .deposit(y, usd, Quantity::new(30), None)
             .get()
             .unwrap();
         assert_eq!(both(chain, x, y, usd), (70, 0));
@@ -13306,7 +13516,7 @@ mod tests {
 
         // x owes y 100: cancels the 70 and flips. x owes y 30.
         Wrapper::push_from(chain, x)
-            .deposit(y, usd, Quantity::new(100), 0)
+            .deposit(y, usd, Quantity::new(100), None)
             .get()
             .unwrap();
         assert_eq!(both(chain, x, y, usd), (0, 30));
@@ -13314,7 +13524,7 @@ mod tests {
 
         // y owes x 30: exactly cancels. The row is gone.
         Wrapper::push_from(chain, y)
-            .deposit(x, usd, Quantity::new(30), 0)
+            .deposit(x, usd, Quantity::new(30), None)
             .get()
             .unwrap();
         assert_eq!(both(chain, x, y, usd), (0, 0));
@@ -13330,7 +13540,7 @@ mod tests {
                 seal(&chain, x, vec![hop(y, usd)], Quantity::new(50)),
                 Quantity::new(50),
                 Quantity::new(50),
-                0,
+                None,
             )
             .get()
             .unwrap();
@@ -13348,7 +13558,7 @@ mod tests {
                 seal(&chain, y, vec![hop(x, usd)], Quantity::new(80)),
                 Quantity::new(80),
                 Quantity::new(80),
-                0,
+                None,
             )
             .get()
             .unwrap();
@@ -13446,20 +13656,20 @@ mod tests {
 
         // A owes B 30.
         Wrapper::push_from(&chain, a)
-            .deposit(b, usd, Quantity::new(30), 0)
+            .deposit(b, usd, Quantity::new(30), None)
             .get()?;
         assert_eq!(both(&chain, b, a, usd), (30, 0));
 
         // B owes A 100: 30 cancels, so B owes A 70 and A owes B nothing.
         Wrapper::push_from(&chain, b)
-            .deposit(a, usd, Quantity::new(100), 0)
+            .deposit(a, usd, Quantity::new(100), None)
             .get()?;
         assert_eq!(exp(&chain, a, b, usd), 70);
         assert_eq!(exp(&chain, b, a, usd), 0);
 
         // A owes B 25 more: cancels 25 of the 70.
         Wrapper::push_from(&chain, a)
-            .deposit(b, usd, Quantity::new(25), 0)
+            .deposit(b, usd, Quantity::new(25), None)
             .get()?;
         assert_eq!(exp(&chain, a, b, usd), 45);
         assert_eq!(exp(&chain, b, a, usd), 0);
@@ -13485,7 +13695,7 @@ mod tests {
 
         // Written-off debt does not become a claim the other way.
         Wrapper::push_from(&chain, a)
-            .deposit(b, usd, Quantity::new(5), 0)
+            .deposit(b, usd, Quantity::new(5), None)
             .get()?;
         assert_eq!(both(&chain, b, a, usd), (5, 0));
         Ok(())
@@ -13520,7 +13730,7 @@ mod tests {
                 seal(&chain, b, vec![hop(a, usd)], Quantity::new(100)),
                 Quantity::new(100),
                 Quantity::new(100),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(exp(&chain, a, b, usd), 100);
@@ -13540,7 +13750,7 @@ mod tests {
                 seal(&chain, b, vec![hop(a, usd)], Quantity::new(1)),
                 Quantity::new(1),
                 Quantity::new(1),
-                0
+                None
             )
             .get()
             .is_err());
@@ -13557,7 +13767,7 @@ mod tests {
             .st_crd_lne(b, usd, Quantity::new(500), false)
             .get()?;
         Wrapper::push_from(&chain, b)
-            .deposit(a, usd, Quantity::new(40), 0)
+            .deposit(a, usd, Quantity::new(40), None)
             .get()?;
         assert_eq!(exp(&chain, a, b, usd), 40);
         Wrapper::push_from(&chain, a)
@@ -13603,7 +13813,7 @@ mod tests {
 
         for amount in [u64::MAX, i64::MAX as u64 + 1] {
             let err = Wrapper::push_from(&chain, b)
-                .deposit(a, usd, Quantity::new(amount), 0)
+                .deposit(a, usd, Quantity::new(amount), None)
                 .get()
                 .expect_err("above i64::MAX");
             assert!(err.to_string().contains("balance range"), "{err}");
@@ -13613,17 +13823,17 @@ mod tests {
 
         // Existing state is untouched by a rejected deposit.
         Wrapper::push_from(&chain, b)
-            .deposit(a, usd, Quantity::new(10), 0)
+            .deposit(a, usd, Quantity::new(10), None)
             .get()?;
         let err = Wrapper::push_from(&chain, b)
-            .deposit(a, usd, Quantity::new(u64::MAX), 0)
+            .deposit(a, usd, Quantity::new(u64::MAX), None)
             .get()
             .expect_err("above i64::MAX");
         assert!(err.to_string().contains("balance range"), "{err}");
         assert_eq!(both(&chain, a, b, usd), (10, 0));
         // The reverse direction would net, but the size check is first.
         let err = Wrapper::push_from(&chain, a)
-            .deposit(b, usd, Quantity::new(u64::MAX), 0)
+            .deposit(b, usd, Quantity::new(u64::MAX), None)
             .get()
             .expect_err("above i64::MAX");
         assert!(err.to_string().contains("balance range"), "{err}");
@@ -13634,18 +13844,18 @@ mod tests {
             .forgive(b, usd, Quantity::new(10))
             .get()?;
         Wrapper::push_from(&chain, b)
-            .deposit(a, usd, Quantity::new(i64::MAX as u64), 0)
+            .deposit(a, usd, Quantity::new(i64::MAX as u64), None)
             .get()?;
         assert_eq!(exp(&chain, a, b, usd), i64::MAX as u64);
         let over = Wrapper::push_from(&chain, b)
-            .deposit(a, usd, Quantity::new(1), 0)
+            .deposit(a, usd, Quantity::new(1), None)
             .get()
             .expect_err("balance would pass i64::MAX");
         assert!(over.to_string().contains("overflow"), "{over}");
         assert_eq!(exp(&chain, a, b, usd), i64::MAX as u64);
         // The other direction nets down, and can then flip within range.
         Wrapper::push_from(&chain, a)
-            .deposit(b, usd, Quantity::new(i64::MAX as u64), 0)
+            .deposit(b, usd, Quantity::new(i64::MAX as u64), None)
             .get()?;
         assert_eq!(both(&chain, a, b, usd), (0, 0));
         assert!(pair_row(a, b, usd).is_none());
@@ -13682,7 +13892,7 @@ mod tests {
                 seal(&chain, b, vec![hop(a, usd)], Quantity::new(60)),
                 Quantity::new(60),
                 Quantity::new(60),
-                0,
+                None,
             )
             .get()?;
         assert_eq!(remaining(), 140);
@@ -13710,7 +13920,7 @@ mod tests {
 
         // Repaying (netting) does not give the spent budget back.
         Wrapper::push_from(&chain, a)
-            .deposit(b, usd, Quantity::new(60), 0)
+            .deposit(b, usd, Quantity::new(60), None)
             .get()?;
         assert_eq!(both(&chain, a, b, usd), (0, 0));
         assert_eq!(remaining(), 100);
@@ -13935,7 +14145,7 @@ mod tests {
         give_tokens(&chain, net.dan, eve, net.gas, 500);
         post_token_pool(&chain, eve, net.aud, net.gas, 500, 500);
         Wrapper::push_from(&chain, eve)
-            .st_glb_fwd(net.aud, Quantity::new(10_000), 0, never(), true)
+            .set_forward(None, net.aud, Quantity::new(10_000), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, eve)
             .st_crd_lne(net.dan, net.aud, Quantity::new(0), false)
@@ -13986,10 +14196,10 @@ mod tests {
             .st_crd_lne(buyer, net.aud, Quantity::new(100_000), false)
             .get()?;
         Wrapper::push_from(&chain, net.dan)
-            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, net.john)
-            .st_glb_fwd(net.aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, net.aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, net.dan)
             .st_crd_lne(net.john, net.aud, Quantity::new(100_000), false)
@@ -14363,12 +14573,12 @@ mod tests {
         // John can pay down Dan's debt even without a line. Eve has neither.
         seller.rm_crd_lne(john, aud).get()?;
         seller
-            .deposit(john, aud, Quantity::new(1_500_000), 0)
+            .deposit(john, aud, Quantity::new(1_500_000), None)
             .get()?;
         seller.st_crd_lne(eve, aud, Quantity::new(0), false).get()?;
         let forward = |owner, fixed, ppm| {
             Wrapper::push_from(&chain, owner)
-                .st_glb_fwd(aud, Quantity::new(fixed), ppm, never(), true)
+                .set_forward(None, aud, Quantity::new(fixed), ppm, None, true)
                 .get()
         };
         forward(john, 10_000, 10_000)?;
@@ -14417,9 +14627,11 @@ mod tests {
         let seller = Wrapper::push_from(&chain, dan);
         // Dan owes John 50 (capacity 200). Bob owes Dan 90 (only 60 left).
         // Eve's line in the opposite direction offers no capacity for this sale.
-        seller.deposit(john, aud, Quantity::new(500_000), 0).get()?;
+        seller
+            .deposit(john, aud, Quantity::new(500_000), None)
+            .get()?;
         Wrapper::push_from(&chain, bob)
-            .deposit(dan, aud, Quantity::new(900_000), 0)
+            .deposit(dan, aud, Quantity::new(900_000), None)
             .get()?;
         seller.rm_crd_lne(eve, aud).get()?;
         Wrapper::push_from(&chain, eve)
@@ -14442,7 +14654,7 @@ mod tests {
         // Leave Bob one unit short after quoting. Even John's earlier draw must roll back.
         let extra = Quantity::new(600_001 - bob_owed);
         Wrapper::push_from(&chain, bob)
-            .deposit(dan, aud, extra, 0)
+            .deposit(dan, aud, extra, None)
             .get()?;
         credit_relay(&chain, dan, gas, 3_000_000);
         let err = sell().expect_err("stale second leg");
@@ -14481,7 +14693,7 @@ mod tests {
                 .st_crd_lne(debtor, aud, Quantity::new(3_000_000), false)
                 .get()?;
             Wrapper::push_from(&chain, debtor)
-                .st_glb_fwd(aud, Quantity::new(0), 0, never(), debtor == john)
+                .set_forward(None, aud, Quantity::new(0), 0, None, debtor == john)
                 .get()?;
         }
         let quote = || split_plan(&chain, dan, aud, gas, Some(4));
@@ -14491,7 +14703,7 @@ mod tests {
         // Bob and Eve at 150 each pay 257.1428. Eve's fixed 29.8928 brings
         // that down to exactly John's 227.2500 through Bob. A tie stays routed.
         Wrapper::push_from(&chain, eve)
-            .st_glb_fwd(aud, Quantity::new(298_928), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(298_928), 0, None, true)
             .get()?;
         let routed = quote();
         assert_eq!(routed["owed"], "2272500");
@@ -14539,10 +14751,10 @@ mod tests {
             .st_crd_lne(eve, usd, Quantity::new(3_000_000), false)
             .get()?;
         middle
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, eve)
-            .st_glb_fwd(usd, Quantity::new(0), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(0), 0, None, true)
             .get()?;
         post_fx(&chain, eve, aud, usd, 120);
         post_fx(&chain, bob, usd, aud, 100);
@@ -14557,7 +14769,7 @@ mod tests {
         // Bob's line is still huge, but his signed balance has room only
         // for a partial fill, not the route's last draw.
         middle
-            .deposit(dan, aud, Quantity::new(i64::MAX as u64 - 1_500_000), 0)
+            .deposit(dan, aud, Quantity::new(i64::MAX as u64 - 1_500_000), None)
             .get()?;
         let split = quote();
         assert_eq!(split["legs"].as_array().unwrap().len(), 2, "{split}");
@@ -14578,7 +14790,7 @@ mod tests {
         post_token_pool(&chain, eve, usd, gas, 12_000_000, 9_000_000);
         post_fx(&chain, eve, usd, aud, 100);
         owner
-            .st_glb_fwd(aud, Quantity::new(0), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(0), 0, None, true)
             .get()?;
         seller
             .st_crd_lne(eve, aud, Quantity::new(3_000_000), false)
@@ -14587,7 +14799,7 @@ mod tests {
         assert_eq!(quote()["owed"], "2999990");
 
         // Netting Dan's old USD debt leaves the first hop one unit short.
-        seller.deposit(eve, usd, Quantity::new(1), 0).get()?;
+        seller.deposit(eve, usd, Quantity::new(1), None).get()?;
         let split = quote();
         assert_eq!(split["legs"].as_array().unwrap().len(), 2, "{split}");
         owner.st_crd_lne(dan, usd, Quantity::new(1), true).get()?;
@@ -14683,7 +14895,7 @@ mod tests {
         post_token_pool(&chain, john, aud, gas, start, 100);
         give_tokens(&chain, john, dan, gas, 1);
         Wrapper::push_from(&chain, john)
-            .st_glb_fwd(aud, Quantity::new(1), 0, never(), true)
+            .set_forward(None, aud, Quantity::new(1), 0, None, true)
             .get()?;
         Wrapper::push_from(&chain, john)
             .st_crd_lne(dan, aud, Quantity::new(100_000), false)
@@ -14747,7 +14959,7 @@ mod tests {
         for ((debtor, creditor, _), debt) in CYCLE.into_iter().zip(debts) {
             if debt != 0 {
                 Wrapper::push_from(chain, debtor)
-                    .deposit(creditor, usd, Quantity::new(debt), 0)
+                    .deposit(creditor, usd, Quantity::new(debt), None)
                     .get()
                     .unwrap();
             }
@@ -14758,7 +14970,7 @@ mod tests {
     fn allow_cycle(chain: &psibase::Chain, asset: u16) {
         for who in [JOHN, BRANDON, MIKE] {
             Wrapper::push_from(chain, who)
-                .st_netting(AccountNumber::new(0), asset, Some(true))
+                .st_netting(None, asset, Some(true))
                 .get()
                 .unwrap();
         }
@@ -14832,16 +15044,20 @@ mod tests {
             );
         }
         let outsider = Wrapper::push_from(&chain, alice);
-        assert!(outsider.st_netting(alice, usd, Some(true)).get().is_err());
-        assert!(outsider.st_netting(JOHN, 0, Some(true)).get().is_err());
         assert!(outsider
-            .st_netting(account!("missing"), usd, Some(true))
+            .st_netting(Some(alice), usd, Some(true))
+            .get()
+            .is_err());
+        assert!(outsider
+            .st_netting(Some(JOHN), 0, Some(true))
+            .get()
+            .is_err());
+        assert!(outsider
+            .st_netting(Some(account!("missing")), usd, Some(true))
             .get()
             .is_err());
         assert!(netting_settings(&chain, alice).is_empty());
-        outsider
-            .st_netting(AccountNumber::new(0), usd, Some(true))
-            .get()?;
+        outsider.st_netting(None, usd, Some(true)).get()?;
         assert!(settlement_quote(&chain, alice, usd).is_none());
         for who in [JOHN, BRANDON, MIKE] {
             let (amount, _, _) = settlement_quote(&chain, who, usd).unwrap();
@@ -14863,7 +15079,7 @@ mod tests {
         let aud = Asset::get_by_symbol_assert(account!("aud")).id;
         let john = Wrapper::push_from(&chain, JOHN);
         let draw = Quantity::new(90_000);
-        john.deposit(BRANDON, aud, draw, 0).get()?;
+        john.deposit(BRANDON, aud, draw, None).get()?;
         allow_cycle(&chain, usd);
         allow_cycle(&chain, aud);
         assert!(settlement_quote(&chain, MIKE, usd).is_none());
@@ -14874,7 +15090,7 @@ mod tests {
             .st_crd_lne(JOHN, usd, Quantity::new(100_000), true)
             .get()?;
         let route = seal(&chain, JOHN, vec![hop(BRANDON, usd)], draw);
-        john.path_pay(route, draw, draw, 0).get()?;
+        john.path_pay(route, draw, draw, None).get()?;
         let remaining = || Pair::line(BRANDON, JOHN, usd).unwrap().remaining.value;
         assert_eq!(remaining(), 10_000);
         assert_cycle(&chain, usd, [90_000, 52_500, 70_000]);
@@ -14904,15 +15120,15 @@ mod tests {
         chain.new_account(alice)?;
         let a = Wrapper::push_from(&chain, alice);
         let brandon = Wrapper::push_from(&chain, BRANDON);
-        brandon.deposit(alice, usd, 90_000.into(), 0).get()?;
-        a.deposit(JOHN, usd, 70_000.into(), 0).get()?;
-        a.st_netting(JOHN, usd, Some(true)).get()?;
+        brandon.deposit(alice, usd, 90_000.into(), None).get()?;
+        a.deposit(JOHN, usd, 70_000.into(), None).get()?;
+        a.st_netting(Some(JOHN), usd, Some(true)).get()?;
         let (five, old, _) = settlement_quote(&chain, BRANDON, usd).unwrap();
         assert_eq!(five.value, 50_000);
         assert_eq!(settlement_quote(&chain, JOHN, usd).unwrap().0, five);
         assert!(settlement_quote(&chain, alice, usd).is_none());
 
-        a.st_netting(BRANDON, usd, Some(true)).get()?;
+        a.st_netting(Some(BRANDON), usd, Some(true)).get()?;
         let (seven, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
         assert_eq!(seven.value, 70_000);
         Wrapper::push_from(&chain, JOHN)
@@ -14939,11 +15155,9 @@ mod tests {
         let usd = settlement_net(&chain, [50_000; 3]);
         for (who, creditor, debtor) in CYCLE {
             let owner = Wrapper::push_from(&chain, who);
-            owner
-                .st_netting(AccountNumber::new(0), usd, Some(false))
-                .get()?;
+            owner.st_netting(None, usd, Some(false)).get()?;
             for peer in [creditor, debtor] {
-                owner.st_netting(peer, usd, Some(true)).get()?;
+                owner.st_netting(Some(peer), usd, Some(true)).get()?;
             }
         }
         let (amount, proposal, _) = settlement_quote(&chain, MIKE, usd).unwrap();
@@ -14993,7 +15207,7 @@ mod tests {
             let owner = Wrapper::push_from(&chain, who);
             for peer in [creditor, debtor] {
                 let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
-                owner.st_netting(peer, usd, Some(false)).get()?;
+                owner.st_netting(Some(peer), usd, Some(false)).get()?;
                 let settings = netting_settings(&chain, who);
                 assert_eq!(settings.len(), 2);
                 assert!(settings.contains(&global[0]));
@@ -15005,7 +15219,7 @@ mod tests {
                 assert!(settlement_quote(&chain, JOHN, usd).is_none(), "{denied}");
                 john.settle(usd, amount, proposal).get().expect_err(&denied);
                 assert_cycle(&chain, usd, [50_000; 3]);
-                owner.st_netting(peer, usd, None).get()?;
+                owner.st_netting(Some(peer), usd, None).get()?;
                 assert_eq!(netting_settings(&chain, who), global);
             }
         }
@@ -15026,7 +15240,7 @@ mod tests {
             let (amount, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
             assert_eq!(amount.value, 50_000);
             Wrapper::push_from(&chain, debtor)
-                .deposit(creditor, usd, Quantity::new(1), 0)
+                .deposit(creditor, usd, Quantity::new(1), None)
                 .get()?;
             debts[i] += 1;
             assert!(john.settle(usd, amount, proposal).get().is_err());
@@ -15066,7 +15280,7 @@ mod tests {
         assert!(john.settle(usd, amount, tampered).get().is_err());
         let payment = seal(&chain, JOHN, vec![hop(MIKE, usd)], amount);
         assert!(john.settle(usd, amount, payment).get().is_err());
-        assert!(john.path_pay(proposal, amount, amount, 0).get().is_err());
+        assert!(john.path_pay(proposal, amount, amount, None).get().is_err());
         assert_cycle(&chain, usd, [50_000; 3]);
 
         // A fresh nonce hides repeated lookups. Even reusing the same key
@@ -15093,7 +15307,7 @@ mod tests {
         offer_line(&chain, BRANDON, JOHN, usd);
         offer_line(&chain, MIKE, BRANDON, usd);
         let brandon = Wrapper::push_from(&chain, BRANDON);
-        brandon.st_netting(MIKE, usd, Some(true)).get()?;
+        brandon.st_netting(Some(MIKE), usd, Some(true)).get()?;
         let consent = netting_settings(&chain, BRANDON);
         assert_eq!(
             consent,
@@ -15112,45 +15326,53 @@ mod tests {
         let john = Wrapper::push_from(&chain, JOHN);
         let send = Quantity::new(100);
         let route = seal(&chain, JOHN, vec![hop(BRANDON, usd), hop(MIKE, usd)], send);
-        let unposted = john.path_pay(route, send, Quantity::new(0), 0).get();
+        let unposted = john.path_pay(route, send, Quantity::new(0), None).get();
         assert!(unposted.is_err());
         brandon
-            .st_glb_fwd(usd, Quantity::new(10), 0, never(), true)
+            .set_forward(None, usd, Quantity::new(10), 0, None, true)
             .get()?;
         let (route, input, output, hops) = quote_route(&chain, JOHN, MIKE, usd, 90)?;
         assert_eq!((input, output, hops), (100, 90, 2));
-        john.path_pay(route, send, Quantity::new(90), 0).get()?;
+        john.path_pay(route, send, Quantity::new(90), None).get()?;
         assert_eq!(exp(&chain, BRANDON, JOHN, usd), 100);
         assert_eq!(exp(&chain, MIKE, BRANDON, usd), 90);
 
         for fee in [1, 2] {
             brandon
-                .st_fwd_ofr(MIKE, usd, Quantity::new(fee), 0, never(), true)
+                .set_forward(Some(MIKE), usd, Quantity::new(fee), 0, None, true)
                 .get()?;
             assert_eq!(netting_settings(&chain, BRANDON), consent);
         }
-        brandon.st_fwd_unk(MIKE, usd, false).get()?;
+        brandon
+            .set_forward(Some(MIKE), usd, Quantity::new(2), 0, None, false)
+            .get()?;
         assert_eq!(netting_settings(&chain, BRANDON), consent);
         brandon
-            .st_fwd_ofr(MIKE, usd, 1.into(), 0, TimePointSec { seconds: 1 }, true)
+            .set_forward(
+                Some(MIKE),
+                usd,
+                1.into(),
+                0,
+                Some(TimePointSec { seconds: 1 }),
+                true,
+            )
             .get()?;
         assert_eq!(netting_settings(&chain, BRANDON), consent);
         let (_, input, _, _) = quote_route(&chain, JOHN, MIKE, usd, 90)?;
         assert_eq!(input, 100, "expired terms still fall back to global");
-        brandon.rm_fwd_ofr(MIKE, usd).get()?;
+        brandon.rm_forward(Some(MIKE), usd).get()?;
         assert_eq!(netting_settings(&chain, BRANDON), consent);
 
-        let global = AccountNumber::new(0);
-        brandon.st_netting(global, usd, Some(false)).get()?;
-        brandon.st_netting(MIKE, usd, None).get()?;
+        brandon.st_netting(None, usd, Some(false)).get()?;
+        brandon.st_netting(Some(MIKE), usd, None).get()?;
         let settings = netting_settings(&chain, BRANDON);
         assert_eq!(settings.len(), 1);
         assert_eq!(settings[0]["allowed"], false);
         let (_, input, _, _) = quote_route(&chain, JOHN, MIKE, usd, 90)?;
         assert_eq!(input, 100, "setting consent must preserve the fee");
-        brandon.rm_glb_fwd(usd).get()?;
+        brandon.rm_forward(None, usd).get()?;
         assert_eq!(netting_settings(&chain, BRANDON), settings);
-        brandon.st_netting(global, usd, None).get()?;
+        brandon.st_netting(None, usd, None).get()?;
         assert!(netting_settings(&chain, BRANDON).is_empty());
         Ok(())
     }

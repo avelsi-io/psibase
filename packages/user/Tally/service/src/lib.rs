@@ -16,9 +16,10 @@ pub mod service {
     use crate::tables::{
         assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
         path_required_send, pay_from_vault, run_path, run_sell_path, vault_balance, ActivityKind,
-        Asset, BookAuth, CashQuote, ClaimOffer, Connection, ForwardOffer, FxOffer, InitRow,
-        InitTable, Pair, PayAuth, PayRequest, RouteKey, RouteKeyTable, RoutingPolicy, Row,
-        TallyInvite, TallyRelay, TokenRelay, TokenSellLeg, GLOBAL,
+        Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, Connection, ForwardOffer,
+        FxOffer, FxSide, InitRow, InitTable, Pair, PayAuth, PayRequest, RequestKind, RouteKey,
+        RouteKeyTable, RoutingPolicy, Row, TallyInvite, TallyRelay, TokenRelay, TokenSellLeg,
+        GLOBAL,
     };
     use psibase::{
         services::events,
@@ -144,17 +145,17 @@ pub mod service {
 
     /// Debtor (sender) lets `creditor` book deposits onto them in `asset_id`,
     /// up to `remaining`. Dual of a credit line: they may *write* that you
-    /// owe them. `expires_at` 0 = never. Replaces any existing row for this
+    /// owe them. `expires_at` omitted = never. Replaces any existing row for this
     /// pair/asset.
     #[action]
     fn st_bk_ath(
         creditor: AccountNumber,
         asset_id: u16,
         remaining: Quantity,
-        expires_at: TimePointSec,
+        expires_at: Option<TimePointSec>,
     ) {
         let debtor = get_sender();
-        BookAuth::upsert(debtor, creditor, asset_id, remaining, expires_at);
+        BookAuth::upsert(debtor, creditor, asset_id, remaining, expiry(expires_at));
         emit_pair_activity(
             debtor,
             debtor,
@@ -229,212 +230,88 @@ pub mod service {
         );
     }
 
-    /// Post/update a **specific** path-forward offer (`next_hop` ≠ 0).
-    ///
-    /// Poster sits in the middle of `path_pay`; next hop is `next_hop`.
-    /// Fees: Stripe-style `out = in * (1 - fee_percent) - fee_fixed`.
-    #[action]
-    fn st_fwd_ofr(
-        next_hop: AccountNumber,
-        asset_id: u16,
-        fee_fixed: Quantity,
-        fee_percent: u32,
-        expires_at: TimePointSec,
-        allow_unknown: bool,
-    ) {
-        assert!(
-            next_hop != ForwardOffer::GLOBAL,
-            "use st_glb_fwd for global forward offer (next hop 0)"
-        );
-        ForwardOffer::upsert(
-            get_sender(),
-            next_hop,
-            asset_id,
-            fee_fixed,
-            fee_percent,
-            expires_at,
-            allow_unknown,
-        );
+    fn account_or_global(account: Option<AccountNumber>) -> AccountNumber {
+        assert!(account != Some(GLOBAL), "account must not be zero");
+        account.unwrap_or(GLOBAL)
     }
 
-    /// Post/update a **global** path-forward offer (`next_hop = 0`).
+    fn expiry(value: Option<TimePointSec>) -> TimePointSec {
+        assert!(
+            value.is_none_or(|t| t.seconds > 0),
+            "expiry must be positive"
+        );
+        value.unwrap_or_default()
+    }
+
+    fn request_or_none(id: Option<u32>) -> u32 {
+        assert!(id != Some(0), "request id must not be zero");
+        id.unwrap_or_default()
+    }
+
+    /// Replace all forwarding terms. Omit next_hop for the currency default.
     #[action]
-    fn st_glb_fwd(
+    fn set_forward(
+        next_hop: Option<AccountNumber>,
         asset_id: u16,
         fee_fixed: Quantity,
-        fee_percent: u32,
-        expires_at: TimePointSec,
+        fee_ppm: u32,
+        expires_at: Option<TimePointSec>,
         allow_unknown: bool,
     ) {
         ForwardOffer::upsert(
             get_sender(),
-            ForwardOffer::GLOBAL,
+            account_or_global(next_hop),
             asset_id,
             fee_fixed,
-            fee_percent,
-            expires_at,
+            fee_ppm,
+            expiry(expires_at),
             allow_unknown,
         );
     }
 
-    /// Remove a **specific** path-forward offer.
+    /// Remove forwarding without changing settlement permissions.
     #[action]
-    fn rm_fwd_ofr(next_hop: AccountNumber, asset_id: u16) {
-        assert!(
-            next_hop != ForwardOffer::GLOBAL,
-            "use rm_glb_fwd for global forward offer"
-        );
-        ForwardOffer::remove(get_sender(), next_hop, asset_id);
+    fn rm_forward(next_hop: Option<AccountNumber>, asset_id: u16) {
+        ForwardOffer::remove(get_sender(), account_or_global(next_hop), asset_id);
     }
 
-    /// Remove a **global** path-forward offer.
+    /// Omit counterparty for the currency default, or allowed to clear a preference.
     #[action]
-    fn rm_glb_fwd(asset_id: u16) {
-        ForwardOffer::remove(get_sender(), ForwardOffer::GLOBAL, asset_id);
-    }
-
-    /// Set `allow_unknown` on a posted path-forward offer (`next_hop` 0 = global).
-    #[action]
-    fn st_fwd_unk(next_hop: AccountNumber, asset_id: u16, allow_unknown: bool) {
-        ForwardOffer::set_allow_unknown(get_sender(), next_hop, asset_id, allow_unknown);
-    }
-
-    /// Consent to circular settlement, independent of forwarding. Counterparty
-    /// 0 sets the currency default. `None` removes the override (default off).
-    #[action]
-    fn st_netting(counterparty: AccountNumber, asset_id: u16, allowed: Option<bool>) {
-        RoutingPolicy::set_netting(get_sender(), counterparty, asset_id, allowed);
-    }
-
-    /// Post/update a **specific** buy offer (`debtor` ≠ 0). Takers call
-    /// `sell_claim`.
-    #[action]
-    fn st_buy_clm(
-        debtor: AccountNumber,
-        asset_id: u16,
-        fee_fixed: Quantity,
-        fee_percent: i32,
-        remaining: Quantity,
-        expires_at: TimePointSec,
-    ) {
-        assert!(
-            debtor != ClaimOffer::GLOBAL,
-            "use st_glb_buy for global buy offer (debtor 0)"
-        );
-        ClaimOffer::upsert(
+    fn st_netting(counterparty: Option<AccountNumber>, asset_id: u16, allowed: Option<bool>) {
+        RoutingPolicy::set_netting(
             get_sender(),
-            debtor,
+            account_or_global(counterparty),
             asset_id,
-            ClaimOffer::BUY,
-            fee_fixed,
-            fee_percent,
-            remaining,
-            expires_at,
+            allowed,
         );
     }
 
-    /// Post/update a **global** buy offer (`debtor = 0`). Spread only.
-    /// `remaining` is the face budget for every debtor; the buyer's line
-    /// still caps each take.
+    /// Omit debtor to share one face budget across all debtors on this side.
     #[action]
-    fn st_glb_buy(
+    fn set_claim(
+        debtor: Option<AccountNumber>,
         asset_id: u16,
+        side: ClaimSide,
         fee_fixed: Quantity,
-        fee_percent: i32,
+        fee_ppm: i32,
         remaining: Quantity,
-        expires_at: TimePointSec,
+        expires_at: Option<TimePointSec>,
     ) {
         ClaimOffer::upsert(
             get_sender(),
-            ClaimOffer::GLOBAL,
+            account_or_global(debtor),
             asset_id,
-            ClaimOffer::BUY,
+            side,
             fee_fixed,
-            fee_percent,
+            fee_ppm,
             remaining,
-            expires_at,
+            expiry(expires_at),
         );
     }
 
-    /// Remove a **specific** buy offer.
     #[action]
-    fn rm_buy_clm(debtor: AccountNumber, asset_id: u16) {
-        assert!(
-            debtor != ClaimOffer::GLOBAL,
-            "use rm_glb_buy for global buy offer"
-        );
-        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::BUY).erase();
-    }
-
-    /// Remove a **global** buy offer.
-    #[action]
-    fn rm_glb_buy(asset_id: u16) {
-        ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::BUY).erase();
-    }
-
-    /// Post/update a **specific** sell offer (`debtor` ≠ 0). Takers call
-    /// `buy_claim`.
-    #[action]
-    fn st_sell_clm(
-        debtor: AccountNumber,
-        asset_id: u16,
-        fee_fixed: Quantity,
-        fee_percent: i32,
-        remaining: Quantity,
-        expires_at: TimePointSec,
-    ) {
-        assert!(
-            debtor != ClaimOffer::GLOBAL,
-            "use st_glb_sell for global sell offer (debtor 0)"
-        );
-        ClaimOffer::upsert(
-            get_sender(),
-            debtor,
-            asset_id,
-            ClaimOffer::SELL,
-            fee_fixed,
-            fee_percent,
-            remaining,
-            expires_at,
-        );
-    }
-
-    /// Post/update a **global** sell offer (`debtor = 0`).
-    #[action]
-    fn st_glb_sell(
-        asset_id: u16,
-        fee_fixed: Quantity,
-        fee_percent: i32,
-        remaining: Quantity,
-        expires_at: TimePointSec,
-    ) {
-        ClaimOffer::upsert(
-            get_sender(),
-            ClaimOffer::GLOBAL,
-            asset_id,
-            ClaimOffer::SELL,
-            fee_fixed,
-            fee_percent,
-            remaining,
-            expires_at,
-        );
-    }
-
-    /// Remove a **specific** sell offer.
-    #[action]
-    fn rm_sell_clm(debtor: AccountNumber, asset_id: u16) {
-        assert!(
-            debtor != ClaimOffer::GLOBAL,
-            "use rm_glb_sell for global sell offer"
-        );
-        ClaimOffer::get_assert(get_sender(), debtor, asset_id, ClaimOffer::SELL).erase();
-    }
-
-    /// Remove a **global** sell offer.
-    #[action]
-    fn rm_glb_sell(asset_id: u16) {
-        ClaimOffer::get_assert(get_sender(), ClaimOffer::GLOBAL, asset_id, ClaimOffer::SELL)
-            .erase();
+    fn rm_claim(debtor: Option<AccountNumber>, asset_id: u16, side: ClaimSide) {
+        ClaimOffer::get_assert(get_sender(), account_or_global(debtor), asset_id, side).erase();
     }
 
     /// Seller (sender) sells claims on `debtor` to `buyer` under the buyer's
@@ -454,7 +331,7 @@ pub mod service {
         min_proceeds: Quantity,
     ) {
         let seller = get_sender();
-        ClaimOffer::get_live(buyer, debtor, asset_id, ClaimOffer::BUY).execute(
+        ClaimOffer::get_live(buyer, debtor, asset_id, ClaimSide::Buy(())).execute(
             seller,
             seller,
             buyer,
@@ -485,7 +362,7 @@ pub mod service {
         max_cost: Quantity,
     ) {
         let buyer = get_sender();
-        ClaimOffer::get_live(seller, debtor, asset_id, ClaimOffer::SELL).execute(
+        ClaimOffer::get_live(seller, debtor, asset_id, ClaimSide::Sell(())).execute(
             buyer,
             seller,
             buyer,
@@ -498,7 +375,7 @@ pub mod service {
 
     /// Poster posts one side of a from→to quote.
     ///
-    /// `poster_is_creditor`: the quote applies when the poster is owed
+    /// Buy: the quote applies when the poster is owed
     /// `from_asset`. The other direction is a separate post. On convert the
     /// fee is added on this side and subtracted when the poster owes the
     /// from-asset. Path pay uses only the creditor side, and subtracts the
@@ -517,30 +394,30 @@ pub mod service {
     fn st_fx_ofr(
         from_asset: u16,
         to_asset: u16,
-        poster_is_creditor: bool,
+        side: FxSide,
         fee_fixed: Quantity,
         fx_rate: u64,
         remaining: Quantity,
-        expires_at: TimePointSec,
+        expires_at: Option<TimePointSec>,
         rebook_only: bool,
     ) {
         FxOffer::upsert(
             get_sender(),
             from_asset,
             to_asset,
-            poster_is_creditor,
+            side == FxSide::Buy(()),
             fee_fixed,
             fx_rate,
             remaining,
-            expires_at,
+            expiry(expires_at),
             rebook_only,
         );
     }
 
     /// Remove one side of a from→to quote.
     #[action]
-    fn rm_fx_ofr(from_asset: u16, to_asset: u16, poster_is_creditor: bool) {
-        FxOffer::get_assert(get_sender(), from_asset, to_asset, poster_is_creditor).erase();
+    fn rm_fx_ofr(from_asset: u16, to_asset: u16, side: FxSide) {
+        FxOffer::get_assert(get_sender(), from_asset, to_asset, side == FxSide::Buy(())).erase();
     }
 
     /// Post a constant-product relay between two Tally assets.
@@ -696,7 +573,7 @@ pub mod service {
 
     /// Post a cash quote: Tally `asset_id` ↔ Tokens `token_id`.
     ///
-    /// `is_out` true: taker draws Tally, receives tokens. False: taker sends
+    /// Out: taker draws Tally, receives tokens. In: taker sends
     /// tokens, books a Tally deposit onto the poster.
     /// `fee_fixed` is in Tally units for out, token units for in.
     /// `fx_rate`: `to = (from − fee) * fx_rate / RATE_SCALE`.
@@ -709,30 +586,36 @@ pub mod service {
     fn st_csh_qte(
         asset_id: u16,
         token_id: u32,
-        is_out: bool,
+        direction: CashDirection,
         fee_fixed: Quantity,
         fx_rate: u64,
         remaining: Quantity,
-        expires_at: TimePointSec,
+        expires_at: Option<TimePointSec>,
         fund_tokens: Quantity,
     ) {
         CashQuote::upsert(
             get_sender(),
             asset_id,
             token_id,
-            is_out,
+            direction == CashDirection::Out(()),
             fee_fixed,
             fx_rate,
             remaining,
-            expires_at,
+            expiry(expires_at),
             fund_tokens,
         );
     }
 
     /// Remove a cash quote.
     #[action]
-    fn rm_csh_qte(asset_id: u16, token_id: u32, is_out: bool) {
-        CashQuote::get_assert(get_sender(), asset_id, token_id, is_out).erase();
+    fn rm_csh_qte(asset_id: u16, token_id: u32, direction: CashDirection) {
+        CashQuote::get_assert(
+            get_sender(),
+            asset_id,
+            token_id,
+            direction == CashDirection::Out(()),
+        )
+        .erase();
     }
 
     /// Tokens in `owner`'s cash vault. Read-only. The query service cannot
@@ -821,7 +704,7 @@ pub mod service {
         );
     }
 
-    /// Take the clicked from→to order. `poster_is_creditor` selects the row.
+    /// Take the clicked from→to order. The side selects the row.
     ///
     /// A buy rebooks from-asset the sender still owes the poster, then opens
     /// both legs for the rest of the click. If the poster already owes the
@@ -837,7 +720,7 @@ pub mod service {
         poster: AccountNumber,
         from_asset: u16,
         to_asset: u16,
-        poster_is_creditor: bool,
+        side: FxSide,
         amount_from: Quantity,
         to_bound: i64,
     ) {
@@ -846,7 +729,7 @@ pub mod service {
             poster,
             from_asset,
             to_asset,
-            poster_is_creditor,
+            side == FxSide::Buy(()),
             amount_from,
             to_bound,
         );
@@ -879,10 +762,11 @@ pub mod service {
     /// Book a **deposit**: sender receives value and credits `depositor`. A
     /// claim the other way is cancelled first.
     ///
-    /// `request_id` 0 = none. Non-zero must be a live please-book posted by
+    /// `request_id` if supplied must be a live please-book posted by
     /// `depositor` naming the sender as creditor.
     #[action]
-    fn deposit(depositor: AccountNumber, asset_id: u16, amount: Quantity, request_id: u32) {
+    fn deposit(depositor: AccountNumber, asset_id: u16, amount: Quantity, request_id: Option<u32>) {
+        let request_id = request_or_none(request_id);
         let receiver = get_sender();
         assert!(depositor != receiver, "cannot deposit from self");
         assert_account_exists(depositor);
@@ -1083,11 +967,12 @@ pub mod service {
     ///
     /// Each draw **auto-nets** that pair/asset (via [`Connection::draw`]).
     ///
-    /// `request_id` 0 = none. Non-zero must be a live invoice; last hop must
+    /// `request_id` if supplied must be a live invoice; last hop must
     /// be the invoice poster in that asset. Partial payments are allowed,
     /// but the last draw must not exceed the invoice's remaining amount.
     #[action]
-    fn path_pay(route: String, amount: Quantity, min_return: Quantity, request_id: u32) {
+    fn path_pay(route: String, amount: Quantity, min_return: Quantity, request_id: Option<u32>) {
+        let request_id = request_or_none(request_id);
         assert!(amount.value > 0, "path_pay amount must be positive");
         let opened = open_route(&route);
         assert_route_payer(&opened);
@@ -1348,27 +1233,27 @@ pub mod service {
         PayAuth::cancel(id, get_sender(), force_cancel);
     }
 
-    /// Post an invoice (`1`) or please-book (`2`).
+    /// Post an invoice or please-book.
     ///
-    /// Invoice: poster is payee; `counterparty` is who was billed (`0` = anyone).
+    /// Invoice: poster is payee; `counterparty` is who was billed (omit for anyone).
     /// Please-book: poster asks `counterparty` (creditor) to deposit them.
     #[action]
     fn st_req(
-        kind: u8,
-        counterparty: AccountNumber,
+        kind: RequestKind,
+        counterparty: Option<AccountNumber>,
         asset_id: u16,
         amount: Quantity,
         memo: Memo,
-        expires_at: TimePointSec,
+        expires_at: Option<TimePointSec>,
     ) -> u32 {
         PayRequest::create(
             kind,
             get_sender(),
-            counterparty,
+            account_or_global(counterparty),
             asset_id,
             amount,
             memo,
-            expires_at,
+            expiry(expires_at),
         )
     }
 

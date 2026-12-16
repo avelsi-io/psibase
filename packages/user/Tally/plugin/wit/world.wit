@@ -1,6 +1,11 @@
 package tally:plugin;
 
 interface types {
+    enum claim-side { buy, sell }
+    enum fx-side { buy, sell }
+    enum cash-direction { in, out }
+    enum request-kind { invoice, please-book }
+
     /// Token + id from `create-invite` (token is the claim-URL secret).
     record created-invite {
         invite-token: string,
@@ -36,7 +41,7 @@ interface helpers {
 
 interface api {
     use host:types/types.{error};
-    use types.{created-invite, token-sell-leg};
+    use types.{created-invite, token-sell-leg, claim-side, fx-side, cash-direction, request-kind};
 
     /// Creditor posts/updates a credit line to `debtor` in `asset-id`.
     /// `limit` is a human decimal string (e.g. `"100.00"`).
@@ -52,12 +57,12 @@ interface api {
     remove-credit-line: func(debtor: string, asset-id: u16) -> result<_, error>;
 
     /// Debtor (sender) lets `creditor` book deposits onto them, up to
-    /// `remaining` (human decimal). `expires-at-seconds` 0 = never.
+    /// `remaining` (human decimal). Omit `expires-at-seconds` for no expiry.
     set-book-auth: func(
         creditor: string,
         asset-id: u16,
         remaining: string,
-        expires-at-seconds: u32,
+        expires-at-seconds: option<u32>,
     ) -> result<_, error>;
 
     /// Revoke the sender's book-auth to `creditor`.
@@ -72,112 +77,46 @@ interface api {
         memo: string,
     ) -> result<_, error>;
 
-    /// Post a path-forward offer toward a **specific** next hop. Prefer global
-    /// when possible. `fee-fixed` is a human decimal in `asset-id` units.
-    /// `fee-percent-ppm` is ppm (`10_000` = 1%).
+    /// Omit `next-hop` to post a global path-forward offer.
+    /// `fee-fixed` is a human decimal in `asset-id` units. 10,000 ppm = 1%.
     /// `allow-unknown`: closed (false) requires the poster already know the
     /// next hop; open (true) lets anyone who lined the poster become their
     /// creditor. Applied on insert and update.
     set-forward-offer: func(
-        next-hop: string,
+        next-hop: option<string>,
         asset-id: u16,
         fee-fixed: string,
-        fee-percent-ppm: u32,
-        expires-at-seconds: u32,
+        fee-ppm: u32,
+        expires-at-seconds: option<u32>,
         allow-unknown: bool,
     ) -> result<_, error>;
 
-    /// Global path-forward offer for this asset (any next hop).
-    /// `allow-unknown` is applied on insert and update; see `set-forward-offer`.
-    set-global-forward-offer: func(
-        asset-id: u16,
-        fee-fixed: string,
-        fee-percent-ppm: u32,
-        expires-at-seconds: u32,
-        allow-unknown: bool,
-    ) -> result<_, error>;
+    /// Omit `next-hop` to remove the global offer.
+    remove-forward-offer: func(next-hop: option<string>, asset-id: u16) -> result<_, error>;
 
-    /// Remove a specific path-forward offer.
-    remove-forward-offer: func(next-hop: string, asset-id: u16) -> result<_, error>;
-
-    /// Remove global path-forward offer for this asset.
-    remove-global-forward-offer: func(asset-id: u16) -> result<_, error>;
-
-    /// Allow or deny circular settlement. Empty counterparty sets the currency
+    /// Allow or deny circular settlement. Omitting the counterparty sets the currency
     /// default (off unless enabled); no value restores the default for a person.
     /// Independent of forwarding. Any participant may clear a permitted circle.
-    set-netting: func(counterparty: string, asset-id: u16, allowed: option<bool>) -> result<_, error>;
+    set-netting: func(counterparty: option<string>, asset-id: u16, allowed: option<bool>) -> result<_, error>;
 
     /// Clear the exact human decimal `amount` from all three debts in a sealed
     /// settlementOpportunities proposal. Never opens new credit or moves tokens.
     settle: func(asset-id: u16, amount: string, settlement: string) -> result<_, error>;
 
-    /// Post a buy-claim offer for claims on a **specific** debtor.
-    /// `fee-percent-ppm` is a signed spread: positive haircuts the seller,
-    /// negative is a premium (`-50000` = 5% over face).
-    set-buy-claim-offer: func(
-        debtor: string,
+    /// Omit `debtor` for a global offer. `remaining` is the face budget.
+    /// Positive `fee-ppm` discounts a buy or marks up a sell; negative reverses it.
+    set-claim-offer: func(
+        debtor: option<string>,
         asset-id: u16,
+        side: claim-side,
         fee-fixed: string,
-        fee-percent-ppm: s32,
+        fee-ppm: s32,
         remaining: string,
-        expires-at-seconds: u32,
+        expires-at-seconds: option<u32>,
     ) -> result<_, error>;
 
-    /// Global buy-claim offer for this asset. `remaining` is the face budget
-    /// shared by every debtor. Each take is still capped by the poster's line.
-    set-global-buy-claim-offer: func(
-        asset-id: u16,
-        fee-fixed: string,
-        fee-percent-ppm: s32,
-        remaining: string,
-        expires-at-seconds: u32,
-    ) -> result<_, error>;
-
-    /// Flag-only `allow-unknown` update on a posted path-forward offer
-    /// (does not re-post fees). Empty `next-hop` (or `"0"`) is the global
-    /// offer. Closed (false): poster must have lined the next hop (limit 0
-    /// is enough). Open (true): anyone who lined the poster can become
-    /// their creditor.
-    set-allow-unknown: func(
-        next-hop: string,
-        asset-id: u16,
-        allow-unknown: bool,
-    ) -> result<_, error>;
-
-    /// Remove a specific buy-claim offer.
-    remove-buy-claim-offer: func(debtor: string, asset-id: u16) -> result<_, error>;
-
-    /// Remove global buy-claim offer for this asset.
-    remove-global-buy-claim-offer: func(asset-id: u16) -> result<_, error>;
-
-    /// Post a sell-claim offer for claims on a **specific** debtor.
-    /// Signed spread: **positive is your profit** (`10000` = 1% over
-    /// face); negative is a discount you will take.
-    set-sell-claim-offer: func(
-        debtor: string,
-        asset-id: u16,
-        fee-fixed: string,
-        fee-percent-ppm: s32,
-        remaining: string,
-        expires-at-seconds: u32,
-    ) -> result<_, error>;
-
-    /// Global sell-claim offer for this asset (any debtor the poster is owed by).
-    /// `remaining` is the face budget shared by every debtor.
-    set-global-sell-claim-offer: func(
-        asset-id: u16,
-        fee-fixed: string,
-        fee-percent-ppm: s32,
-        remaining: string,
-        expires-at-seconds: u32,
-    ) -> result<_, error>;
-
-    /// Remove a specific sell-claim offer.
-    remove-sell-claim-offer: func(debtor: string, asset-id: u16) -> result<_, error>;
-
-    /// Remove global sell-claim offer for this asset.
-    remove-global-sell-claim-offer: func(asset-id: u16) -> result<_, error>;
+    /// Omit `debtor` to remove the global offer for this side.
+    remove-claim-offer: func(debtor: option<string>, asset-id: u16, side: claim-side) -> result<_, error>;
 
     /// Sell claims on `debtor` to `buyer` under buyer's **buy** offer.
     /// `amount` is face (human decimal); seller receives face after fees as a
@@ -209,25 +148,25 @@ interface api {
     ) -> result<_, error>;
 
     /// Post one side of a from→to quote. Others take it with `convert`.
-    /// `poster-is-creditor` true: the quote applies when they owe you
-    /// `from-asset`. The fee is added. False: it applies when you owe them.
+    /// `buy`: the quote applies when they owe you
+    /// `from-asset`. The fee is added. `sell`: it applies when you owe them.
     /// The fee comes off. The other direction is a second post.
-    /// Path pay uses only the true side, and subtracts the fee onward.
+    /// Path pay uses only the buy side, and subtracts the fee onward.
     /// Fee and `remaining` are human decimals in **from-asset** units.
     /// `remaining` is how much from-asset this side still accepts; saving
     /// again replaces what is left. `to-rate` is how many **to-asset** units
     /// for 1 full **from-asset** unit (e.g. `"0.45"`). The plugin converts
     /// this to the chain `fx_rate` (RATE_SCALE fixed-point), including precisions.
-    /// `rebook-only` (true side only): the offer settles debt the taker already
+    /// `rebook-only` (buy side only): the offer settles debt the taker already
     /// owes you. It cannot open a new trade, and path pay does not use it.
     set-fx-offer: func(
         from-asset: u16,
         to-asset: u16,
-        poster-is-creditor: bool,
+        side: fx-side,
         fee-fixed: string,
         to-rate: string,
         remaining: string,
-        expires-at-seconds: u32,
+        expires-at-seconds: option<u32>,
         rebook-only: bool,
     ) -> result<_, error>;
 
@@ -244,27 +183,26 @@ interface api {
         spread-ppm: u32,
         remaining-a: string,
         remaining-b: string,
-        expires-at-seconds: u32,
+        expires-at-seconds: option<u32>,
     ) -> result<_, error>;
 
     /// Remove one side of a from→to quote.
     remove-fx-offer: func(
         from-asset: u16,
         to-asset: u16,
-        poster-is-creditor: bool,
+        side: fx-side,
     ) -> result<_, error>;
 
-    /// Invoice (`kind` = 1): you are the payee; `counterparty` is who was
-    /// billed (empty / `"0"` = anyone with a path may pay). Please-book
-    /// (`kind` = 2): you ask `counterparty` (creditor) to deposit you.
+    /// Invoice: you are the payee. Omit `counterparty` to let anyone with a path pay.
+    /// Please-book: ask `counterparty` (creditor) to deposit you.
     /// `amount` is a human decimal. `memo` max 80 bytes.
     create-request: func(
-        kind: u8,
-        counterparty: string,
+        kind: request-kind,
+        counterparty: option<string>,
         asset-id: u16,
         amount: string,
         memo: string,
-        expires-at-seconds: u32,
+        expires-at-seconds: option<u32>,
     ) -> result<_, error>;
 
     /// Cancel an open request. Poster only.
@@ -272,12 +210,12 @@ interface api {
 
     /// Book a deposit: sender receives value and credits `depositor`, then auto-nets.
     /// `amount` is a human decimal string.
-    /// `request-id` 0 = none; otherwise a please-book you are fulfilling.
+    /// If supplied, `request-id` identifies the please-book being fulfilled.
     deposit: func(
         depositor: string,
         asset-id: u16,
         amount: string,
-        request-id: u32,
+        request-id: option<u32>,
     ) -> result<_, error>;
 
     /// Write off claims the sender holds on `debtor` (one-sided; debtor does
@@ -308,7 +246,7 @@ interface api {
         min-to: string,
     ) -> result<_, error>;
 
-    /// Take the clicked from→to order. `poster-is-creditor` is that row.
+    /// Take the clicked from→to order. `side` is that row.
     /// A buy rebooks from-asset you already owe them, then opens the rest.
     /// Their claim on you in that asset does not switch this to the sell.
     /// `to-bound` is the taker's to-asset net for this call, as a signed
@@ -319,21 +257,21 @@ interface api {
         poster: string,
         from-asset: u16,
         to-asset: u16,
-        poster-is-creditor: bool,
+        side: fx-side,
         amount-from: string,
         to-bound: string,
     ) -> result<_, error>;
 
     /// Multi-hop path payment along a sealed `route` from `quotePath`.
     /// The hop list is not an argument. `amount` and `min-return` are raw
-    /// integers from the quote. `request-id` 0 = none; otherwise an invoice you
-    /// are fulfilling. The last hop must pay the payee no more than the balance
+    /// integers from the quote. If supplied, `request-id` identifies the invoice
+    /// being paid. The last hop must pay the payee no more than the balance
     /// due. The chain fails the payment if any hop differs from its quote.
     path-pay: func(
         route: string,
         amount: string,
         min-return: string,
-        request-id: u32,
+        request-id: option<u32>,
     ) -> result<_, error>;
 
     /// Submit all sealed routes from `quoteSwap` in one transaction. The
@@ -383,8 +321,8 @@ interface api {
     cancel-pay-auth: func(id: u32, force-cancel: bool) -> result<_, error>;
 
     /// Post a cash quote: Tally `asset-id` ↔ Tokens `token-id`.
-    /// `is-out` true: taker draws Tally, receives tokens. False: taker sends
-    /// tokens, books Tally onto the poster.
+    /// `out`: taker draws Tally and receives tokens. `in`: taker sends
+    /// tokens and books Tally onto the poster.
     /// `fee-fixed` is a human decimal in Tally units (out) or token units (in).
     /// `to-rate` is how many **to** units per 1 **from** unit (same as
     /// `set-fx-offer`).
@@ -395,16 +333,16 @@ interface api {
     set-cash-quote: func(
         asset-id: u16,
         token-id: u32,
-        is-out: bool,
+        direction: cash-direction,
         fee-fixed: string,
         to-rate: string,
         remaining: string,
-        expires-at-seconds: u32,
+        expires-at-seconds: option<u32>,
         fund-tokens: string,
     ) -> result<_, error>;
 
     /// Remove a cash quote.
-    remove-cash-quote: func(asset-id: u16, token-id: u32, is-out: bool) -> result<_, error>;
+    remove-cash-quote: func(asset-id: u16, token-id: u32, direction: cash-direction) -> result<_, error>;
 
     /// Withdraw tokens from `{sender}/{token-id}` on Tally.
     cash-withdraw: func(token-id: u32, amount: string) -> result<_, error>;

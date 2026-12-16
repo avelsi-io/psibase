@@ -28,13 +28,10 @@ import {
     useFxOffers,
 } from "@/hooks/use-tally-data";
 import {
-    useRemoveBuyClaimOffer,
     useRemoveCashQuote,
+    useRemoveClaimOffer,
     useRemoveFxOffer,
     useRemoveFxOffers,
-    useRemoveGlobalBuyClaimOffer,
-    useRemoveGlobalSellClaimOffer,
-    useRemoveSellClaimOffer,
 } from "@/hooks/use-tally-mutations";
 import { useTokenDisplayMap } from "@/hooks/use-token-display";
 import { displayAmount, formatFxToRate } from "@/lib/amount";
@@ -133,10 +130,7 @@ export function PoliciesPage() {
     const fx = useFxOffers();
     const claims = useClaimOffers();
     const cash = useCashQuotes(user ?? null);
-    const removeBuy = useRemoveBuyClaimOffer();
-    const removeSell = useRemoveSellClaimOffer();
-    const removeGlobalBuy = useRemoveGlobalBuyClaimOffer();
-    const removeGlobalSell = useRemoveGlobalSellClaimOffer();
+    const removeClaimOffer = useRemoveClaimOffer();
     const [claimOpen, setClaimOpen] = useState(false);
     const [claimPrefill, setClaimPrefill] = useState<BuyClaimPrefill | null>(
         null,
@@ -156,10 +150,7 @@ export function PoliciesPage() {
         removeOffer.isPending ||
         removeOffers.isPending ||
         removeCash.isPending ||
-        removeBuy.isPending ||
-        removeSell.isPending ||
-        removeGlobalBuy.isPending ||
-        removeGlobalSell.isPending;
+        removeClaimOffer.isPending;
 
     const editClaim = (o: ClaimOffer) => {
         setClaimPrefill({
@@ -170,16 +161,11 @@ export function PoliciesPage() {
         setClaimOpen(true);
     };
     const removeClaim = (o: ClaimOffer) => {
-        if (o.isGlobal) {
-            (o.isSell ? removeGlobalSell : removeGlobalBuy).mutate({
-                assetId: o.assetId,
-            });
-        } else {
-            (o.isSell ? removeSell : removeBuy).mutate({
-                debtor: o.debtor,
-                assetId: o.assetId,
-            });
-        }
+        removeClaimOffer.mutate({
+            debtor: o.isGlobal ? undefined : o.debtor,
+            assetId: o.assetId,
+            side: o.isSell ? "sell" : "buy",
+        });
     };
 
     const askRemove = (what: string, run: () => void) => {
@@ -338,7 +324,9 @@ export function PoliciesPage() {
                                                         }) => ({
                                                             fromAsset,
                                                             toAsset,
-                                                            posterIsCreditor,
+                                                            side: posterIsCreditor
+                                                                ? "buy"
+                                                                : "sell",
                                                         }),
                                                     ),
                                                 ),
@@ -396,7 +384,9 @@ export function PoliciesPage() {
                                             removeOffer.mutate({
                                                 fromAsset,
                                                 toAsset,
-                                                posterIsCreditor,
+                                                side: posterIsCreditor
+                                                    ? "buy"
+                                                    : "sell",
                                             }),
                                         )
                                     }
@@ -405,11 +395,9 @@ export function PoliciesPage() {
                         })}
                         {claimOffers.map((o) => {
                             const sym = symbolOf(o.assetId);
-                            const pct = ppmToPercentInput(
-                                Math.abs(o.feePercentPpm),
-                            );
+                            const pct = ppmToPercentInput(Math.abs(o.feePpm));
                             const adjustment =
-                                o.feePercentPpm < 0
+                                o.feePpm < 0
                                     ? o.isSell
                                         ? "discount"
                                         : "premium"
@@ -506,7 +494,9 @@ export function PoliciesPage() {
                                                 removeCash.mutate({
                                                     assetId,
                                                     tokenId,
-                                                    isOut,
+                                                    direction: isOut
+                                                        ? "out"
+                                                        : "in",
                                                 }),
                                         )
                                     }

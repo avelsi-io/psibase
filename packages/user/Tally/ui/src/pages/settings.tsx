@@ -119,8 +119,8 @@ function Forwarding({
             Number(p.feeFixed) > 0
                 ? `${displayAmount(p.feeFixed)} ${asset.symbol}`
                 : "";
-        const pct = p.feePercentPpm
-            ? `${ppmToPercentInput(p.feePercentPpm)}%`
+        const pct = p.feePpm
+            ? `${ppmToPercentInput(p.feePpm)}%`
             : "";
         return [fixed, pct].filter(Boolean).join(" + ") || "No fee";
     };

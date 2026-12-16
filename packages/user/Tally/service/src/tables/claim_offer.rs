@@ -1,3 +1,4 @@
+use super::ClaimSide;
 use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
 use super::{
@@ -7,22 +8,35 @@ use super::{
 use crate::math::PPM_SCALE;
 use crate::tables::tables::{Asset, ClaimOffer};
 
+impl ClaimSide {
+    fn key(self) -> u8 {
+        match self {
+            Self::Buy(()) => ClaimOffer::BUY,
+            Self::Sell(()) => ClaimOffer::SELL,
+        }
+    }
+}
+
 impl ClaimOffer {
     pub const GLOBAL: AccountNumber = GLOBAL;
     pub const BUY: u8 = 1;
     pub const SELL: u8 = 2;
 
-    fn get(poster: AccountNumber, debtor: AccountNumber, asset_id: u16, side: u8) -> Option<Self> {
-        Self::by_pk(&(poster, debtor, asset_id, side))
+    fn get(
+        poster: AccountNumber,
+        debtor: AccountNumber,
+        asset_id: u16,
+        side: ClaimSide,
+    ) -> Option<Self> {
+        Self::by_pk(&(poster, debtor, asset_id, side.key()))
     }
 
     pub fn get_assert(
         poster: AccountNumber,
         debtor: AccountNumber,
         asset_id: u16,
-        side: u8,
+        side: ClaimSide,
     ) -> Self {
-        Self::assert_side(side);
         Self::get(poster, debtor, asset_id, side).unwrap_or_else(|| panic!("claim offer not found"))
     }
 
@@ -35,8 +49,12 @@ impl ClaimOffer {
     }
 
     /// Live specific offer, else live global, same `side`.
-    pub fn get_live(poster: AccountNumber, debtor: AccountNumber, asset_id: u16, side: u8) -> Self {
-        Self::assert_side(side);
+    pub fn get_live(
+        poster: AccountNumber,
+        debtor: AccountNumber,
+        asset_id: u16,
+        side: ClaimSide,
+    ) -> Self {
         let specific = Self::get(poster, debtor, asset_id, side);
         let global = if debtor == GLOBAL {
             None
@@ -55,31 +73,23 @@ impl ClaimOffer {
         self.debtor == Self::GLOBAL
     }
 
-    fn assert_side(side: u8) {
-        assert!(
-            side == Self::BUY || side == Self::SELL,
-            "claim offer side must be buy (1) or sell (2)"
-        );
-    }
-
     pub fn upsert(
         poster: AccountNumber,
         debtor: AccountNumber,
         asset_id: u16,
-        side: u8,
+        side: ClaimSide,
         fee_fixed: Quantity,
-        fee_percent: i32,
+        fee_ppm: i32,
         remaining: Quantity,
         expires_at: TimePointSec,
     ) {
-        Self::assert_side(side);
         Asset::get_assert(asset_id);
         if debtor != Self::GLOBAL {
             assert_account_exists(debtor);
         }
         let scale = PPM_SCALE as i64;
         assert!(
-            (fee_percent as i64) > -scale && (fee_percent as i64) < scale,
+            (fee_ppm as i64) > -scale && (fee_ppm as i64) < scale,
             "claim-offer spread must be between -100% and 100%"
         );
         assert!(
@@ -90,9 +100,9 @@ impl ClaimOffer {
             poster,
             debtor,
             asset_id,
-            side,
+            side: side.key(),
             fee_fixed,
-            fee_percent,
+            fee_ppm,
             remaining,
             expires_at,
         }
@@ -101,16 +111,16 @@ impl ClaimOffer {
 
     /// What the seller is paid for `amount_in` of face. Both fees are the
     /// poster's. A buy post (the poster buys) takes them off: face less
-    /// `fee_percent`, less `fee_fixed`. A sell post (the poster sells) adds
-    /// them to the buyer's cost: face plus `fee_percent` (`+10_000` = 1% over
+    /// `fee_ppm`, less `fee_fixed`. A sell post (the poster sells) adds
+    /// them to the buyer's cost: face plus `fee_ppm` (`+10_000` = 1% over
     /// face, rounded up), plus `fee_fixed`.
     pub fn apply_fees(&self, amount_in: Quantity) -> Quantity {
         if self.is_sell() {
-            crate::math::try_apply_markup(amount_in.value, self.fee_fixed.value, self.fee_percent)
+            crate::math::try_apply_markup(amount_in.value, self.fee_fixed.value, self.fee_ppm)
                 .map(Quantity::new)
                 .expect("claim cost overflow")
         } else {
-            apply_spread(amount_in, self.fee_fixed, self.fee_percent)
+            apply_spread(amount_in, self.fee_fixed, self.fee_ppm)
         }
     }
 

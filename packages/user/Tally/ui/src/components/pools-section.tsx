@@ -130,10 +130,10 @@ function PoolHeading({ pair, feePpm }: { pair: string; feePpm: number }) {
 }
 
 function feeText(offer: ForwardOffer, symbol: string) {
-    const percent = ppmToPercent(offer.feePercentPpm);
+    const percent = ppmToPercent(offer.feePpm);
     if (!/[1-9]/.test(offer.feeFixed)) return percent;
     const fixed = `${displayAmount(offer.feeFixed)} ${symbol}`;
-    return offer.feePercentPpm ? `${percent} + ${fixed}` : fixed;
+    return offer.feePpm ? `${percent} + ${fixed}` : fixed;
 }
 
 /** A pool never sets forwarding terms. IOU routes can use specific rules;

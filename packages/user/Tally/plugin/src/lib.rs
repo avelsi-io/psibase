@@ -1,7 +1,9 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::exports::tally::plugin::api::{CreatedInvite, Guest as Api, TokenSellLeg};
+use bindings::exports::tally::plugin::api::{
+    CashDirection, ClaimSide, CreatedInvite, FxSide, Guest as Api, RequestKind, TokenSellLeg,
+};
 use bindings::exports::tally::plugin::authorized::Guest as Authorized;
 use bindings::exports::tally::plugin::helpers::Guest as Helpers;
 use bindings::host::types::types::Error;
@@ -59,18 +61,9 @@ define_trust! {
             remove_book_auth,
             book,
             set_forward_offer,
-            set_global_forward_offer,
             remove_forward_offer,
-            remove_global_forward_offer,
-            set_buy_claim_offer,
-            set_global_buy_claim_offer,
-            set_allow_unknown,
-            remove_buy_claim_offer,
-            remove_global_buy_claim_offer,
-            set_sell_claim_offer,
-            set_global_sell_claim_offer,
-            remove_sell_claim_offer,
-            remove_global_sell_claim_offer,
+            set_claim_offer,
+            remove_claim_offer,
             set_fx_offer,
             set_exchange_quotes,
             remove_fx_offer,
@@ -123,10 +116,45 @@ fn parse_account(name: &str) -> Result<AccountNumber, Error> {
         .map_err(|_| ErrorType::InvalidAccount(name.to_string()).into())
 }
 
-fn parse_account_or_zero(name: &str) -> Result<AccountNumber, Error> {
-    match name.trim() {
-        "" | "0" => Ok(AccountNumber::new(0)),
-        other => parse_account(other),
+fn parse_optional_account(name: Option<String>) -> Result<Option<AccountNumber>, Error> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let name = name.trim();
+    if name.is_empty() || name == "0" {
+        return Err(ErrorType::InvalidAccount(name.to_string()).into());
+    }
+    let account = parse_account(name)?;
+    if account == AccountNumber::new(0) {
+        return Err(ErrorType::InvalidAccount(name.to_string()).into());
+    }
+    Ok(Some(account))
+}
+
+impl From<ClaimSide> for tally::tables::ClaimSide {
+    fn from(side: ClaimSide) -> Self {
+        match side {
+            ClaimSide::Buy => Self::Buy(()),
+            ClaimSide::Sell => Self::Sell(()),
+        }
+    }
+}
+
+impl From<FxSide> for tally::tables::FxSide {
+    fn from(side: FxSide) -> Self {
+        match side {
+            FxSide::Buy => Self::Buy(()),
+            FxSide::Sell => Self::Sell(()),
+        }
+    }
+}
+
+impl From<CashDirection> for tally::tables::CashDirection {
+    fn from(direction: CashDirection) -> Self {
+        match direction {
+            CashDirection::In => Self::In(()),
+            CashDirection::Out => Self::Out(()),
+        }
     }
 }
 
@@ -140,7 +168,7 @@ fn queue_path_payment(
     route: String,
     amount: u64,
     min_return: u64,
-    request_id: u32,
+    request_id: Option<u32>,
 ) -> Result<(), Error> {
     let packed = tally::action_structs::path_pay {
         route,
@@ -326,7 +354,7 @@ impl Api for TallyPlugin {
         creditor: String,
         asset_id: u16,
         remaining: String,
-        expires_at_seconds: u32,
+        expires_at_seconds: Option<u32>,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_book_auth)?;
         let remaining = parse_amount_nonzero(asset_id, &remaining)?;
@@ -334,7 +362,7 @@ impl Api for TallyPlugin {
             creditor: parse_account(&creditor)?,
             asset_id,
             remaining,
-            expires_at: time_point(expires_at_seconds),
+            expires_at: expires_at_seconds.map(time_point),
         }
         .packed();
         add_action_to_transaction(tally::action_structs::st_bk_ath::ACTION_NAME, &packed)
@@ -366,71 +394,45 @@ impl Api for TallyPlugin {
     }
 
     fn set_forward_offer(
-        next_hop: String,
+        next_hop: Option<String>,
         asset_id: u16,
         fee_fixed: String,
-        fee_percent_ppm: u32,
-        expires_at_seconds: u32,
+        fee_ppm: u32,
+        expires_at_seconds: Option<u32>,
         allow_unknown: bool,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_forward_offer)?;
         let fee_fixed = parse_amount(asset_id, &fee_fixed)?;
-        let packed = tally::action_structs::st_fwd_ofr {
-            next_hop: parse_account(&next_hop)?,
+        let packed = tally::action_structs::set_forward {
+            next_hop: parse_optional_account(next_hop)?,
             asset_id,
             fee_fixed,
-            fee_percent: fee_percent_ppm,
-            expires_at: time_point(expires_at_seconds),
+            fee_ppm,
+            expires_at: expires_at_seconds.map(time_point),
             allow_unknown,
         }
         .packed();
-        add_action_to_transaction(tally::action_structs::st_fwd_ofr::ACTION_NAME, &packed)
+        add_action_to_transaction(tally::action_structs::set_forward::ACTION_NAME, &packed)
     }
 
-    fn set_global_forward_offer(
-        asset_id: u16,
-        fee_fixed: String,
-        fee_percent_ppm: u32,
-        expires_at_seconds: u32,
-        allow_unknown: bool,
-    ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::set_global_forward_offer)?;
-        let fee_fixed = parse_amount(asset_id, &fee_fixed)?;
-        let packed = tally::action_structs::st_glb_fwd {
-            asset_id,
-            fee_fixed,
-            fee_percent: fee_percent_ppm,
-            expires_at: time_point(expires_at_seconds),
-            allow_unknown,
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::st_glb_fwd::ACTION_NAME, &packed)
-    }
-
-    fn remove_forward_offer(next_hop: String, asset_id: u16) -> Result<(), Error> {
+    fn remove_forward_offer(next_hop: Option<String>, asset_id: u16) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::remove_forward_offer)?;
-        let packed = tally::action_structs::rm_fwd_ofr {
-            next_hop: parse_account(&next_hop)?,
+        let packed = tally::action_structs::rm_forward {
+            next_hop: parse_optional_account(next_hop)?,
             asset_id,
         }
         .packed();
-        add_action_to_transaction(tally::action_structs::rm_fwd_ofr::ACTION_NAME, &packed)
-    }
-
-    fn remove_global_forward_offer(asset_id: u16) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::remove_global_forward_offer)?;
-        let packed = tally::action_structs::rm_glb_fwd { asset_id }.packed();
-        add_action_to_transaction(tally::action_structs::rm_glb_fwd::ACTION_NAME, &packed)
+        add_action_to_transaction(tally::action_structs::rm_forward::ACTION_NAME, &packed)
     }
 
     fn set_netting(
-        counterparty: String,
+        counterparty: Option<String>,
         asset_id: u16,
         allowed: Option<bool>,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_netting)?;
         let packed = tally::action_structs::st_netting {
-            counterparty: parse_account_or_zero(&counterparty)?,
+            counterparty: parse_optional_account(counterparty)?,
             asset_id,
             allowed,
         }
@@ -449,83 +451,44 @@ impl Api for TallyPlugin {
         add_action_to_transaction(tally::action_structs::settle::ACTION_NAME, &packed)
     }
 
-    fn set_buy_claim_offer(
-        debtor: String,
+    fn set_claim_offer(
+        debtor: Option<String>,
         asset_id: u16,
+        side: ClaimSide,
         fee_fixed: String,
-        fee_percent_ppm: i32,
+        fee_ppm: i32,
         remaining: String,
-        expires_at_seconds: u32,
+        expires_at_seconds: Option<u32>,
     ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::set_buy_claim_offer)?;
+        trust::assert_authorized(trust::FunctionName::set_claim_offer)?;
         let fee_fixed = parse_amount(asset_id, &fee_fixed)?;
         let remaining = parse_amount(asset_id, &remaining)?;
-        let packed = tally::action_structs::st_buy_clm {
-            debtor: parse_account(&debtor)?,
+        let packed = tally::action_structs::set_claim {
+            debtor: parse_optional_account(debtor)?,
             asset_id,
+            side: side.into(),
             fee_fixed,
-            fee_percent: fee_percent_ppm,
+            fee_ppm,
             remaining,
-            expires_at: time_point(expires_at_seconds),
+            expires_at: expires_at_seconds.map(time_point),
         }
         .packed();
-        add_action_to_transaction(tally::action_structs::st_buy_clm::ACTION_NAME, &packed)
+        add_action_to_transaction(tally::action_structs::set_claim::ACTION_NAME, &packed)
     }
 
-    fn set_global_buy_claim_offer(
+    fn remove_claim_offer(
+        debtor: Option<String>,
         asset_id: u16,
-        fee_fixed: String,
-        fee_percent_ppm: i32,
-        remaining: String,
-        expires_at_seconds: u32,
+        side: ClaimSide,
     ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::set_global_buy_claim_offer)?;
-        let fee_fixed = parse_amount(asset_id, &fee_fixed)?;
-        let remaining = parse_amount(asset_id, &remaining)?;
-        let packed = tally::action_structs::st_glb_buy {
+        trust::assert_authorized(trust::FunctionName::remove_claim_offer)?;
+        let packed = tally::action_structs::rm_claim {
+            debtor: parse_optional_account(debtor)?,
             asset_id,
-            fee_fixed,
-            fee_percent: fee_percent_ppm,
-            remaining,
-            expires_at: time_point(expires_at_seconds),
+            side: side.into(),
         }
         .packed();
-        add_action_to_transaction(tally::action_structs::st_glb_buy::ACTION_NAME, &packed)
-    }
-
-    fn set_allow_unknown(
-        next_hop: String,
-        asset_id: u16,
-        allow_unknown: bool,
-    ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::set_allow_unknown)?;
-        let next_hop = match next_hop.trim() {
-            "" | "0" => AccountNumber::new(0),
-            name => parse_account(name)?,
-        };
-        let packed = tally::action_structs::st_fwd_unk {
-            next_hop,
-            asset_id,
-            allow_unknown,
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::st_fwd_unk::ACTION_NAME, &packed)
-    }
-
-    fn remove_buy_claim_offer(debtor: String, asset_id: u16) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::remove_buy_claim_offer)?;
-        let packed = tally::action_structs::rm_buy_clm {
-            debtor: parse_account(&debtor)?,
-            asset_id,
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::rm_buy_clm::ACTION_NAME, &packed)
-    }
-
-    fn remove_global_buy_claim_offer(asset_id: u16) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::remove_global_buy_claim_offer)?;
-        let packed = tally::action_structs::rm_glb_buy { asset_id }.packed();
-        add_action_to_transaction(tally::action_structs::rm_glb_buy::ACTION_NAME, &packed)
+        add_action_to_transaction(tally::action_structs::rm_claim::ACTION_NAME, &packed)
     }
 
     fn sell_claim(
@@ -547,66 +510,6 @@ impl Api for TallyPlugin {
         }
         .packed();
         add_action_to_transaction(tally::action_structs::sell_claim::ACTION_NAME, &packed)
-    }
-
-    fn set_sell_claim_offer(
-        debtor: String,
-        asset_id: u16,
-        fee_fixed: String,
-        fee_percent_ppm: i32,
-        remaining: String,
-        expires_at_seconds: u32,
-    ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::set_sell_claim_offer)?;
-        let fee_fixed = parse_amount(asset_id, &fee_fixed)?;
-        let remaining = parse_amount(asset_id, &remaining)?;
-        let packed = tally::action_structs::st_sell_clm {
-            debtor: parse_account(&debtor)?,
-            asset_id,
-            fee_fixed,
-            fee_percent: fee_percent_ppm,
-            remaining,
-            expires_at: time_point(expires_at_seconds),
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::st_sell_clm::ACTION_NAME, &packed)
-    }
-
-    fn set_global_sell_claim_offer(
-        asset_id: u16,
-        fee_fixed: String,
-        fee_percent_ppm: i32,
-        remaining: String,
-        expires_at_seconds: u32,
-    ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::set_global_sell_claim_offer)?;
-        let fee_fixed = parse_amount(asset_id, &fee_fixed)?;
-        let remaining = parse_amount(asset_id, &remaining)?;
-        let packed = tally::action_structs::st_glb_sell {
-            asset_id,
-            fee_fixed,
-            fee_percent: fee_percent_ppm,
-            remaining,
-            expires_at: time_point(expires_at_seconds),
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::st_glb_sell::ACTION_NAME, &packed)
-    }
-
-    fn remove_sell_claim_offer(debtor: String, asset_id: u16) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::remove_sell_claim_offer)?;
-        let packed = tally::action_structs::rm_sell_clm {
-            debtor: parse_account(&debtor)?,
-            asset_id,
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::rm_sell_clm::ACTION_NAME, &packed)
-    }
-
-    fn remove_global_sell_claim_offer(asset_id: u16) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::remove_global_sell_claim_offer)?;
-        let packed = tally::action_structs::rm_glb_sell { asset_id }.packed();
-        add_action_to_transaction(tally::action_structs::rm_glb_sell::ACTION_NAME, &packed)
     }
 
     fn buy_claim(
@@ -633,11 +536,11 @@ impl Api for TallyPlugin {
     fn set_fx_offer(
         from_asset: u16,
         to_asset: u16,
-        poster_is_creditor: bool,
+        side: FxSide,
         fee_fixed: String,
         to_rate: String,
         remaining: String,
-        expires_at_seconds: u32,
+        expires_at_seconds: Option<u32>,
         rebook_only: bool,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_fx_offer)?;
@@ -647,11 +550,11 @@ impl Api for TallyPlugin {
         let packed = tally::action_structs::st_fx_ofr {
             from_asset,
             to_asset,
-            poster_is_creditor,
+            side: side.into(),
             fee_fixed,
             fx_rate,
             remaining,
-            expires_at: time_point(expires_at_seconds),
+            expires_at: expires_at_seconds.map(time_point),
             rebook_only,
         }
         .packed();
@@ -665,7 +568,7 @@ impl Api for TallyPlugin {
         spread_ppm: u32,
         remaining_a: String,
         remaining_b: String,
-        expires_at_seconds: u32,
+        expires_at_seconds: Option<u32>,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_exchange_quotes)?;
         if asset_a == asset_b {
@@ -682,18 +585,19 @@ impl Api for TallyPlugin {
         };
         let remaining_a = parse_amount_nonzero(asset_a, &remaining_a)?;
         let remaining_b = parse_amount_nonzero(asset_b, &remaining_b)?;
-        let expires_at = time_point(expires_at_seconds);
+        let expires_at = expires_at_seconds.map(time_point);
         let zero = Quantity::new(0);
-        for (from_asset, to_asset, fx_rate, remaining, poster_is_creditor) in [
-            (asset_a, asset_b, forward, remaining_a, true),
-            (asset_a, asset_b, forward, remaining_a, false),
-            (asset_b, asset_a, back, remaining_b, true),
-            (asset_b, asset_a, back, remaining_b, false),
+        use tally::tables::FxSide::{Buy, Sell};
+        for (from_asset, to_asset, fx_rate, remaining, side) in [
+            (asset_a, asset_b, forward, remaining_a, Buy(())),
+            (asset_a, asset_b, forward, remaining_a, Sell(())),
+            (asset_b, asset_a, back, remaining_b, Buy(())),
+            (asset_b, asset_a, back, remaining_b, Sell(())),
         ] {
             let packed = tally::action_structs::st_fx_ofr {
                 from_asset,
                 to_asset,
-                poster_is_creditor,
+                side,
                 fee_fixed: zero,
                 fx_rate,
                 remaining,
@@ -706,40 +610,39 @@ impl Api for TallyPlugin {
         Ok(())
     }
 
-    fn remove_fx_offer(
-        from_asset: u16,
-        to_asset: u16,
-        poster_is_creditor: bool,
-    ) -> Result<(), Error> {
+    fn remove_fx_offer(from_asset: u16, to_asset: u16, side: FxSide) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::remove_fx_offer)?;
         let packed = tally::action_structs::rm_fx_ofr {
             from_asset,
             to_asset,
-            poster_is_creditor,
+            side: side.into(),
         }
         .packed();
         add_action_to_transaction(tally::action_structs::rm_fx_ofr::ACTION_NAME, &packed)
     }
 
     fn create_request(
-        kind: u8,
-        counterparty: String,
+        kind: RequestKind,
+        counterparty: Option<String>,
         asset_id: u16,
         amount: String,
         memo: String,
-        expires_at_seconds: u32,
+        expires_at_seconds: Option<u32>,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::create_request)?;
         let amount = parse_amount_nonzero(asset_id, &amount)?;
         let packed = tally::action_structs::st_req {
-            kind,
-            counterparty: parse_account_or_zero(&counterparty)?,
+            kind: match kind {
+                RequestKind::Invoice => tally::tables::RequestKind::Invoice(()),
+                RequestKind::PleaseBook => tally::tables::RequestKind::PleaseBook(()),
+            },
+            counterparty: parse_optional_account(counterparty)?,
             asset_id,
             amount,
             memo: memo
                 .parse()
                 .map_err(|_| ErrorType::ConversionError("memo too long (max 80 bytes)".into()))?,
-            expires_at: time_point(expires_at_seconds),
+            expires_at: expires_at_seconds.map(time_point),
         }
         .packed();
         add_action_to_transaction(tally::action_structs::st_req::ACTION_NAME, &packed)
@@ -755,7 +658,7 @@ impl Api for TallyPlugin {
         depositor: String,
         asset_id: u16,
         amount: String,
-        request_id: u32,
+        request_id: Option<u32>,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::deposit)?;
         let amount = parse_amount_nonzero(asset_id, &amount)?;
@@ -821,7 +724,7 @@ impl Api for TallyPlugin {
         poster: String,
         from_asset: u16,
         to_asset: u16,
-        poster_is_creditor: bool,
+        side: FxSide,
         amount_from: String,
         to_bound: String,
     ) -> Result<(), Error> {
@@ -832,7 +735,7 @@ impl Api for TallyPlugin {
             poster: parse_account(&poster)?,
             from_asset,
             to_asset,
-            poster_is_creditor,
+            side: side.into(),
             amount_from,
             to_bound,
         }
@@ -844,7 +747,7 @@ impl Api for TallyPlugin {
         route: String,
         amount: String,
         min_return: String,
-        request_id: u32,
+        request_id: Option<u32>,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::path_pay)?;
         if route.trim().is_empty() {
@@ -876,7 +779,7 @@ impl Api for TallyPlugin {
         )
         .map_err(|e| ErrorType::ConversionError(e.into()))?;
         for (route, (amount, minimum)) in routes.into_iter().zip(amounts) {
-            queue_path_payment(route, amount, minimum, 0)?;
+            queue_path_payment(route, amount, minimum, None)?;
         }
         Ok(())
     }
@@ -936,18 +839,18 @@ impl Api for TallyPlugin {
     fn set_cash_quote(
         asset_id: u16,
         token_id: u32,
-        is_out: bool,
+        direction: CashDirection,
         fee_fixed: String,
         to_rate: String,
         remaining: String,
-        expires_at_seconds: u32,
+        expires_at_seconds: Option<u32>,
         fund_tokens: String,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::set_cash_quote)?;
         let token_prec = query::fetch_asset::fetch_token_precision(token_id)?;
         let asset = query::fetch_asset::fetch_asset(asset_id)?;
         let asset_prec = asset.precision()?;
-        let (fee_fixed, fx_rate, remaining) = if is_out {
+        let (fee_fixed, fx_rate, remaining) = if matches!(direction, CashDirection::Out) {
             (
                 parse_amount(asset_id, &fee_fixed)?,
                 human_to_fx_rate_precs(asset_prec, token_prec, &to_rate)?,
@@ -963,23 +866,27 @@ impl Api for TallyPlugin {
         let packed = tally::action_structs::st_csh_qte {
             asset_id,
             token_id,
-            is_out,
+            direction: direction.into(),
             fee_fixed,
             fx_rate,
             remaining,
-            expires_at: time_point(expires_at_seconds),
+            expires_at: expires_at_seconds.map(time_point),
             fund_tokens: parse_token_amount(token_id, &fund_tokens)?,
         }
         .packed();
         add_action_to_transaction(tally::action_structs::st_csh_qte::ACTION_NAME, &packed)
     }
 
-    fn remove_cash_quote(asset_id: u16, token_id: u32, is_out: bool) -> Result<(), Error> {
+    fn remove_cash_quote(
+        asset_id: u16,
+        token_id: u32,
+        direction: CashDirection,
+    ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::remove_cash_quote)?;
         let packed = tally::action_structs::rm_csh_qte {
             asset_id,
             token_id,
-            is_out,
+            direction: direction.into(),
         }
         .packed();
         add_action_to_transaction(tally::action_structs::rm_csh_qte::ACTION_NAME, &packed)
