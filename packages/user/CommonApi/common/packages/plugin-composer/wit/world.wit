@@ -1,0 +1,8 @@
+package plugin:composer;
+
+world composer {
+    /// Plugs `plugin` into a generated tracer that pushes `service` onto
+    /// supervisor:callstack/write around every export. The result imports
+    /// everything `plugin` imports, plus supervisor:callstack/write.
+    export wrap: func(plugin: list<u8>, service: string) -> result<list<u8>, string>;
+}

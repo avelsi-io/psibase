@@ -318,6 +318,16 @@ export class Supervisor implements AppInterface {
         return getClientKeyBytes();
     }
 
+    pushTracerFrame(service: string): void {
+        assertTruthy(this.context, "Uninitialized call context");
+        this.context.stack.push(service, `tracer:${service}`);
+    }
+
+    popTracerFrame(): void {
+        assertTruthy(this.context, "Uninitialized call context");
+        this.context.stack.pop();
+    }
+
     getServiceStack(): string[] {
         assertTruthy(this.context, "Uninitialized call context");
         return this.context.stack.export();
@@ -371,15 +381,31 @@ export class Supervisor implements AppInterface {
         const { service, plugin, intf, method, params } = args;
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
-        this.context.stack.push(args.service, toString(args));
-        let ret: any;
-        try {
-            ret = p.call(intf, method, params);
-        } finally {
-            this.context.stack.pop();
-        }
+        return this.withFrame(
+            p.stackManagedByTracer,
+            service,
+            toString(args),
+            () => p.call(intf, method, params),
+        );
+    }
 
-        return ret;
+    private withFrame<T>(
+        stackManagedByTracer: boolean,
+        service: string,
+        debugInfo: string,
+        fn: () => T,
+    ): T {
+        assertTruthy(this.context, "Uninitialized call context");
+        const stack = this.context.stack;
+        const depth = stack.depth();
+        if (!stackManagedByTracer) {
+            stack.push(service, debugInfo);
+        }
+        try {
+            return fn();
+        } finally {
+            stack.unwindTo(depth);
+        }
     }
 
     callDyn(args: QualifiedDynCallArgs): any {
@@ -427,15 +453,12 @@ export class Supervisor implements AppInterface {
         const { service, plugin, intf, type, handle, method, params } = args;
         const p = this.plugins.getAssertPlugin({ service, plugin });
 
-        this.context.stack.push(service, toString(args));
-        let ret: any;
-        try {
-            ret = p.resourceCall(intf, type, handle, method, params);
-        } finally {
-            this.context.stack.pop();
-        }
-
-        return ret;
+        return this.withFrame(
+            p.stackManagedByTracer,
+            service,
+            toString(args),
+            () => p.resourceCall(intf, type, handle, method, params),
+        );
     }
 
     private cleanupSessionState(): void {

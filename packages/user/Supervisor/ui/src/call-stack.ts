@@ -46,6 +46,15 @@ export class CallStack {
         return this.storage[0 + height];
     }
 
+    depth(): number {
+        return this.storage.length;
+    }
+
+    // Drops frames a tracer pushed but never popped because the call threw.
+    unwindTo(depth: number): void {
+        this.storage.length = Math.min(this.storage.length, depth);
+    }
+
     isEmpty(): boolean {
         return this.storage.length === 0;
     }

@@ -7,7 +7,7 @@ import * as randomNs from "@bytecodealliance/preview2-shim/random";
 
 import { kebabToCamel, kebabToPascal } from "../case.js";
 import { CallstackImports, HostInterface } from "../host-interface.js";
-import { assert } from "../utils.js";
+import { assert, composer } from "../utils.js";
 import { ComponentAPI, Functions, Interface } from "../wit-extraction.js";
 
 type GenerateOptions = Parameters<typeof generate>[1];
@@ -338,12 +338,22 @@ function assertSupervisorImportsSatisfied(
     }
 }
 
+// `importedFuncs` is always the authored plugin's API. `tracer` is true only
+//   when the bytes being compiled are the Supervisor-generated wrapper.
 export function bindCallstackImports(
     service: string,
     plugin: string,
     importedFuncs: Functions,
     callstack: CallstackImports,
+    tracer: boolean,
 ): PluginImports {
+    const bound: PluginImports = tracer
+        ? {
+              "supervisor:callstack/write":
+                  callstack["supervisor:callstack/write"],
+          }
+        : {};
+
     const callstackIntfs = importedFuncs.interfaces.filter(
         (intf) =>
             intf.namespace === "supervisor" &&
@@ -351,7 +361,7 @@ export function bindCallstackImports(
             intf.funcs.length > 0,
     );
     if (callstackIntfs.length === 0) {
-        return {};
+        return bound;
     }
 
     const id = `${service}:${plugin}`;
@@ -376,8 +386,36 @@ export function bindCallstackImports(
     }
 
     return {
+        ...bound,
         "supervisor:callstack/read": callstack["supervisor:callstack/read"],
     };
+}
+
+function exportsFunctions({ interfaces, funcs }: Functions): boolean {
+    return funcs.length > 0 || interfaces.some((intf) => intf.funcs.length > 0);
+}
+
+async function wrapWithTracer(
+    wasmBytes: Uint8Array,
+    service: string,
+    plugin: string,
+): Promise<Uint8Array> {
+    const c = await composer();
+    try {
+        return c.wrap(wasmBytes, service);
+    } catch (e: any) {
+        const detail = e?.payload ?? (e instanceof Error ? e.message : e);
+        throw new Error(
+            `Failed to wrap ${service}:${plugin} with its tracer: ${detail}`,
+        );
+    }
+}
+
+export interface PluginCompilation {
+    compiled: CompiledPlugin;
+    // The generated tracer pushes this plugin's call-stack frame, so the
+    //   Supervisor must not push one for calls into it.
+    stackManagedByTracer: boolean;
 }
 
 export async function compilePlugin(
@@ -388,7 +426,8 @@ export async function compilePlugin(
     pluginHost: HostInterface,
     api: ComponentAPI,
     services: ServiceMap | null,
-): Promise<CompiledPlugin> {
+): Promise<PluginCompilation> {
+    const traced = exportsFunctions(api.exportedFuncs);
     const imports: PluginImports = {
         ...getWasiImports(),
         ...(privileged ? pluginHost.bridge : {}),
@@ -397,6 +436,7 @@ export async function compilePlugin(
             plugin,
             api.importedFuncs,
             pluginHost.callstack,
+            traced,
         ),
         ...buildProxiedImports(api.importedFuncs, pluginHost, services),
     };
@@ -406,7 +446,17 @@ export async function compilePlugin(
         api.importedFuncs,
         imports,
     );
-    return compileWasmComponent(wasmBytes, imports, `${service}.plugin.js`);
+    const bytes = traced
+        ? await wrapWithTracer(wasmBytes, service, plugin)
+        : wasmBytes;
+    return {
+        compiled: await compileWasmComponent(
+            bytes,
+            imports,
+            `${service}.plugin.js`,
+        ),
+        stackManagedByTracer: traced,
+    };
 }
 
 // Loads a utility WASM component (not a plugin) with only WASI imports.

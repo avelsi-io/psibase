@@ -231,6 +231,10 @@ export class PluginHost implements HostInterface {
             "supervisor:callstack/read": {
                 serviceStack: () => this.supervisor.getServiceStack(),
             },
+            "supervisor:callstack/write": {
+                push: (service) => this.supervisor.pushTracerFrame(service),
+                pop: () => this.supervisor.popTracerFrame(),
+            },
         };
     }
 

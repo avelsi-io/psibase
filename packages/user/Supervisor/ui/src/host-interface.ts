@@ -56,11 +56,15 @@ export interface BridgeImports {
     };
 }
 
-/// supervisor:callstack host functions. Write is defined in WIT for PR2 tracers;
-/// this PR only binds the read interface, and only to host:client.
+/// supervisor:callstack host functions. Read is bound only to host:client;
+/// write only to Supervisor-generated tracer wrappers.
 export interface CallstackImports {
     "supervisor:callstack/read": {
         serviceStack: () => string[];
+    };
+    "supervisor:callstack/write": {
+        push: (service: string) => void;
+        pop: () => void;
     };
 }
 

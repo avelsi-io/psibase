@@ -66,6 +66,22 @@ export const parser = (): Promise<any> => {
     return modulePromise;
 };
 
+let composerPromise: Promise<any>;
+
+export const composer = (): Promise<any> => {
+    if (!composerPromise) {
+        const url = siblingUrl(
+            null,
+            "supervisor",
+            "/common/plugin_composer.wasm",
+        );
+        composerPromise = wasmFromUrl(url)
+            .then((bytes) => loadBasic(bytes, "plugin-composer.js"))
+            .then(({ exports }) => exports);
+    }
+    return composerPromise;
+};
+
 let queryToken: string | undefined;
 export const setQueryToken = (token: string | undefined) =>
     (queryToken = token);

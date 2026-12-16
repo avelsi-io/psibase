@@ -7,6 +7,8 @@ export const CALL_SENTINEL = "mock-entry-ok";
 export class TestPlugin {
     id: QualifiedPluginId;
 
+    stackManagedByTracer = false;
+
     private pluginModule: Record<string, unknown> | undefined;
 
     private readonly compiledPlugin = {
