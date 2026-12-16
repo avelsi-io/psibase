@@ -4,7 +4,6 @@ package supervisor:callstack;
 interface read {
     /// Last items are the most recent services on the call stack.
     service-stack: func() -> list<string>;
-    reset: func();
 }
 
 /// Frame writes. Bound only to Supervisor-generated tracers (PR2).
@@ -15,13 +14,4 @@ interface write {
 
 world read-imports {
     import read;
-}
-
-world write-imports {
-    import write;
-}
-
-world imports {
-    import read;
-    import write;
 }

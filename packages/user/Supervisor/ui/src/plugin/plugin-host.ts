@@ -230,7 +230,6 @@ export class PluginHost implements HostInterface {
         return {
             "supervisor:callstack/read": {
                 serviceStack: () => this.supervisor.getServiceStack(),
-                reset: () => this.supervisor.resetServiceStack(),
             },
         };
     }

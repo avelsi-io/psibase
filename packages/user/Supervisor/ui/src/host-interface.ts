@@ -61,7 +61,6 @@ export interface BridgeImports {
 export interface CallstackImports {
     "supervisor:callstack/read": {
         serviceStack: () => string[];
-        reset: () => void;
     };
 }
 

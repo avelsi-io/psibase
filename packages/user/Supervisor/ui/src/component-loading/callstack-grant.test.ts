@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { CallstackImports } from "../host-interface";
 import { Functions, Interface } from "../wit-extraction";
@@ -28,7 +28,6 @@ function callstackInterface(name: string, funcs: string[]): Interface {
 const callstack: CallstackImports = {
     "supervisor:callstack/read": {
         serviceStack: () => ["ui", "host"],
-        reset: vi.fn(),
     },
 };
 
@@ -38,7 +37,7 @@ describe("bindCallstackImports", () => {
             "host",
             "client",
             importedFuncs([
-                callstackInterface("read", ["service-stack", "reset"]),
+                callstackInterface("read", ["service-stack"]),
             ]),
             callstack,
         );
@@ -54,7 +53,7 @@ describe("bindCallstackImports", () => {
                 "branding",
                 "plugin",
                 importedFuncs([
-                    callstackInterface("read", ["service-stack", "reset"]),
+                    callstackInterface("read", ["service-stack"]),
                 ]),
                 callstack,
             ),
