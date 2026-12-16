@@ -40,6 +40,12 @@ export class Plugin {
     private compiledPlugin: CompiledPlugin | undefined;
     private pluginModule: any;
 
+    // Set while this plugin is a member of the current entry's composite.
+    //   Cleared on dispose, so the next call falls back to compiledPlugin.
+    private sharedInstantiate:
+        | (() => Promise<{ exports: Record<string, unknown> }>)
+        | undefined;
+
     stackManagedByTracer = false;
 
     private resources: Map<number, any> = new Map();
@@ -156,14 +162,34 @@ export class Plugin {
         this.ready = this.doReady();
     }
 
+    getBytes(): Uint8Array | undefined {
+        return this.bytes;
+    }
+
+    // Route this plugin's calls to a composite instance shared with the other
+    //   members. The composite wraps each member in the same tracer that
+    //   compilePlugin does, so stackManagedByTracer is unchanged.
+    attachShared(
+        instantiate: () => Promise<{ exports: Record<string, unknown> }>,
+    ): void {
+        this.pluginModule = undefined;
+        this.sharedInstantiate = instantiate;
+    }
+
     async instantiate(): Promise<void> {
         if (this.pluginModule) return;
+        if (this.sharedInstantiate) {
+            const { exports } = await this.sharedInstantiate();
+            this.pluginModule = exports;
+            return;
+        }
         if (!this.compiledPlugin) throw new PluginInvalid(this.id);
         const { exports } = await this.compiledPlugin.instantiate();
         this.pluginModule = exports;
     }
 
     dispose(): boolean {
+        this.sharedInstantiate = undefined;
         if (!this.isInstantiated) return false;
 
         this.pluginModule = undefined;
@@ -186,13 +212,33 @@ export class Plugin {
             throw new PluginInvalid(this.id);
         }
 
-        const jsMethod = kebabToCamel(method);
-        const func =
-            typeof intf === "undefined" || intf === ""
-                ? this.pluginModule[jsMethod]
-                : this.pluginModule[kebabToCamel(intf)][jsMethod];
+        const func = this.lookupInterface(intf)?.[kebabToCamel(method)];
+        if (typeof func !== "function") {
+            throw new InvalidCall(this.id, intf, method);
+        }
 
         return func(...params);
+    }
+
+    // A composite's exports are keyed by WIT name (`ns:pkg/intf[@version]`);
+    //   an individually compiled plugin's by camel-cased interface name.
+    private lookupInterface(intf: string | undefined): any {
+        if (typeof intf === "undefined" || intf === "") {
+            return this.pluginModule;
+        }
+        if (!this.sharedInstantiate) {
+            return this.pluginModule[kebabToCamel(intf)];
+        }
+        assertTruthy(this.componentAPI, "Component API undefined");
+        const exported = this.componentAPI.exportedFuncs.interfaces.find(
+            (i) => i.name === intf,
+        );
+        if (!exported) return undefined;
+        const witName = `${exported.namespace}:${exported.package}/${intf}`;
+        const key = Object.keys(this.pluginModule).find(
+            (k) => k === witName || k.startsWith(`${witName}@`),
+        );
+        return key === undefined ? undefined : this.pluginModule[key];
     }
 
     resourceCall(
@@ -217,9 +263,7 @@ export class Plugin {
                     `Handle is not allowed for ${type}.constructor`,
                 );
             }
-            const module = intf
-                ? this.pluginModule[kebabToCamel(intf)]
-                : this.pluginModule;
+            const module = this.lookupInterface(intf);
             const resourceClass = module?.[jsType];
             if (!resourceClass) {
                 throw new InvalidCall(this.id, intf, `${type}.constructor`);

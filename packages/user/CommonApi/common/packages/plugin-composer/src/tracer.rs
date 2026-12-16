@@ -88,6 +88,17 @@ pub fn make_tracer(plugin_wasm: &[u8], service: &str) -> Result<Vec<u8>> {
         .context("encode tracer component")
 }
 
+pub(crate) fn exports_functions(plugin_wasm: &[u8]) -> Result<bool> {
+    match decode(plugin_wasm).context("decode plugin")? {
+        wit_component::DecodedWasm::Component(resolve, world) => {
+            Ok(world_has_exported_funcs(&resolve, world))
+        }
+        wit_component::DecodedWasm::WitPackage(_, _) => {
+            bail!("plugin is a WIT package, not a component")
+        }
+    }
+}
+
 fn existing_callstack_pkg(resolve: &Resolve) -> Option<PackageId> {
     resolve
         .packages
@@ -590,7 +601,7 @@ fn push_forwarding_export(
             );
         }
         wat.push_str(
-            "  (local.set $retptr (call $realloc (i32.const 0) (i32.const 0) (i32.const 4) (i32.const 256)))\n",
+            "  (local.set $retptr (call $realloc (i32.const 0) (i32.const 0) (i32.const 8) (i32.const 256)))\n",
         );
         wat.push_str(&format!("  (call ${imp}"));
         for i in 0..export_sig.params.len() {

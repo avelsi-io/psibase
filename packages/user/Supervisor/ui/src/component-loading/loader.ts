@@ -227,6 +227,7 @@ async function compileWasmComponent(
     wasmBytes: Uint8Array,
     imports: PluginImports,
     debugFileName: string,
+    namespacedExports = false,
 ): Promise<CompiledPlugin> {
     const name = "component";
     const opts: GenerateOptions = {
@@ -236,7 +237,7 @@ async function compileWasmComponent(
         noNodejsCompat: true,
         tlaCompat: false,
         validLiftingOptimization: false,
-        noNamespacedExports: true,
+        noNamespacedExports: !namespacedExports,
         tracing: false,
     };
 
@@ -457,6 +458,35 @@ export async function compilePlugin(
         ),
         stackManagedByTracer: traced,
     };
+}
+
+// Compiles a composite the composer generated in this session. Each member
+//   was already checked by its own compilePlugin, and is wrapped in a tracer,
+//   so the only Supervisor import a composite may have is callstack/write.
+//   Exports stay namespaced because members' interface names collide.
+export async function compileComposite(
+    wasmBytes: Uint8Array,
+    pluginHost: HostInterface,
+    api: ComponentAPI,
+    services: ServiceMap,
+    debugFileName: string,
+): Promise<CompiledPlugin> {
+    for (const intf of api.importedFuncs.interfaces) {
+        const key = `${intf.namespace}:${intf.package}/${intf.name}`;
+        if (
+            intf.namespace === "supervisor" &&
+            key !== "supervisor:callstack/write"
+        ) {
+            throw new Error(`Composite ${debugFileName} imports ${key}`);
+        }
+    }
+    const imports: PluginImports = {
+        ...getWasiImports(),
+        "supervisor:callstack/write":
+            pluginHost.callstack["supervisor:callstack/write"],
+        ...buildProxiedImports(api.importedFuncs, pluginHost, services),
+    };
+    return compileWasmComponent(wasmBytes, imports, debugFileName, true);
 }
 
 // Loads a utility WASM component (not a plugin) with only WASI imports.

@@ -49,6 +49,10 @@ export class TestPlugin {
         throw new Error("TestPlugin does not implement resourceCall");
     }
 
+    getBytes(): Uint8Array | undefined {
+        return undefined;
+    }
+
     getJson(): string {
         return "{}";
     }
