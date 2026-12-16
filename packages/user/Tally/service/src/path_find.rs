@@ -10,6 +10,7 @@ use psibase::AccountNumber;
 
 pub use crate::math::{PPM_SCALE, RATE_SCALE};
 use crate::pricing::{forward_fee, Hop, Pools, Swap, Terms};
+use crate::route::QuotedHop;
 use crate::split;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,16 +125,8 @@ impl FxEdge {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PathHop {
-    pub account: AccountNumber,
-    pub asset_id: u16,
-    /// Notional drawn on this hop after fees (raw units of hop asset).
-    pub amount: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathQuote {
-    pub hops: Vec<PathHop>,
+    pub hops: Vec<QuotedHop>,
     /// Amount drawn on the first hop (raw units of `from_asset`).
     pub amount_in: u64,
     /// Residual amount after all fees (raw units of last hop asset).
@@ -588,7 +581,7 @@ fn simulate_path_fees(
     routing: &LiveForwards<'_>,
     fx: &[FxEdge],
     now: i64,
-) -> Option<Vec<PathHop>> {
+) -> Option<Vec<QuotedHop>> {
     if hop_keys.is_empty() || amount_in == 0 {
         return None;
     }
@@ -599,7 +592,7 @@ fn simulate_path_fees(
         hop_keys
             .iter()
             .zip(priced.draws)
-            .map(|(&(account, asset_id), amount)| PathHop {
+            .map(|(&(account, asset_id), amount)| QuotedHop {
                 account,
                 asset_id,
                 amount,
@@ -1029,7 +1022,7 @@ fn note_exact_sequence(
 /// Post-fee draw on every hop fits some line, including APR and knows checks
 /// once the draw is new capacity rather than an unwind.
 fn sequence_fits(
-    hops: &[PathHop],
+    hops: &[QuotedHop],
     sender: AccountNumber,
     lines: &[LineEdge],
     routing: &LiveForwards<'_>,

@@ -29,7 +29,7 @@ pub use helpers::{
 };
 pub use path::{draw_path, path_required_send, run_path, run_sell_path};
 #[cfg(test)]
-pub(crate) use path::{peek_hop_amounts, peek_required_send};
+pub(crate) use path::{peek_required_send, price_test_hops};
 pub use vault::{pay_from_vault, vault_balance};
 
 // Fracpack requires a payload for each variant. These action enums carry only a tag.
@@ -146,18 +146,6 @@ pub mod tables {
         fn by_symbol(&self) -> AccountNumber {
             self.symbol
         }
-    }
-
-    /// One hop in [`crate::service::path_pay`]: draw on `account` in `asset_id`.
-    ///
-    /// Example: `[(Gary, AUD), (Steve, USD)]` — currency change implies convert
-    /// on the previous edge via [`FxOffer`], then same-asset routing.
-    #[derive(
-        Default, Copy, Clone, Pack, Unpack, ToSchema, SimpleObject, Serialize, Deserialize, Debug,
-    )]
-    pub struct PathHop {
-        pub account: AccountNumber,
-        pub asset_id: u16,
     }
 
     /// Independent permissions for one account and currency. Counterparty 0

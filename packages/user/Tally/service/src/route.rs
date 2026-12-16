@@ -21,7 +21,7 @@ use psibase::fracpack::{Pack, Unpack};
 use psibase::AccountNumber;
 use sha2::Sha256;
 
-use crate::tables::{PathHop, RouteKey};
+use crate::tables::RouteKey;
 
 pub const INVALID: &str = "payment unavailable; request a fresh preview";
 pub const SLOTS: usize = 12;
@@ -45,13 +45,18 @@ pub struct RouteTerms {
     pub expires_at: i64,
 }
 
+/// A draw on the next creditor, priced in raw units of the hop's asset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuotedHop {
+    pub account: AccountNumber,
+    pub asset_id: u16,
+    pub amount: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct OpenedRoute {
     pub terms: RouteTerms,
-    pub hops: Vec<PathHop>,
-    /// What each hop must draw, in that hop's asset, after fees. Same length
-    /// as `hops`. `amounts[0]` is `terms.amount_in`.
-    pub amounts: Vec<u64>,
+    pub hops: Vec<QuotedHop>,
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -205,19 +210,16 @@ fn outer_mac(
     Ok(mac.finalize().into_bytes().into())
 }
 
-/// `amounts[i]` is what hop `i` draws. `random` is 24 bytes of nonce plus
-/// 12 * 48 bytes of padding.
+/// Seal each hop with its quoted draw. Randomness covers the nonce and padding.
 pub fn seal(
     secret: &[u8],
     terms: RouteTerms,
-    hops: &[PathHop],
-    amounts: &[u64],
+    hops: &[QuotedHop],
     random: &[u8; 24 + SLOTS * SEALED],
 ) -> Result<String, &'static str> {
     if hops.is_empty()
         || hops.len() > SLOTS
-        || hops.len() != amounts.len()
-        || amounts[0] != terms.amount_in
+        || hops[0].amount != terms.amount_in
         || secret.len() != 32
     {
         return Err(INVALID);
@@ -230,7 +232,7 @@ pub fn seal(
         plain[..8].copy_from_slice(&hop.account.value.to_le_bytes());
         plain[8..10].copy_from_slice(&hop.asset_id.to_le_bytes());
         plain[10] = u8::from(index + 1 == hops.len());
-        plain[11..19].copy_from_slice(&amounts[index].to_le_bytes());
+        plain[11..19].copy_from_slice(&hop.amount.to_le_bytes());
         plain[19..].copy_from_slice(&random[24 + index * SEALED..24 + index * SEALED + 13]);
         let key = slot_key(secret, &terms, current, index)?;
         let n = slot_nonce(&nonce, index);
@@ -326,7 +328,6 @@ pub fn open(secret: &[u8], encoded: &str, now: i64) -> Result<OpenedRoute, &'sta
         return Err(INVALID);
     }
     let mut hops = Vec::new();
-    let mut amounts = Vec::new();
     let mut current = terms.payer;
     for index in 0..SLOTS {
         let key = slot_key(secret, &terms, current, index)?;
@@ -344,25 +345,21 @@ pub fn open(secret: &[u8], encoded: &str, now: i64) -> Result<OpenedRoute, &'sta
         if plain.len() != PLAIN || plain[10] > 1 {
             return Err(INVALID);
         }
-        let hop = PathHop {
+        let hop = QuotedHop {
             account: AccountNumber::new(u64::from_le_bytes(plain[..8].try_into().unwrap())),
             asset_id: u16::from_le_bytes(plain[8..10].try_into().unwrap()),
+            amount: u64::from_le_bytes(plain[11..19].try_into().unwrap()),
         };
         let end = plain[10] != 0;
         hops.push(hop);
-        amounts.push(u64::from_le_bytes(plain[11..19].try_into().unwrap()));
         if end {
             if hop.account != terms.payee || hop.asset_id != terms.to_asset {
                 return Err(INVALID);
             }
-            if hops[0].asset_id != terms.from_asset || amounts[0] != terms.amount_in {
+            if hops[0].asset_id != terms.from_asset || hops[0].amount != terms.amount_in {
                 return Err(INVALID);
             }
-            return Ok(OpenedRoute {
-                terms,
-                hops,
-                amounts,
-            });
+            return Ok(OpenedRoute { terms, hops });
         }
         current = hop.account;
     }
@@ -380,10 +377,11 @@ mod tests {
         AccountNumber::new(n)
     }
 
-    fn hop(account: u64, asset_id: u16) -> PathHop {
-        PathHop {
+    fn hop(account: u64, asset_id: u16, amount: u64) -> QuotedHop {
+        QuotedHop {
             account: acct(account),
             asset_id,
+            amount,
         }
     }
 
@@ -408,8 +406,7 @@ mod tests {
         seal(
             &KEY,
             terms(),
-            &[hop(2, 7), hop(3, 7)],
-            &[101, 100],
+            &[hop(2, 7, 101), hop(3, 7, 100)],
             &random(fill),
         )
         .unwrap()
@@ -418,10 +415,7 @@ mod tests {
     #[test]
     fn roundtrip_returns_the_hops_amounts_and_terms() {
         let opened = open(&KEY, &two_hops(9), NOW).unwrap();
-        assert_eq!(opened.hops.len(), 2);
-        assert_eq!(opened.hops[0].account, acct(2));
-        assert_eq!(opened.hops[1].account, acct(3));
-        assert_eq!(opened.amounts, vec![101, 100]);
+        assert_eq!(opened.hops, [hop(2, 7, 101), hop(3, 7, 100)]);
         assert_eq!(opened.terms.payer, acct(1));
         assert_eq!(opened.terms.amount_in, 101);
         assert_eq!(opened.terms.amount_out, 100);
@@ -440,8 +434,7 @@ mod tests {
             seal(
                 &KEY,
                 terms,
-                &[hop(2, 7), hop(payee, 8)],
-                &[amount_in, 100],
+                &[hop(2, 7, amount_in), hop(payee, 8, 100)],
                 &random(seed),
             )
             .unwrap()
@@ -494,16 +487,14 @@ mod tests {
                 amount_in: 100,
                 ..terms()
             },
-            &[hop(2, 7)],
-            &[100],
+            &[hop(2, 7, 100)],
             &random(5),
         )
         .unwrap();
         let three = seal(
             &KEY,
             terms(),
-            &[hop(2, 7), hop(4, 7), hop(3, 7)],
-            &[101, 100, 100],
+            &[hop(2, 7, 101), hop(4, 7, 100), hop(3, 7, 100)],
             &random(6),
         )
         .unwrap();
@@ -550,8 +541,7 @@ mod tests {
                 expires_at: NOW + 10_000,
                 ..terms()
             },
-            &[hop(2, 7), hop(3, 7)],
-            &[101, 100],
+            &[hop(2, 7, 101), hop(3, 7, 100)],
             &random(9),
         )
         .unwrap();
@@ -560,37 +550,18 @@ mod tests {
 
     #[test]
     fn a_route_must_end_at_the_payee_in_the_to_asset() {
-        let wrong_payee = seal(
-            &KEY,
-            terms(),
-            &[hop(2, 7), hop(4, 7)],
-            &[101, 100],
-            &random(9),
-        )
-        .unwrap();
+        let wrong_payee =
+            seal(&KEY, terms(), &[hop(2, 7, 101), hop(4, 7, 100)], &random(9)).unwrap();
         assert!(open(&KEY, &wrong_payee, NOW).is_err());
-        let wrong_asset = seal(
-            &KEY,
-            terms(),
-            &[hop(2, 7), hop(3, 8)],
-            &[101, 100],
-            &random(9),
-        )
-        .unwrap();
+        let wrong_asset =
+            seal(&KEY, terms(), &[hop(2, 7, 101), hop(3, 8, 100)], &random(9)).unwrap();
         assert!(open(&KEY, &wrong_asset, NOW).is_err());
     }
 
     #[test]
     fn the_first_hop_amount_must_be_the_quoted_send() {
         // Sealing refuses a route whose first hop is not the quoted draw.
-        assert!(seal(
-            &KEY,
-            terms(),
-            &[hop(2, 7), hop(3, 7)],
-            &[99, 100],
-            &random(9),
-        )
-        .is_err());
+        assert!(seal(&KEY, terms(), &[hop(2, 7, 99), hop(3, 7, 100)], &random(9),).is_err());
     }
 
     #[test]
@@ -598,16 +569,12 @@ mod tests {
         // Two routes that differ only in the second hop amount must not
         // share a tag, or one could be swapped for the other.
         let a = two_hops(9);
-        let b = seal(
-            &KEY,
-            terms(),
-            &[hop(2, 7), hop(3, 7)],
-            &[101, 99],
-            &random(9),
-        )
-        .unwrap();
+        let b = seal(&KEY, terms(), &[hop(2, 7, 101), hop(3, 7, 99)], &random(9)).unwrap();
         assert_ne!(a, b);
-        assert_eq!(open(&KEY, &b, NOW).unwrap().amounts, vec![101, 99]);
+        assert_eq!(
+            open(&KEY, &b, NOW).unwrap().hops,
+            [hop(2, 7, 101), hop(3, 7, 99)]
+        );
         // Splice the second slot of `b` into `a`: the outer tag must fail.
         let slot = |s: &str, i: usize| {
             s[(53 + 24 + i * SEALED) * 2..(53 + 24 + (i + 1) * SEALED) * 2].to_string()
@@ -622,8 +589,8 @@ mod tests {
         assert!(open(&KEY, "", NOW).is_err());
         assert!(open(&KEY, "zz", NOW).is_err());
         assert!(open(&KEY, &"a".repeat(5000), NOW).is_err());
-        assert!(seal(&KEY, terms(), &[], &[], &random(1)).is_err());
-        assert!(seal(&KEY, terms(), &[hop(3, 7)], &[], &random(1)).is_err());
-        assert!(seal(&[1; 31], terms(), &[hop(3, 7)], &[101], &random(1)).is_err());
+        assert!(seal(&KEY, terms(), &[], &random(1)).is_err());
+        assert!(seal(&KEY, terms(), &[hop(3, 7, 101); SLOTS + 1], &random(1)).is_err());
+        assert!(seal(&[1; 31], terms(), &[hop(3, 7, 101)], &random(1)).is_err());
     }
 }

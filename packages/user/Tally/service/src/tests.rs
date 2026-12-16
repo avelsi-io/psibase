@@ -2,18 +2,23 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::route::QuotedHop;
     use crate::tables::{
         Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, FxOffer, FxSide,
-        InitTable, Pair, PairTable, PathHop, PayAuth, PayAuthTab, PayRequest, RequestKind,
-        TallyInvite, TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
+        InitTable, Pair, PairTable, PayAuth, PayAuthTab, PayRequest, RequestKind, TallyInvite,
+        TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
     };
     use crate::Wrapper;
     use psibase::fracpack::Pack;
     use psibase::services::tokens::{Decimal, Precision, Quantity};
     use psibase::*;
 
-    fn hop(account: AccountNumber, asset_id: u16) -> PathHop {
-        PathHop { account, asset_id }
+    fn hop(account: AccountNumber, asset_id: u16) -> QuotedHop {
+        QuotedHop {
+            account,
+            asset_id,
+            amount: 0,
+        }
     }
 
     const TEST_ROUTE_KEY: [u8; 32] = [7; 32];
@@ -43,7 +48,7 @@ mod tests {
     fn seal_with(
         chain: &psibase::Chain,
         payer: AccountNumber,
-        hops: Vec<PathHop>,
+        mut hops: Vec<QuotedHop>,
         amount_in: u64,
         amount_out: u64,
         expires_at: i64,
@@ -52,9 +57,7 @@ mod tests {
         let mut random = [0_u8; 24 + 12 * 48];
         random[0] = 1;
         let last = *hops.last().expect("hops");
-        // What each hop will draw. A path that cannot be priced reads 0 after
-        // the send: the payment fails pricing before the amounts are compared.
-        let amounts = crate::tables::peek_hop_amounts(&hops, amount_in, chain_seconds(chain));
+        crate::tables::price_test_hops(&mut hops, amount_in, chain_seconds(chain));
         crate::route::seal(
             &TEST_ROUTE_KEY,
             crate::route::RouteTerms {
@@ -68,7 +71,6 @@ mod tests {
                 expires_at,
             },
             &hops,
-            &amounts,
             &random,
         )
         .expect("seal route")
@@ -80,7 +82,7 @@ mod tests {
     fn seal(
         chain: &psibase::Chain,
         payer: AccountNumber,
-        hops: Vec<PathHop>,
+        hops: Vec<QuotedHop>,
         amount: Quantity,
     ) -> String {
         let now = chain_seconds(chain);
@@ -91,7 +93,7 @@ mod tests {
     fn seal_inv(
         chain: &psibase::Chain,
         payer: AccountNumber,
-        hops: Vec<PathHop>,
+        hops: Vec<QuotedHop>,
         request_id: u32,
     ) -> String {
         let remaining = PayRequest::get(request_id)
@@ -106,7 +108,7 @@ mod tests {
     fn seal_auth(
         chain: &psibase::Chain,
         payer: AccountNumber,
-        hops: Vec<PathHop>,
+        hops: Vec<QuotedHop>,
         id: u32,
     ) -> String {
         let now = chain_seconds(chain);
@@ -121,7 +123,7 @@ mod tests {
     fn seal_payee_run(
         chain: &psibase::Chain,
         payer: AccountNumber,
-        hops: Vec<PathHop>,
+        hops: Vec<QuotedHop>,
         id: u32,
     ) -> String {
         let now = chain_seconds(chain);
@@ -752,8 +754,7 @@ mod tests {
     ) -> Result<(), psibase::Error> {
         let (alice, gary, steve, usd) = quoted_net(&chain);
         let now = chain_seconds(&chain);
-        let hops = vec![hop(gary, usd), hop(steve, usd)];
-        let seal_amounts = |amounts: [u64; 2]| {
+        let seal_amounts = |second| {
             let mut random = [0_u8; 24 + 12 * 48];
             random[0] = 1;
             crate::route::seal(
@@ -768,15 +769,25 @@ mod tests {
                     amount_out: u64::MAX,
                     expires_at: now + 60,
                 },
-                &hops,
-                &amounts,
+                &[
+                    QuotedHop {
+                        account: gary,
+                        asset_id: usd,
+                        amount: 500,
+                    },
+                    QuotedHop {
+                        account: steve,
+                        asset_id: usd,
+                        amount: second,
+                    },
+                ],
                 &random,
             )
             .expect("seal route")
         };
         // 500 through a 2% forward draws 490 on the second hop.
         for wrong in [489, 491, 0] {
-            let err = pay_error(&chain, alice, seal_amounts([500, wrong]), 500, 0);
+            let err = pay_error(&chain, alice, seal_amounts(wrong), 500, 0);
             assert!(
                 err.contains("path price changed since the quote"),
                 "{wrong}: {err}"
@@ -785,7 +796,7 @@ mod tests {
         assert_eq!(exp(&chain, gary, alice, usd), 0);
         Wrapper::push_from(&chain, alice)
             .path_pay(
-                seal_amounts([500, 490]),
+                seal_amounts(490),
                 Quantity::new(500),
                 Quantity::new(0),
                 None,

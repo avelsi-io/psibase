@@ -2,7 +2,8 @@ use psibase::{services::tokens::Quantity, AccountNumber};
 
 use super::{emit_pair_activity, live_at, now, ActivityKind, Connection};
 use crate::pricing::{Hop, Swap, Terms};
-use crate::tables::tables::{ForwardOffer, FxOffer, PathHop, PayRequest, TallyRelay};
+use crate::route::QuotedHop;
+use crate::tables::tables::{ForwardOffer, FxOffer, PayRequest, TallyRelay};
 
 /// A path's offers, read once, and the [`Terms`] they price at.
 struct ReadPath {
@@ -17,7 +18,7 @@ struct ReadPath {
 
 /// Read what each hop of `hops` charges, at `now`. Fails with the reason a
 /// hop has no live offer.
-fn read_path(hops: &[PathHop], now: i64) -> Result<ReadPath, &'static str> {
+fn read_path(hops: &[QuotedHop], now: i64) -> Result<ReadPath, &'static str> {
     let mut read = ReadPath {
         terms: Terms::default(),
         forwards: Vec::new(),
@@ -73,7 +74,7 @@ fn read_path(hops: &[PathHop], now: i64) -> Result<ReadPath, &'static str> {
 
 /// Exact-out send: the smallest send that delivers `target_out` on the last
 /// hop, with fees and conversions on the way.
-pub fn path_required_send(hops: &[PathHop], target_out: Quantity) -> Quantity {
+pub fn path_required_send(hops: &[QuotedHop], target_out: Quantity) -> Quantity {
     assert!(!hops.is_empty(), "path_pay must include at least one hop");
     let read = read_path(hops, now().seconds).unwrap_or_else(|e| panic!("{e}"));
     let send = read
@@ -88,7 +89,7 @@ pub fn path_required_send(hops: &[PathHop], target_out: Quantity) -> Quantity {
 /// or when `allow_same_asset_return` is set for `tok_sell_path` with at least
 /// 3 hops (hop 0 unwinds the sale's claim on the pool owner and the last hop
 /// comes from a distinct middleman).
-fn assert_path_shape(sender: AccountNumber, hops: &[PathHop], allow_same_asset_return: bool) {
+fn assert_path_shape(sender: AccountNumber, hops: &[QuotedHop], allow_same_asset_return: bool) {
     let first_asset = hops[0].asset_id;
     let last_index = hops.len() - 1;
     let mut debtor = sender;
@@ -112,57 +113,45 @@ fn assert_path_shape(sender: AccountNumber, hops: &[PathHop], allow_same_asset_r
 
 const PRICE_CHANGED: &str = "path price changed since the quote";
 
-/// Run a path draw. Returns the last-hop amount.
-///
-/// `expected[i]` is what hop `i` was quoted to draw, in that hop's asset and
-/// after fees. The whole path is priced live first, and every hop must draw
-/// exactly that. A fee, FX rate or relay reserve replaced since the quote
-/// changes a draw and aborts here, rather than filling at a worse price
-/// inside `min_return`.
-pub(crate) fn execute_path(
+/// Reprice every hop before writing. A changed fee, rate or reserve must not
+/// change any quoted draw, even when the result would still meet min_return.
+fn execute_path(
     sender: AccountNumber,
-    hops: Vec<PathHop>,
-    expected: &[u64],
-    amount: Quantity,
-) -> Quantity {
-    execute_path_inner(sender, hops, expected, amount, false)
-}
-
-fn execute_path_inner(
-    sender: AccountNumber,
-    hops: Vec<PathHop>,
-    expected: &[u64],
+    hops: &[QuotedHop],
     amount: Quantity,
     allow_same_asset_return: bool,
 ) -> Quantity {
     assert!(!hops.is_empty(), "path must include at least one hop");
     assert!(amount.value > 0, "path amount must be positive");
-    assert!(
-        hops.len() == expected.len(),
-        "route amounts do not match its hops"
-    );
-    assert_path_shape(sender, &hops, allow_same_asset_return);
-    let read = read_path(&hops, now().seconds).unwrap_or_else(|e| panic!("{e}"));
+    assert_path_shape(sender, hops, allow_same_asset_return);
+    let read = read_path(hops, now().seconds).unwrap_or_else(|e| panic!("{e}"));
     let priced = read
         .terms
         .forward(amount.value)
         .unwrap_or_else(|stop| panic!("{stop}"));
-    assert!(priced.draws == expected, "{PRICE_CHANGED}");
+    assert!(
+        priced
+            .draws
+            .iter()
+            .copied()
+            .eq(hops.iter().map(|h| h.amount)),
+        "{PRICE_CHANGED}"
+    );
 
     let first = hops[0];
     Connection::get_live(first.account, sender, first.asset_id).draw(amount, sender);
-    for (i, (forward, order)) in read.forwards.iter().zip(read.orders).enumerate() {
+    for (pair, (forward, order)) in hops.windows(2).zip(read.forwards.iter().zip(read.orders)) {
+        let (prev, next) = (pair[0], pair[1]);
         if let Some(mut order) = order {
-            order.spend(Quantity::new(priced.draws[i]));
+            order.spend(Quantity::new(prev.amount));
         }
-        let next = hops[i + 1];
-        let conn = Connection::get_live(next.account, hops[i].account, next.asset_id);
-        forward.path_draw(conn, Quantity::new(priced.draws[i + 1]), sender);
+        let conn = Connection::get_live(next.account, prev.account, next.asset_id);
+        forward.path_draw(conn, Quantity::new(next.amount), sender);
     }
     for (relay, &(_, reserve_lo, reserve_hi)) in read.relays.into_iter().zip(priced.pools.iter()) {
         relay.save_reserves(reserve_lo, reserve_hi);
     }
-    Quantity::new(priced.draws[priced.draws.len() - 1])
+    Quantity::new(hops[hops.len() - 1].amount)
 }
 
 /// Execute hops and write no summary row. Returns the last-hop amount, which
@@ -172,13 +161,8 @@ fn execute_path_inner(
 /// hop. A path that buys tokens from a pool must not: the buyer is not told
 /// whose pool filled the trade, and that row would name its owner. Each hop
 /// still writes its own `path_draw` row for the two accounts on that hop.
-pub fn draw_path(
-    sender: AccountNumber,
-    hops: Vec<PathHop>,
-    expected: &[u64],
-    amount: Quantity,
-) -> Quantity {
-    let forward = execute_path(sender, hops, expected, amount);
+pub fn draw_path(sender: AccountNumber, hops: &[QuotedHop], amount: Quantity) -> Quantity {
+    let forward = execute_path(sender, hops, amount, false);
     assert!(forward.value > 0, "path_pay final amount below min_return");
     forward
 }
@@ -192,8 +176,7 @@ pub fn draw_path(
 /// drawer (`sender`), not whoever submitted the transaction.
 pub fn run_path(
     sender: AccountNumber,
-    hops: Vec<PathHop>,
-    expected: &[u64],
+    hops: &[QuotedHop],
     amount: Quantity,
     min_return: Quantity,
     request_id: u32,
@@ -202,7 +185,7 @@ pub fn run_path(
     let hop_count = hops.len();
     let first_asset = hops[0].asset_id;
     let last_hop = hops[hops.len() - 1];
-    let forward = execute_path(sender, hops, expected, amount);
+    let forward = execute_path(sender, hops, amount, false);
     assert!(
         forward.value >= min_return.value,
         "path_pay final amount below min_return"
@@ -238,15 +221,14 @@ pub fn run_path(
 /// return of `>= 3` hops delivers the claim back to `sender` via a middleman.
 pub fn run_sell_path(
     sender: AccountNumber,
-    hops: Vec<PathHop>,
-    expected: &[u64],
+    hops: &[QuotedHop],
     amount: Quantity,
     min_return: Quantity,
 ) -> Quantity {
     let hop_count = hops.len();
     let first_asset = hops[0].asset_id;
     let last_hop = hops[hops.len() - 1];
-    let forward = execute_path_inner(sender, hops, expected, amount, true);
+    let forward = execute_path(sender, hops, amount, true);
     assert!(
         forward.value >= min_return.value,
         "path_pay final amount below min_return"
@@ -268,30 +250,25 @@ pub fn run_sell_path(
     forward
 }
 
-/// What each hop of `hops` draws for a send of `amount`, at `now`. A path
-/// that cannot be priced reads 0 after the send: running it fails while
-/// pricing, before the amounts are compared.
-///
-/// Test-only: a chain test seals a route the way the query service would,
-/// with the same [`Terms`] [`execute_path`] prices.
+/// Populate test routes from the same live terms used during execution.
+/// Invalid paths still need a signed first draw so tests reach the pricing error.
 #[cfg(test)]
-pub(crate) fn peek_hop_amounts(hops: &[PathHop], amount: u64, now: i64) -> Vec<u64> {
-    read_path(hops, now)
+pub(crate) fn price_test_hops(hops: &mut [QuotedHop], amount: u64, now: i64) {
+    if let Some(priced) = read_path(hops, now)
         .ok()
         .and_then(|read| read.terms.forward(amount).ok())
-        .map(|priced| priced.draws)
-        .unwrap_or_else(|| {
-            let mut out = vec![0; hops.len()];
-            if let Some(first) = out.first_mut() {
-                *first = amount;
-            }
-            out
-        })
+    {
+        for (hop, draw) in hops.iter_mut().zip(priced.draws) {
+            hop.amount = draw;
+        }
+    } else {
+        hops[0].amount = amount;
+    }
 }
 
 /// [`path_required_send`] at `now`, for a path that may be broken.
 #[cfg(test)]
-pub(crate) fn peek_required_send(hops: &[PathHop], target_out: u64, now: i64) -> Option<u64> {
+pub(crate) fn peek_required_send(hops: &[QuotedHop], target_out: u64, now: i64) -> Option<u64> {
     if hops.is_empty() {
         return None;
     }

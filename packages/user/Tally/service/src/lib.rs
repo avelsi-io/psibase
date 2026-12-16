@@ -986,8 +986,7 @@ pub mod service {
         );
         run_path(
             get_sender(),
-            opened.hops,
-            &opened.amounts,
+            &opened.hops,
             amount,
             min_return,
             request_id,
@@ -1030,7 +1029,7 @@ pub mod service {
             "route amount does not match the signed amount"
         );
         let sender = get_sender();
-        let hops = opened.hops;
+        let hops = &opened.hops;
         let first_asset = hops[0].asset_id;
         let last = hops[hops.len() - 1];
         let direct = hops.len() == 1;
@@ -1043,7 +1042,7 @@ pub mod service {
         } else {
             // Not `run_path`: its summary row would name the pool's owner in
             // the sender's history.
-            draw_path(sender, hops, &opened.amounts, amount)
+            draw_path(sender, hops, amount)
         };
         let tokens_out = TokenRelay::pay_tokens_for_tally(
             last.account,
@@ -1127,8 +1126,7 @@ pub mod service {
         );
         run_sell_path(
             sender,
-            opened.hops,
-            &opened.amounts,
+            &opened.hops,
             Quantity::new(opened.terms.amount_in),
             min_return,
         );
@@ -1150,7 +1148,7 @@ pub mod service {
         assert!(max_spend.value > 0, "pay_inv max_spend must be positive");
         let opened = open_route(&route);
         assert_route_payer(&opened);
-        let hops = opened.hops;
+        let hops = &opened.hops;
         let last_hop = hops[hops.len() - 1];
         assert_eq!(
             last_hop.account, opened.terms.payee,
@@ -1158,20 +1156,12 @@ pub mod service {
         );
         let remaining =
             PayRequest::live_invoice_remaining(request_id, last_hop.account, last_hop.asset_id);
-        let required = path_required_send(&hops, remaining);
+        let required = path_required_send(hops, remaining);
         assert!(
             required.value <= max_spend.value,
             "pay_inv max_spend below required send"
         );
-        run_path(
-            get_sender(),
-            hops,
-            &opened.amounts,
-            required,
-            remaining,
-            request_id,
-            "",
-        );
+        run_path(get_sender(), hops, required, remaining, request_id, "");
     }
 
     /// Repeating path payment. Sender is the payer. Returns the series id.
@@ -1221,7 +1211,7 @@ pub mod service {
             opened.terms.payee, row.payee,
             "route does not pay the stored payee"
         );
-        PayAuth::run(id, opened.hops, &opened.amounts, get_sender());
+        PayAuth::run(id, &opened.hops, get_sender());
     }
 
     /// Delete a repeating payment. Payer or payee.

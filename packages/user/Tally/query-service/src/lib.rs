@@ -1850,14 +1850,7 @@ mod service {
         now: i64,
     ) -> Result<RouteQuote> {
         let key = routing_key()?;
-        let hops: Vec<tally::tables::PathHop> = quote
-            .hops
-            .iter()
-            .map(|hop| tally::tables::PathHop {
-                account: hop.account,
-                asset_id: hop.asset_id,
-            })
-            .collect();
+        let hops = &quote.hops;
         let last_asset = hops.last().map(|h| h.asset_id).unwrap_or(from_asset);
         let amount_out = quote.amount_out;
         let expires_at = now + QUOTE_TTL;
@@ -1871,10 +1864,7 @@ mod service {
             amount_out,
             expires_at,
         };
-        // What each hop draws, after fees. Execution prices every hop live
-        // and rejects the payment if any draw differs from this.
-        let amounts: Vec<u64> = quote.hops.iter().map(|hop| hop.amount).collect();
-        let route = tally::route::seal(&key.secret, terms, &hops, &amounts, &random_bytes())
+        let route = tally::route::seal(&key.secret, terms, hops, &random_bytes())
             .map_err(async_graphql::Error::new)?;
         Ok(RouteQuote {
             route,

@@ -1,7 +1,8 @@
 use psibase::{services::tokens::Quantity, AccountNumber, TimePointSec};
 
 use super::{assert_account_exists, now, path_required_send, run_path, Connection, Row};
-use crate::tables::tables::{Asset, InitRow, PathHop, PayAuth};
+use crate::route::QuotedHop;
+use crate::tables::tables::{Asset, InitRow, PayAuth};
 
 impl PayAuth {
     pub fn get(id: u32) -> Option<Self> {
@@ -60,7 +61,7 @@ impl PayAuth {
     }
 
     /// Pay the oldest due period only. Several elapsed periods stay due.
-    pub fn run(id: u32, hops: Vec<PathHop>, expected: &[u64], sender: AccountNumber) {
+    pub fn run(id: u32, hops: &[QuotedHop], sender: AccountNumber) {
         let mut row = Self::get_assert(id);
         assert!(
             sender == row.payer || sender == row.payee,
@@ -90,7 +91,7 @@ impl PayAuth {
         // fees. Otherwise a payee could route through a high-fee account they
         // control and collect up to `max_spend`.
         let (send, min_return) = if sender == row.payer {
-            let required = path_required_send(&hops, row.amount);
+            let required = path_required_send(hops, row.amount);
             assert!(
                 required.value <= row.max_spend.value,
                 "pay auth send above max_spend"
@@ -107,7 +108,7 @@ impl PayAuth {
             .expect("pay auth next_due overflow");
         row.save();
         let memo = format!("pay-auth {}", row.id);
-        run_path(row.payer, hops, expected, send, min_return, 0, &memo);
+        run_path(row.payer, hops, send, min_return, 0, &memo);
     }
 
     /// Consent to the first hop of a payee-run series, which the payer did
