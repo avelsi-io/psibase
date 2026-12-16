@@ -68,7 +68,7 @@ namespace psibase
       static constexpr auto db = psibase::DbId::native;
 
       static auto key(NativeTableNum TableNum) -> KeyPrefixType;
-      PSIO_REFLECT(WasmConfigRow, numExecutionMemories, vmOptions)
+      PSIO_REFLECT(WasmConfigRow, numExecutionMemories, vmOptions, maxHandles)
    };
    using WasmConfigTable = Table<WasmConfigRow, SingletonKey{}>;
 
@@ -253,8 +253,8 @@ namespace psibase
          error,
          critical,
       };
-      std::string                  message;
       Severity                     severity = Severity::info;
+      std::string                  message;
       std::optional<AccountNumber> service;
       PSIO_REFLECT(LogMessage, severity, message, service)
    };

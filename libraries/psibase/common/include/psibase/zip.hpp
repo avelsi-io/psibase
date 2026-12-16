@@ -19,18 +19,20 @@ namespace psibase::zip
 
    struct LocalFileHeader
    {
-      std::uint32_t         signature = 0x04034b50u;
-      std::uint16_t         version;
-      std::uint16_t         flags;
-      std::uint16_t         compression;
-      std::uint16_t         mtime;
-      std::uint16_t         mdate;
-      std::uint32_t         crc32;
-      std::uint32_t         compressedSize;
-      std::uint32_t         uncompressedSize;
-      std::uint16_t         filenameLength;
-      std::uint16_t         extraLength;
-      std::string_view      filename;
+      std::uint32_t signature = 0x04034b50u;
+      std::uint16_t version;
+      std::uint16_t flags;
+      std::uint16_t compression;
+      std::uint16_t mtime;
+      std::uint16_t mdate;
+      std::uint32_t crc32;
+      std::uint32_t compressedSize;
+      std::uint32_t uncompressedSize;
+      std::uint16_t filenameLength;
+      std::uint16_t extraLength;
+      PSIO_SKIP_REFLECT
+      std::string_view filename;
+      PSIO_SKIP_REFLECT
       std::span<const char> extra;
 
       Zip64ExtendedInfo zip64() const;
@@ -50,25 +52,28 @@ namespace psibase::zip
 
    struct FileHeader
    {
-      std::uint32_t         signature = 0x02014b50;
-      std::uint16_t         versionMadeBy;
-      std::uint16_t         versionNeededToExtract;
-      std::uint16_t         flags;
-      std::uint16_t         compression;
-      std::uint16_t         mtime;
-      std::uint16_t         mdate;
-      std::uint32_t         crc32;
-      std::uint32_t         compressedSize;
-      std::uint32_t         uncompressedSize;
-      std::uint16_t         filenameLength;
-      std::uint16_t         extraLength;
-      std::uint16_t         commentLength;
-      std::uint16_t         disknoStart;
-      std::uint16_t         internalAttributes;
-      std::uint32_t         externalAttributes;
-      std::uint32_t         localHeaderOffset;
-      std::string_view      filename;
+      std::uint32_t signature = 0x02014b50;
+      std::uint16_t versionMadeBy;
+      std::uint16_t versionNeededToExtract;
+      std::uint16_t flags;
+      std::uint16_t compression;
+      std::uint16_t mtime;
+      std::uint16_t mdate;
+      std::uint32_t crc32;
+      std::uint32_t compressedSize;
+      std::uint32_t uncompressedSize;
+      std::uint16_t filenameLength;
+      std::uint16_t extraLength;
+      std::uint16_t commentLength;
+      std::uint16_t disknoStart;
+      std::uint16_t internalAttributes;
+      std::uint32_t externalAttributes;
+      std::uint32_t localHeaderOffset;
+      PSIO_SKIP_REFLECT
+      std::string_view filename;
+      PSIO_SKIP_REFLECT
       std::span<const char> extra;
+      PSIO_SKIP_REFLECT
       std::span<const char> comment;
 
       bool              isFile() const;

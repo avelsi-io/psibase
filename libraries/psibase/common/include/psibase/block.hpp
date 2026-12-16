@@ -177,8 +177,11 @@ namespace psibase
 
    struct BlockHeaderWasmConfig
    {
-      uint32_t    numExecutionMemories = 0;
-      VMOptions   vmOptions            = {0, 0, 0, 0};
+      uint32_t  numExecutionMemories = 0;
+      VMOptions vmOptions            = {0, 0, 0, 0};
+      // numHandles is not present, as the config in the block header is
+      // only used for signature verification, which does not have database
+      // access at all.
       friend bool operator==(const BlockHeaderWasmConfig&, const BlockHeaderWasmConfig&) = default;
       PSIO_REFLECT(BlockHeaderWasmConfig, numExecutionMemories, vmOptions)
    };

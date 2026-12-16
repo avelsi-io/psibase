@@ -98,6 +98,12 @@ class XAdmin(Service):
         with self.get('/admin_login') as reply:
             reply.raise_for_status()
             return reply.json()["access_token"]
+    def new_key(self, producer=None):
+        if producer is None:
+            producer = self.api.producer
+        with self.post('/native/admin/keys', json={"service":"verify-sig"}) as reply:
+            reply.raise_for_status()
+            return {"name":producer, "auth":reply.json()[0]}
     def get_config(self):
         with self.get('/config') as reply:
             reply.raise_for_status()

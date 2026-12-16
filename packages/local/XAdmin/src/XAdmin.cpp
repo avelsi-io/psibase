@@ -538,7 +538,7 @@ namespace LocalService
             auto            table      = Native::session().open<HostConfigTable>();
             HostConfigRow   hostConfig = table.get({}).value();
             AdminOptionsRow adminConfig{};
-            auto json = psio::convert_from_json<psio::json::any_object>(std::move(config));
+            auto json = psio::convert_from_json<psio::json::any_object>(config);
             psio::json::any_object host;
             psio::json::any_object service;
             for (auto& entry : json)
@@ -1057,6 +1057,7 @@ namespace LocalService
             std::vector<AccountNumber> result;
             PSIBASE_SUBJECTIVE_TX
             {
+               result.clear();
                for (auto row : adminAccounts.getIndex<0>())
                {
                   result.push_back(row.account);

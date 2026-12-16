@@ -14,33 +14,6 @@
 #include <catch2/catch_all.hpp>
 
 template <typename T>
-struct Catch::StringMaker<std::optional<T>>
-{
-   static std::string convert(const std::optional<T>& value)
-   {
-      if (value)
-      {
-         return Catch::StringMaker<T>::convert(*value);
-      }
-      else
-      {
-         return "nullopt";
-      }
-   }
-};
-
-template <typename... T>
-struct Catch::StringMaker<std::variant<T...>>
-{
-   static std::string convert(const std::variant<T...>& value)
-   {
-      return std::visit(
-          [](const auto& v)
-          { return Catch::StringMaker<std::remove_cvref_t<decltype(v)>>::convert(v); }, value);
-   }
-};
-
-template <typename T>
 struct Catch::StringMaker<psio::shared_view_ptr<T>>
 {
    static std::string convert(const psio::shared_view_ptr<T>& value)

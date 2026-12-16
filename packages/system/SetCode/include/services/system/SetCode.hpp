@@ -16,7 +16,7 @@ namespace SystemService
                                         &CodeRefCountRow::vmType,
                                         &CodeRefCountRow::vmVersion>;
       auto key() const { return Key{}(*this); }
-      PSIO_REFLECT(CodeRefCountRow, codeHash, vmType, vmVersion)
+      PSIO_REFLECT(CodeRefCountRow, codeHash, vmType, vmVersion, numRefs)
    };
    using CodeRefCountTable = psibase::Table<CodeRefCountRow, CodeRefCountRow::Key{}>;
    PSIO_REFLECT_TYPENAME(CodeRefCountTable)

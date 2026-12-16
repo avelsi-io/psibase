@@ -138,16 +138,21 @@ namespace
       return false;
    }
 
-   std::vector<std::string> removeUrls(std::vector<std::string>&& urls)
+   std::vector<std::string> removeUrls(const std::vector<std::string>& urls)
    {
-      auto table  = XPeers{}.open<UrlTable>();
-      auto timers = XPeers{}.open<UrlTimerTable>();
+      auto                     table  = XPeers{}.open<UrlTable>();
+      auto                     timers = XPeers{}.open<UrlTimerTable>();
+      std::vector<std::string> result;
       PSIBASE_SUBJECTIVE_TX
       {
-         std::erase_if(urls,
-                       [&](const std::string& url) { return !removeUrl(table, timers, url); });
+         result.clear();
+         for (const auto& url : urls)
+         {
+            if (removeUrl(table, timers, url))
+               result.push_back(url);
+         }
       }
-      return std::move(urls);
+      return result;
    }
 
    std::int32_t connect(std::string                 peer,
@@ -184,13 +189,15 @@ namespace
          request.host = "x-peers.psibase.localhost";
          endpoint     = LocalEndpoint{peer};
       }
-      auto authTable = XPeers{}.open<UrlAuthTable>();
+      auto                      authTable = XPeers{}.open<UrlAuthTable>();
+      std::optional<UrlAuthRow> auth;
       PSIBASE_SUBJECTIVE_TX
       {
-         if (auto auth = authTable.get(peer))
-         {
-            request.headers.push_back({"Authorization", "Bearer " + auth->token});
-         }
+         auth = authTable.get(peer);
+      }
+      if (auth)
+      {
+         request.headers.push_back({"Authorization", "Bearer " + auth->token});
       }
       std::int32_t socket = to<XHttp>().websocket(request, std::move(tls), std::move(endpoint));
 
@@ -212,11 +219,11 @@ namespace
                     .peerSocket = -1,
                     .nodeId     = 0,
                     .urls       = std::vector{peer},
-                    .hosts      = std::move(hosts),
+                    .hosts      = hosts,
                     .secure     = secure,
                     .local      = local,
                     .outgoing   = true});
-         addUrl(std::move(peer));
+         addUrl(peer);
       }
       return socket;
    }
@@ -328,7 +335,7 @@ namespace
       }
    }
 
-   void updateHosts(HostIdTable& hostIds, PeerConnection& row, std::vector<std::string>&& hosts)
+   void updateHosts(HostIdTable& hostIds, PeerConnection& row, std::vector<std::string> hosts)
    {
       for (const auto& host : row.hosts)
       {
@@ -353,7 +360,7 @@ namespace
          auto row = table.get(socket).value();
          updateHosts(hostIds, row, {});
          table.remove(row);
-         reconnectNow = removeUrls(std::move(row.urls));
+         reconnectNow = removeUrls(row.urls);
       }
       for (auto& url : reconnectNow)
       {
@@ -369,6 +376,7 @@ namespace
       std::vector<std::pair<std::int32_t, DuplicateConnectionMessage>> messages;
       PSIBASE_SUBJECTIVE_TX
       {
+         messages.clear();
          auto row       = table.get(socket).value();
          row.peerSocket = msg.connectionId;
          row.nodeId     = msg.nodeId;
@@ -397,10 +405,11 @@ namespace
       bool                                                             outgoing;
       PSIBASE_SUBJECTIVE_TX
       {
+         messages.clear();
          auto row = table.get(socket).value();
          if (!row.fixedHosts())
          {
-            updateHosts(hostIds, row, std::move(msg.hosts));
+            updateHosts(hostIds, row, msg.hosts);
             table.put(row);
             getDuplicates(table, hostIds, row, messages);
          }
@@ -425,6 +434,7 @@ namespace
       std::vector<std::pair<std::int32_t, DuplicateConnectionMessage>> messages;
       PSIBASE_SUBJECTIVE_TX
       {
+         messages.clear();
          auto row = table.get(socket).value();
          getDuplicates(table, hostIds, row, messages);
       }
@@ -517,7 +527,8 @@ namespace
 
    struct GQLUrl
    {
-      std::string   url;
+      std::string url;
+      PSIO_SKIP_REFLECT
       std::uint32_t refcount;
       bool          hasToken() const { return XPeers{}.open<UrlAuthTable>().get(url).has_value(); }
       bool          connected() const { return refcount != 0; }
@@ -721,6 +732,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       auto                        peers = open<PeerConnectionTable>();
       PSIBASE_SUBJECTIVE_TX
       {
+         result.clear();
          for (auto row : peers.getIndex<0>())
          {
             result.push_back(std::move(row));
@@ -737,6 +749,7 @@ auto XPeers::serveSys(const HttpRequest& request, std::optional<std::int32_t> so
       auto                urls = open<UrlTable>();
       PSIBASE_SUBJECTIVE_TX
       {
+         result.clear();
          for (auto row : urls.getIndex<0>())
          {
             result.push_back(std::move(row));
@@ -769,6 +782,7 @@ void XPeers::onConfig()
    std::vector<std::string> newConnections;
    PSIBASE_SUBJECTIVE_TX
    {
+      newConnections.clear();
       auto options    = to<XAdmin>().options();
       auto oldOptions = opts.get({}).value_or(AdminOptionsRow{});
       // Unset autoconnect for urls that are no longer in peers
@@ -883,7 +897,7 @@ void XPeers::errP2P(std::int32_t socket, std::optional<HttpReply> reply)
       auto conn = peers.get(socket);
       check(conn.has_value(), "Missing PeerConnection");
       peers.remove(*conn);
-      reconnectNow = removeUrls(std::move(conn->urls));
+      reconnectNow = removeUrls(conn->urls);
    }
    if (request)
    {

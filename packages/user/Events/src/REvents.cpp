@@ -1013,7 +1013,7 @@ void column_to_json(sqlite3_stmt* stmt, int i, auto& stream)
    switch (sqlite3_column_type(stmt, i))
    {
       case SQLITE_INTEGER:
-         to_json(sqlite3_column_int64(stmt, i), stream);
+         to_json(static_cast<std::int64_t>(sqlite3_column_int64(stmt, i)), stream);
          break;
       case SQLITE_FLOAT:
          to_json(sqlite3_column_double(stmt, i), stream);

@@ -57,6 +57,7 @@ struct TransactionAuthChecker
 
 struct ActionQuery
 {
+   PSIO_SKIP_REFLECT
    psio::view<const Action> action;
    AccountNumber            sender() const { return action.sender(); }
    AccountNumber            service() const { return action.service(); }
@@ -71,6 +72,7 @@ struct ActionQuery
 
 struct TransactionQuery
 {
+   PSIO_SKIP_REFLECT
    psio::view<const Transaction> transaction;
    std::vector<ActionQuery>      actions() const
    {
@@ -87,8 +89,10 @@ struct TransactionQuery
 
 struct SignedTransactionQuery
 {
+   PSIO_SKIP_REFLECT
    psio::view<const SignedTransaction> value;
-   const TransactionAuthChecker*       censor;
+   PSIO_SKIP_REFLECT
+   const TransactionAuthChecker* censor;
    Checksum256 id() const { return sha256(value.transaction().data(), value.transaction().size()); }
    // Available even when the transaction is censored
    std::uint32_t numActions() const { return value.transaction()->actions().size(); }
@@ -136,7 +140,9 @@ struct ServiceActionCount
 
 struct BlockQuery
 {
-   SharedBlock                         block;
+   PSIO_SKIP_REFLECT
+   SharedBlock block;
+   PSIO_SKIP_REFLECT
    const TransactionAuthChecker*       transactionCensor;
    Checksum256                         id() const { return BlockInfo{header()}.blockId; }
    BlockHeader                         header() const { return block->header(); }
@@ -179,11 +185,16 @@ struct BlockQuery
 
 struct TransactionLocation
 {
-   SharedBlock                         block;
-   BlockHeader                         blockHeader;
-   std::uint32_t                       txIndex;
+   PSIO_SKIP_REFLECT
+   SharedBlock block;
+   PSIO_SKIP_REFLECT
+   BlockHeader blockHeader;
+   PSIO_SKIP_REFLECT
+   std::uint32_t txIndex;
+   PSIO_SKIP_REFLECT
    psio::view<const SignedTransaction> value;
-   const TransactionAuthChecker*       censor;
+   PSIO_SKIP_REFLECT
+   const TransactionAuthChecker* censor;
 
    BlockNum               blockNum() const { return blockHeader.blockNum; }
    Checksum256            blockId() const { return BlockInfo{blockHeader}.blockId; }
@@ -222,6 +233,7 @@ static std::optional<Checksum256> parseChecksum(const std::string& hex)
 
 struct Query
 {
+   PSIO_SKIP_REFLECT
    TransactionAuthChecker transactionCensor;
    /// A page may hold fewer blocks than requested, but never none if any match;
    /// use `pageInfo` to continue.

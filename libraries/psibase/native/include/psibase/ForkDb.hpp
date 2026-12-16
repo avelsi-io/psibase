@@ -1,6 +1,7 @@
 #pragma once
 
 #include <boost/container/flat_map.hpp>
+#include <boost/dynamic_bitset.hpp>
 #include <boost/log/attributes/constant.hpp>
 #include <iostream>
 #include <psibase/BlockContext.hpp>
@@ -1319,18 +1320,19 @@ namespace psibase
          check(loader.complete(), "Incomplete snapshot");
          snapshot::StateSignatureInfo preimage{hash};
          // verify signatures
-         AccountNumber prev{};
          PSIBASE_LOG(logger, info)
              << "Verifying snapshot with producers: " << *loader.validator->producers;
+         boost::dynamic_bitset<> producersSigned(loader.validator->producers->size());
          for (const auto& sig : signatures)
          {
-            check(!!loader.validator->producers->getIndex(sig.account, sig.claim),
-                  "Not a producer " + sig.account.str());
-            check(prev < sig.account, "Producers must be in order");
             verify(loader.validator->producers->authState->revision, preimage, sig.claim,
                    sig.rawData);
+            if (auto index = loader.validator->producers->getIndex(sig.account, sig.claim))
+            {
+               producersSigned.set(*index);
+            }
          }
-         check(signatures.size() >= loader.validator->producers->weak_threshold(),
+         check(producersSigned.count() >= loader.validator->producers->weak_threshold(),
                "Not enough signatures on snapshot");
          // verify hash
          auto revision   = loader.revision;

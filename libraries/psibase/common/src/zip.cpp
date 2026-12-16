@@ -80,8 +80,9 @@ namespace psibase::zip
 
    struct ExtraHeader
    {
-      std::uint16_t         id;
-      std::uint16_t         size;
+      std::uint16_t id;
+      std::uint16_t size;
+      PSIO_SKIP_REFLECT
       std::span<const char> data;
    };
    PSIO_REFLECT(ExtraHeader, id, size)
@@ -217,21 +218,24 @@ namespace psibase::zip
 
    struct Zip64EndOfCentralDirectoryRecord
    {
-      std::uint32_t         signature = 0x06064b50;
-      std::uint64_t         size;
-      std::uint16_t         versionMadeBy;
-      std::uint16_t         versionNeededToExtract;
-      std::uint32_t         diskno;
-      std::uint32_t         centralDirectoryStartDisk;
-      std::uint64_t         centralDirectoryThisDisk;
-      std::uint64_t         centralDirectoryTotal;
-      std::uint64_t         centralDirectorySize;
-      std::uint64_t         centralDirectoryOffset;
+      std::uint32_t signature = 0x06064b50;
+      std::uint64_t size;
+      std::uint16_t versionMadeBy;
+      std::uint16_t versionNeededToExtract;
+      std::uint32_t diskno;
+      std::uint32_t centralDirectoryStartDisk;
+      std::uint64_t centralDirectoryThisDisk;
+      std::uint64_t centralDirectoryTotal;
+      std::uint64_t centralDirectorySize;
+      std::uint64_t centralDirectoryOffset;
+      PSIO_SKIP_REFLECT
       std::span<const char> extData;
    };
    PSIO_REFLECT(Zip64EndOfCentralDirectoryRecord,
                 signature,
                 size,
+                versionMadeBy,
+                versionNeededToExtract,
                 diskno,
                 centralDirectoryStartDisk,
                 centralDirectoryThisDisk,
@@ -269,14 +273,15 @@ namespace psibase::zip
 
    struct EndOfCentralDirectoryRecord
    {
-      std::uint32_t         signature = 0x06054b50;
-      std::uint16_t         diskno;
-      std::uint16_t         centralDirectoryStartDisk;
-      std::uint16_t         centralDirectoryThisDisk;
-      std::uint16_t         centralDirectoryTotal;
-      std::uint32_t         centralDirectorySize;
-      std::uint32_t         centralDirectoryOffset;
-      std::uint16_t         commentLength;
+      std::uint32_t signature = 0x06054b50;
+      std::uint16_t diskno;
+      std::uint16_t centralDirectoryStartDisk;
+      std::uint16_t centralDirectoryThisDisk;
+      std::uint16_t centralDirectoryTotal;
+      std::uint32_t centralDirectorySize;
+      std::uint32_t centralDirectoryOffset;
+      std::uint16_t commentLength;
+      PSIO_SKIP_REFLECT
       std::span<const char> comment;
       // char comment[];
       static constexpr std::size_t fixedSize = 22;
