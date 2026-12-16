@@ -72,10 +72,10 @@ members = [
     "NameMarket/service",
     "NameMarket/query-service",
     "NameMarket/plugin",
-    "Favor",
-    "Favor/service",
-    "Favor/query-service",
-    "Favor/plugin",
+    "Tally",
+    "Tally/service",
+    "Tally/query-service",
+    "Tally/plugin",
 ]
 
 exclude = [
