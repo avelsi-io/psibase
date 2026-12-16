@@ -8,7 +8,7 @@ mod service {
     use serde_aux::field_attributes::deserialize_number_from_string;
     use std::collections::HashSet;
     use tally::math::{try_swap_in, try_swap_out};
-    use tally::path_find::{FxEdge, LineEdge, OutputTarget, RoutingEdge};
+    use tally::path_find::{FxEdge, FxPricing, LineEdge, OutputTarget, RoutingEdge};
     use tally::route::{Settlement, QUOTE_TTL};
     use tally::split;
     use tally::tables::{
@@ -1999,13 +1999,11 @@ mod service {
                         poster: owner,
                         from_asset,
                         to_asset,
-                        fee_fixed: 0,
-                        fx_rate: 0,
-                        remaining: 0,
-                        expires_at: 0,
-                        reserve_in: input.value,
-                        reserve_out: output.value,
-                        swap_fee_ppm: pool.fee_ppm,
+                        pricing: FxPricing::Relay {
+                            reserve_in: input.value,
+                            reserve_out: output.value,
+                            fee_ppm: pool.fee_ppm,
+                        },
                     });
                 }
             }
@@ -2027,13 +2025,12 @@ mod service {
                     poster,
                     from_asset: from,
                     to_asset: to,
-                    fee_fixed: order.fee_fixed.value,
-                    fx_rate: order.fx_rate,
-                    remaining: order.remaining.value,
-                    expires_at: order.expires_at.seconds,
-                    reserve_in: 0,
-                    reserve_out: 0,
-                    swap_fee_ppm: 0,
+                    pricing: FxPricing::Order {
+                        fee_fixed: order.fee_fixed.value,
+                        rate: order.fx_rate,
+                        remaining: order.remaining.value,
+                        expires_at: order.expires_at.seconds,
+                    },
                 });
             }
         }

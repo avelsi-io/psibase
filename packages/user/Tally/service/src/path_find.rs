@@ -66,44 +66,59 @@ pub struct FxEdge {
     pub poster: AccountNumber,
     pub from_asset: u16,
     pub to_asset: u16,
-    pub fee_fixed: u64,
-    pub fx_rate: u64,
-    /// From-asset still accepted. 0 means the quote is spent.
-    pub remaining: u64,
-    pub expires_at: i64,
-    /// Both non-zero: this edge is a constant-product relay, not a fixed quote.
-    pub reserve_in: u64,
-    pub reserve_out: u64,
-    /// Pool fee on the input, independent of the forward on the output.
-    pub swap_fee_ppm: u32,
+    pub pricing: FxPricing,
+}
+
+/// Graph terms before a path assigns a shared pool index to each relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FxPricing {
+    Order {
+        fee_fixed: u64,
+        rate: u64,
+        /// From-asset still accepted. Zero means the order is spent.
+        remaining: u64,
+        expires_at: i64,
+    },
+    Relay {
+        reserve_in: u64,
+        reserve_out: u64,
+        /// Input fee, independent of the forward on the output.
+        fee_ppm: u32,
+    },
 }
 
 impl FxEdge {
-    fn is_relay(&self) -> bool {
-        self.reserve_in > 0 && self.reserve_out > 0
-    }
-
-    /// This edge as a hop's currency change. A relay joins `pools` the first
-    /// time a path touches it, at this edge's reserves.
     fn swap(&self, pools: &mut Pools) -> Swap {
-        if !self.is_relay() {
-            return Swap::Order {
-                fee_fixed: self.fee_fixed,
-                rate: self.fx_rate,
-                remaining: self.remaining,
-            };
-        }
-        let (lo, hi) = unordered_pair(self.from_asset, self.to_asset);
-        let from_lo = self.from_asset == lo;
-        let (reserve_lo, reserve_hi) = if from_lo {
-            (self.reserve_in, self.reserve_out)
-        } else {
-            (self.reserve_out, self.reserve_in)
-        };
-        Swap::Pool {
-            pool: pools.index((self.poster, lo, hi), reserve_lo, reserve_hi),
-            from_lo,
-            fee_ppm: self.swap_fee_ppm,
+        match self.pricing {
+            FxPricing::Order {
+                fee_fixed,
+                rate,
+                remaining,
+                ..
+            } => Swap::Order {
+                fee_fixed,
+                rate,
+                remaining,
+            },
+            FxPricing::Relay {
+                reserve_in,
+                reserve_out,
+                fee_ppm,
+            } => {
+                // Both directions of the relay must move the same reserves.
+                let (lo, hi) = unordered_pair(self.from_asset, self.to_asset);
+                let from_lo = self.from_asset == lo;
+                let (reserve_lo, reserve_hi) = if from_lo {
+                    (reserve_in, reserve_out)
+                } else {
+                    (reserve_out, reserve_in)
+                };
+                Swap::Pool {
+                    pool: pools.index((self.poster, lo, hi), reserve_lo, reserve_hi),
+                    from_lo,
+                    fee_ppm,
+                }
+            }
         }
     }
 }
@@ -140,16 +155,28 @@ fn unordered_pair(a: u16, b: u16) -> (u16, u16) {
 fn relay_covers(fx: &[FxEdge], poster: AccountNumber, from_asset: u16, to_asset: u16) -> bool {
     let pair = unordered_pair(from_asset, to_asset);
     fx.iter().any(|e| {
-        e.is_relay() && e.poster == poster && unordered_pair(e.from_asset, e.to_asset) == pair
+        matches!(e.pricing, FxPricing::Relay { .. })
+            && e.poster == poster
+            && unordered_pair(e.from_asset, e.to_asset) == pair
     })
 }
 
 /// A posted relay replaces a fixed quote for that poster and pair.
 fn fx_visible(e: &FxEdge, fx: &[FxEdge], now: i64) -> bool {
-    if !e.is_relay() && relay_covers(fx, e.poster, e.from_asset, e.to_asset) {
-        return false;
+    match e.pricing {
+        FxPricing::Relay { .. } => true,
+        FxPricing::Order {
+            rate,
+            remaining,
+            expires_at,
+            ..
+        } => {
+            rate > 0
+                && remaining > 0
+                && policy_live(expires_at, now)
+                && !relay_covers(fx, e.poster, e.from_asset, e.to_asset)
+        }
     }
-    e.is_relay() || (policy_live(e.expires_at, now) && e.fx_rate > 0)
 }
 
 /// Index once per quote: a hub may forward to many candidate pool owners.
@@ -396,7 +423,7 @@ fn find_tally_path_inner(
 
     let mut fx_by_poster_from: HashMap<(AccountNumber, u16), Vec<&FxEdge>> = HashMap::new();
     for e in fx {
-        if fx_visible(e, fx, now) && (e.is_relay() || e.remaining > 0) {
+        if fx_visible(e, fx, now) {
             fx_by_poster_from
                 .entry((e.poster, e.from_asset))
                 .or_default()
@@ -632,24 +659,29 @@ pub fn find_tally_swap(
     }
     let relays: HashMap<_, _> = fx
         .iter()
-        .filter(|e| {
-            e.is_relay()
-                && e.poster != sender
-                && e.from_asset == from_asset
-                && e.to_asset == to_asset
+        .filter(|e| e.poster != sender && e.from_asset == from_asset && e.to_asset == to_asset)
+        .filter_map(|e| {
+            let FxPricing::Relay {
+                reserve_in,
+                reserve_out,
+                fee_ppm,
+            } = e.pricing
+            else {
+                return None;
+            };
+            let owner = e.poster;
+            Some((owner, move |fee| split::Pool {
+                owner,
+                reserve_in,
+                reserve_out,
+                swap_fee_ppm: fee_ppm,
+                fee,
+            }))
         })
-        .map(|e| (e.poster, e))
         .collect();
     if relays.len() < 2 {
         return best;
     }
-    let pool = |relay: &FxEdge, fee| split::Pool {
-        owner: relay.poster,
-        reserve_in: relay.reserve_in,
-        reserve_out: relay.reserve_out,
-        swap_fee_ppm: relay.swap_fee_ppm,
-        fee,
-    };
     let forward = |line: &LineEdge| {
         let offer = routing.resolve(line.creditor, line.debtor, line.asset_id)?;
         let fee = split::Fee {
@@ -682,16 +714,16 @@ pub fn find_tally_swap(
         // branches also pay the hub on the way in and the owner on the way out.
         let local = relays
             .get(&hub)
-            .and_then(|r| pool(r, exit_fee).candidate(exit_capacity.min(i64::MAX as u64), 0));
+            .and_then(|pool| pool(exit_fee).candidate(exit_capacity.min(i64::MAX as u64), 0));
         let remote = index.by_debtor[&hub].iter().filter_map(|line| {
             let owner = line.creditor;
             if line.asset_id != from_asset || owner == hub {
                 return None;
             }
-            let relay = relays.get(&owner)?;
+            let pool = relays.get(&owner)?;
             let (entry_fee, entry_capacity) = forward(line)?;
             let (owner_forward, pool_capacity) = return_to(owner, hub)?;
-            pool(relay, owner_forward)
+            pool(owner_forward)
                 .candidate(pool_capacity.min(i64::MAX as u64), 0)?
                 .via(entry_fee, entry_capacity, exit_fee)
         });
@@ -862,11 +894,7 @@ fn walk_exact_out(
         }
     }
     for edge in fx {
-        if edge.poster != account
-            || edge.from_asset != asset
-            || !fx_visible(edge, fx, now)
-            || (!edge.is_relay() && edge.remaining == 0)
-        {
+        if edge.poster != account || edge.from_asset != asset || !fx_visible(edge, fx, now) {
             continue;
         }
         let Some(out_lines) = lines_by_debtor.get(&account) else {
@@ -1534,18 +1562,7 @@ mod tests {
             line("steve", "gary", usd, 10_000),
         ];
         let routing = vec![global_rte("gary", usd, 0)];
-        let fx = vec![FxEdge {
-            poster: acct("gary"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE * 70 / 100,
-            remaining: u64::MAX,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("gary", aud, usd, RATE_SCALE * 70 / 100, u64::MAX)];
         let q = find_out(
             &lines,
             &routing,
@@ -1572,18 +1589,7 @@ mod tests {
             line("steve", "hans", 2, 200),
         ];
         let routing = [global_rte("gary", 2, 0), global_rte("hans", 2, 0)];
-        let order = |poster, fx_rate| FxEdge {
-            poster: acct(poster),
-            from_asset: 1,
-            to_asset: 2,
-            fee_fixed: 0,
-            fx_rate,
-            remaining: 200,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        };
+        let order = |poster, rate| order_fx(poster, 1, 2, rate, 200);
         let fx = [order("gary", RATE_SCALE * 2), order("hans", RATE_SCALE)];
         let quote = |fx: &[FxEdge]| {
             find_out(
@@ -1630,18 +1636,7 @@ mod tests {
             line("steve", "gary", usd, 10_000),
         ];
         let routing = vec![global_rte("gary", usd, 0)];
-        let fx = vec![FxEdge {
-            poster: acct("gary"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE * 70 / 100,
-            remaining: 999,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("gary", aud, usd, RATE_SCALE * 70 / 100, 999)];
         assert!(find_out(
             &lines,
             &routing,
@@ -1699,18 +1694,7 @@ mod tests {
             global_rte("john", usd, 0),
             global_rte("mike", usd, PPM_SCALE * 1 / 100),
         ];
-        let fx = vec![FxEdge {
-            poster: acct("john"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE * 65 / 100,
-            remaining: u64::MAX,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("john", aud, usd, RATE_SCALE * 65 / 100, u64::MAX)];
 
         let q = find(
             &lines,
@@ -1813,18 +1797,7 @@ mod tests {
             line("steve", "gary", usd, 10_000),
         ];
         let routing = vec![global_rte("gary", usd, 0)];
-        let fx = vec![FxEdge {
-            poster: acct("gary"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE * 70 / 100,
-            remaining: u64::MAX,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("gary", aud, usd, RATE_SCALE * 70 / 100, u64::MAX)];
         let q = find(
             &lines,
             &routing,
@@ -1857,18 +1830,7 @@ mod tests {
             line("carol", "alice", usd, 10_000),
         ];
         let routing = vec![global_rte("bob", usd, 0), global_rte("alice", usd, 0)];
-        let fx = vec![FxEdge {
-            poster: acct("bob"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE,
-            remaining: u64::MAX,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("bob", aud, usd, RATE_SCALE, u64::MAX)];
         let q = find(
             &lines,
             &routing,
@@ -1946,18 +1908,7 @@ mod tests {
         let hop0 = line_with_reverse("gary", "alice", aud, 10_000, 400);
         let lines = vec![hop0, line("steve", "gary", usd, 10_000)];
         let routing = vec![global_rte("gary", usd, 0)];
-        let fx = vec![FxEdge {
-            poster: acct("gary"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE * 70 / 100,
-            remaining: u64::MAX,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("gary", aud, usd, RATE_SCALE * 70 / 100, u64::MAX)];
         let q = find(
             &lines,
             &routing,
@@ -1986,18 +1937,7 @@ mod tests {
             line("steve", "gary", usd, 10_000),
         ];
         let routing = vec![global_rte("gary", usd, 0)];
-        let fx = vec![FxEdge {
-            poster: acct("gary"),
-            from_asset: aud,
-            to_asset: usd,
-            fee_fixed: 0,
-            fx_rate: RATE_SCALE * 70 / 100,
-            remaining: u64::MAX,
-            expires_at: 0,
-            reserve_in: 0,
-            reserve_out: 0,
-            swap_fee_ppm: 0,
-        }];
+        let fx = vec![order_fx("gary", aud, usd, RATE_SCALE * 70 / 100, u64::MAX)];
         let q = find(
             &lines,
             &routing,
@@ -2028,30 +1968,8 @@ mod tests {
         ];
         let routing = vec![global_rte("gary", usd, 0), global_rte("steve", gbp, 0)];
         let fx = vec![
-            FxEdge {
-                poster: acct("gary"),
-                from_asset: aud,
-                to_asset: usd,
-                fee_fixed: 0,
-                fx_rate: RATE_SCALE * 70 / 100,
-                remaining: u64::MAX,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            },
-            FxEdge {
-                poster: acct("steve"),
-                from_asset: usd,
-                to_asset: gbp,
-                fee_fixed: 0,
-                fx_rate: RATE_SCALE * 80 / 100,
-                remaining: u64::MAX,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            },
+            order_fx("gary", aud, usd, RATE_SCALE * 70 / 100, u64::MAX),
+            order_fx("steve", usd, gbp, RATE_SCALE * 80 / 100, u64::MAX),
         ];
         let q = find(
             &lines,
@@ -2280,30 +2198,8 @@ mod tests {
             global_rte("hub", usd, 0),
         ];
         let fx = vec![
-            FxEdge {
-                poster: acct("hub"),
-                from_asset: aud,
-                to_asset: eur,
-                fee_fixed: 0,
-                fx_rate: RATE_SCALE,
-                remaining: u64::MAX,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            },
-            FxEdge {
-                poster: acct("relay"),
-                from_asset: eur,
-                to_asset: usd,
-                fee_fixed: 0,
-                fx_rate: RATE_SCALE,
-                remaining: u64::MAX,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            },
+            order_fx("hub", aud, eur, RATE_SCALE, u64::MAX),
+            order_fx("relay", eur, usd, RATE_SCALE, u64::MAX),
         ];
         let q = find(
             &lines,
@@ -2365,6 +2261,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fx_visibility_checks_order_terms_and_both_relay_directions() {
+        let order = FxEdge {
+            poster: acct("john"),
+            from_asset: 1,
+            to_asset: 2,
+            pricing: FxPricing::Order {
+                fee_fixed: 0,
+                rate: RATE_SCALE,
+                remaining: 100,
+                expires_at: 10,
+            },
+        };
+        assert!(fx_visible(&order, &[], 10));
+        assert!(!fx_visible(&order, &[], 11));
+        assert!(!fx_visible(&order_fx("john", 1, 2, RATE_SCALE, 0), &[], 10));
+        assert!(!fx_visible(&order_fx("john", 1, 2, 0, 100), &[], 10));
+
+        let reverse = relay_fx("john", 2, 1, 10_000, 15_000);
+        assert!(fx_visible(&reverse, &[], 11));
+        assert!(!fx_visible(&order, &[reverse], 10));
+        assert!(fx_visible(
+            &order,
+            &[relay_fx("gary", 2, 1, 10_000, 15_000)],
+            10
+        ));
+    }
+
     /// 1000 USD into 10000/15000 yields 1363 AUD. A richer fixed quote is hidden.
     #[test]
     fn relay_curve_hides_fixed_quote() {
@@ -2377,30 +2301,8 @@ mod tests {
         ];
         let routing = vec![global_rte("brandon", usd, 0), global_rte("john", aud, 0)];
         let fx = vec![
-            FxEdge {
-                poster: acct("john"),
-                from_asset: usd,
-                to_asset: aud,
-                fee_fixed: 0,
-                fx_rate: RATE_SCALE * 2,
-                remaining: u64::MAX,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            },
-            FxEdge {
-                poster: acct("john"),
-                from_asset: usd,
-                to_asset: aud,
-                fee_fixed: 0,
-                fx_rate: 0,
-                remaining: u64::MAX,
-                expires_at: 0,
-                reserve_in: 10_000,
-                reserve_out: 15_000,
-                swap_fee_ppm: 0,
-            },
+            order_fx("john", usd, aud, RATE_SCALE * 2, u64::MAX),
+            relay_fx("john", usd, aud, 10_000, 15_000),
         ];
         let q = find(
             &lines,
@@ -2433,19 +2335,49 @@ mod tests {
         assert_eq!(back.amount_out, 1_363);
     }
 
-    fn relay_fx(poster: &str, from: u16, to: u16, reserve_in: u64, reserve_out: u64) -> FxEdge {
+    fn order_fx(poster: &str, from_asset: u16, to_asset: u16, rate: u64, remaining: u64) -> FxEdge {
         FxEdge {
             poster: acct(poster),
-            from_asset: from,
-            to_asset: to,
-            fee_fixed: 0,
-            fx_rate: 0,
-            remaining: u64::MAX,
-            expires_at: 0,
+            from_asset,
+            to_asset,
+            pricing: FxPricing::Order {
+                fee_fixed: 0,
+                rate,
+                remaining,
+                expires_at: 0,
+            },
+        }
+    }
+
+    fn relay_fx(
+        poster: &str,
+        from_asset: u16,
+        to_asset: u16,
+        reserve_in: u64,
+        reserve_out: u64,
+    ) -> FxEdge {
+        FxEdge {
+            poster: acct(poster),
+            from_asset,
+            to_asset,
+            pricing: FxPricing::Relay {
+                reserve_in,
+                reserve_out,
+                fee_ppm: 0,
+            },
+        }
+    }
+
+    fn reserves(edge: &mut FxEdge) -> (&mut u64, &mut u64) {
+        let FxPricing::Relay {
             reserve_in,
             reserve_out,
-            swap_fee_ppm: 0,
-        }
+            ..
+        } = &mut edge.pricing
+        else {
+            panic!("expected a relay");
+        };
+        (reserve_in, reserve_out)
     }
 
     #[derive(Default)]
@@ -2597,7 +2529,7 @@ mod tests {
         market.group("john", &["john", "james"]);
         market.group("sarah", &["sarah", "mike"]);
         for relay in &mut market.fx[2..] {
-            relay.reserve_out = 9_090_000;
+            *reserves(relay).1 = 9_090_000;
         }
         let quote = market.quote(3_000_000, 4).unwrap();
         assert_eq!(quote.legs.len(), 2);
@@ -2630,18 +2562,16 @@ mod tests {
             global_rte("eve", 2, 0),
             global_rte("ray", 2, 0),
         ]);
-        market.fx.push(FxEdge {
-            fx_rate: 900_000,
-            ..relay_fx("eve", 1, 2, 0, 0)
-        });
+        let order = |rate| order_fx("eve", 1, 2, rate, u64::MAX);
+        market.fx.push(order(900_000));
         let quote = market.quote(3_000_000, 5).unwrap();
         assert_eq!(
             (quote.amount_out, quote.legs.len(), quote.legs[0].hops.len()),
             (2_700_000, 1, 5)
         );
-        market.fx.last_mut().unwrap().fx_rate -= 1;
+        *market.fx.last_mut().unwrap() = order(899_999);
         assert_eq!(market.quote(3_000_000, 5).unwrap().legs.len(), 3);
-        market.fx.last_mut().unwrap().fx_rate += 2;
+        *market.fx.last_mut().unwrap() = order(900_001);
         assert_eq!(market.quote(3_000_000, 5).unwrap().amount_out, 2_700_003);
     }
 
@@ -2649,7 +2579,7 @@ mod tests {
     fn iou_swap_uses_at_most_four_distinct_non_self_relays() {
         let mut market = SwapMarket::default();
         market.group("john", &["john", "james", "mike", "bob", "eve", "zac"]);
-        market.fx.last_mut().unwrap().reserve_out *= 10;
+        *reserves(market.fx.last_mut().unwrap()).1 *= 10;
         market.lines.push(market.lines[2].clone());
         market.fx.push(market.fx[1].clone());
         let quote = market.quote(3_000_000, 4).unwrap();
@@ -2691,8 +2621,9 @@ mod tests {
             line.capacity = total;
         }
         for relay in &mut market.fx {
-            relay.reserve_in = total / 2;
-            relay.reserve_out = total;
+            let (input, output) = reserves(relay);
+            *input = total / 2;
+            *output = total;
         }
         let quote = market.quote(total, 4).unwrap();
         assert_eq!(quote.amount_out, total);
@@ -2758,18 +2689,7 @@ mod tests {
             global_rte("john", usd, 0),
         ];
         let fx = vec![
-            FxEdge {
-                poster: acct("brandon"),
-                from_asset: eur,
-                to_asset: usd,
-                fee_fixed: 0,
-                fx_rate: crate::math::RATE_SCALE,
-                remaining: 1_500,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            },
+            order_fx("brandon", eur, usd, crate::math::RATE_SCALE, 1_500),
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
         ];
@@ -2810,13 +2730,12 @@ mod tests {
                 poster: acct("brandon"),
                 from_asset: eur,
                 to_asset: usd,
-                fee_fixed: 1_030,
-                fx_rate: crate::math::RATE_SCALE,
-                remaining: 2_000,
-                expires_at: 0,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
+                pricing: FxPricing::Order {
+                    fee_fixed: 1_030,
+                    rate: crate::math::RATE_SCALE,
+                    remaining: 2_000,
+                    expires_at: 0,
+                },
             },
             relay_fx("john", usd, aud, 10_000, 15_000),
             relay_fx("john", aud, usd, 15_000, 10_000),
