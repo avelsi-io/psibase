@@ -20,11 +20,11 @@ use psibase::{Table, TableRecord};
 
 pub use connection::Connection;
 pub(crate) use helpers::{
-    apply_hop_fee, apply_rate, apply_spread, emit_path_draw, expires_live, invert_hop_fee, live_at,
+    apply_hop_fee, apply_rate, apply_spread, emit_path_draw, expires_live, invert_hop_fee,
     live_specific_or_global, now,
 };
 pub use helpers::{
-    assert_account_exists, cash_sub, emit_activity_row, emit_pair_activity, relay_sub,
+    assert_account_exists, cash_sub, emit_activity_row, emit_pair_activity, live_at, relay_sub,
     ActivityKind, GLOBAL,
 };
 pub use path::{draw_path, path_required_send, run_path, run_sell_path};

@@ -113,7 +113,7 @@ pub(crate) fn now() -> TimePointSec {
 
 /// Live at `now`: `expires_at` of 0 never expires, and the expiry second
 /// itself is still live.
-pub(crate) fn live_at(expires_at: TimePointSec, now: i64) -> bool {
+pub fn live_at(expires_at: TimePointSec, now: i64) -> bool {
     expires_at.seconds == 0 || now <= expires_at.seconds
 }
 

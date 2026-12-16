@@ -6,8 +6,9 @@ mod service {
     use psibase::*;
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;
+    use std::collections::HashSet;
     use tally::math::{try_swap_in, try_swap_out};
-    use tally::path_find::{LineEdge, OutputTarget};
+    use tally::path_find::{FxEdge, LineEdge, OutputTarget, RoutingEdge};
     use tally::route::{Settlement, QUOTE_TTL};
     use tally::split;
     use tally::tables::{
@@ -82,29 +83,6 @@ mod service {
     }
 
     impl CreditLineView {
-        fn from_reverse_claim(
-            creditor: AccountNumber,
-            debtor: AccountNumber,
-            asset_id: u16,
-            reverse_claim: u64,
-        ) -> Self {
-            let p = asset_precision(asset_id);
-            let zero = Decimal::new(0.into(), p);
-            let claim = Decimal::new(reverse_claim.into(), p);
-            Self {
-                creditor,
-                debtor,
-                assetId: asset_id,
-                limit: zero,
-                depleteOnDebit: false,
-                exposure: zero,
-                remaining: zero,
-                capacity: claim,
-                reverseClaim: claim,
-                isLine: false,
-            }
-        }
-
         fn from_line(
             creditor: AccountNumber,
             debtor: AccountNumber,
@@ -148,13 +126,6 @@ mod service {
             b if b > 0 => Some((row.low, row.high, b.unsigned_abs())),
             b => Some((row.high, row.low, b.unsigned_abs())),
         }
-    }
-
-    fn all_pairs() -> Vec<Pair> {
-        PairTable::with_service(tally::SERVICE)
-            .get_index_pk()
-            .iter()
-            .collect()
     }
 
     /// `a` and `b` have any row between them: a line either way or a debt, in
@@ -265,8 +236,12 @@ mod service {
         toAsset: Option<u16>,
         max_hops: u8,
     ) -> Result<RouteQuote> {
-        let graph = build_path_graph(from, to, Some(max_hops), &[]);
-        let (mut lines, routing, fx) = graph_edges(&graph);
+        let RoutingGraph {
+            mut lines,
+            routing,
+            fx,
+            now,
+        } = build_path_graph(&[from, to], max_hops);
         // A payee quoting for the payer routes a payment she did not
         // choose, and the chain limits where that route may start.
         let for_payer = user != from;
@@ -275,10 +250,10 @@ mod service {
         }
         let found = match amount {
             RouteAmount::Receive(target) => tally::path_find::find_tally_path_exact_out(
-                &lines, &routing, &fx, from, to, target, fromAsset, toAsset, max_hops, graph.now,
+                &lines, &routing, &fx, from, to, target, fromAsset, toAsset, max_hops, now,
             ),
             RouteAmount::Send(raw) => tally::path_find::find_tally_path(
-                &lines, &routing, &fx, from, to, raw, fromAsset, toAsset, max_hops, graph.now,
+                &lines, &routing, &fx, from, to, raw, fromAsset, toAsset, max_hops, now,
             ),
         };
         let Some(quote) = found else {
@@ -292,7 +267,7 @@ mod service {
             RouteAmount::Send(_) => quote.amount_out,
             RouteAmount::Receive(target) => target.minimum(),
         };
-        seal_quote(&quote, from, to, fromAsset, min_return, graph.now)
+        seal_quote(&quote, from, to, fromAsset, min_return, now)
     }
 
     /// Every row with `account` on either side.
@@ -744,17 +719,10 @@ mod service {
         rateScale: String,
     }
 
-    /// Scoped subgraph for path discovery between two accounts.
-    #[derive(SimpleObject)]
-    struct PathGraphView {
-        /// Accounts discovered while expanding from `from` (includes `from` / `to`).
-        accounts: Vec<AccountNumber>,
-        creditLines: Vec<CreditLineView>,
-        forwardOffers: Vec<ForwardOfferView>,
-        fxOffers: Vec<FxOfferView>,
-        /// Constant-product Tally relays owned by an account on the path.
-        relays: Vec<TallyRelayView>,
-        /// Chain unix seconds at query time (offer / FX expiry).
+    struct RoutingGraph {
+        lines: Vec<LineEdge>,
+        routing: Vec<RoutingEdge>,
+        fx: Vec<FxEdge>,
         now: i64,
     }
 
@@ -1331,16 +1299,20 @@ mod service {
                 return Err(async_graphql::Error::new("amount must be positive"));
             }
             let max_hops = maxHops.unwrap_or(6).clamp(1, 12);
-            let graph = build_path_graph(user, user, Some(max_hops), &[]);
-            let (lines, routing, fx) = graph_edges(&graph);
+            let RoutingGraph {
+                lines,
+                routing,
+                fx,
+                now,
+            } = build_path_graph(&[user], max_hops);
             let plan = tally::path_find::find_tally_swap(
-                &lines, &routing, &fx, user, amount_in, fromAsset, toAsset, max_hops, graph.now,
+                &lines, &routing, &fx, user, amount_in, fromAsset, toAsset, max_hops, now,
             )
             .ok_or_else(|| async_graphql::Error::new("no path"))?;
             let legs = plan
                 .legs
                 .iter()
-                .map(|leg| seal_quote(leg, user, user, fromAsset, leg.amount_out, graph.now))
+                .map(|leg| seal_quote(leg, user, user, fromAsset, leg.amount_out, now))
                 .collect::<Result<Vec<_>>>()?;
             Ok(SwapQuote {
                 amountIn: amount_in.to_string(),
@@ -1769,9 +1741,6 @@ mod service {
         hopCount: u8,
     }
 
-    /// Lines, offers and relays reachable from `from` and `to` within
-    /// `max_hops`. `seeds` are more accounts to start from: a token sale's pool
-    /// owner, whom the seller can draw on once the sale books a claim.
     /// A token sale routed onward. `route` pays `claim` from the pool owner
     /// back to the seller in the asset they asked for.
     #[derive(SimpleObject)]
@@ -1813,8 +1782,13 @@ mod service {
     fn seal_token_sell_route(first: LineEdge, to_asset: u16, max_hops: u8) -> Result<RouteQuote> {
         let (user, owner) = (first.debtor, first.creditor);
         let (pool_asset, claim) = (first.asset_id, first.capacity);
-        let graph = build_path_graph(user, user, Some(max_hops), &[owner]);
-        let (mut lines, routing, fx) = graph_edges(&graph);
+        // The sale creates the first claim, so expand its owner even without a prior line.
+        let RoutingGraph {
+            mut lines,
+            routing,
+            fx,
+            now,
+        } = build_path_graph(&[user, owner], max_hops);
         for edge in &mut lines {
             // Disable other starts without losing the line as evidence of
             // consent for a later hop back to the seller.
@@ -1835,7 +1809,7 @@ mod service {
             pool_asset,
             Some(to_asset),
             max_hops,
-            graph.now,
+            now,
         )
         .filter(|q| q.hops.first().map(|h| h.account) == Some(owner))
         .ok_or_else(|| {
@@ -1845,7 +1819,7 @@ mod service {
                 "no path from that pool's asset to yours"
             })
         })?;
-        seal_quote(&quote, user, user, pool_asset, quote.amount_out, graph.now)
+        seal_quote(&quote, user, user, pool_asset, quote.amount_out, now)
     }
 
     fn routing_key() -> Result<RouteKey> {
@@ -1912,141 +1886,161 @@ mod service {
         })
     }
 
-    fn build_path_graph(
-        from: AccountNumber,
-        to: AccountNumber,
-        max_hops: Option<u8>,
+    /// Expand each debtor once using both pair indexes. A posted line already
+    /// includes its reverse claim; only a missing line needs an unwind-only edge.
+    fn reachable_lines(
         seeds: &[AccountNumber],
-    ) -> PathGraphView {
-        let max_hops = max_hops.unwrap_or(6).clamp(1, 12) as usize;
-        use std::collections::HashSet;
-
-        let pairs = all_pairs();
-        let all_lines: Vec<(AccountNumber, AccountNumber, u16, Line)> =
-            pairs.iter().flat_map(pair_lines).collect();
-        let all_obs: Vec<(AccountNumber, AccountNumber, u16, u64)> = pairs
-            .iter()
-            .filter_map(|row| {
-                pair_owed(row)
-                    .map(|(creditor, debtor, owed)| (creditor, debtor, row.asset_id, owed))
-            })
-            .collect();
-
-        let mut debtors: HashSet<AccountNumber> = HashSet::new();
-        debtors.insert(from);
-        debtors.insert(to);
-        debtors.extend(seeds.iter().copied());
-
-        let mut selected_lines: Vec<(AccountNumber, AccountNumber, u16, Line)> = Vec::new();
-        let mut seen_line: HashSet<(AccountNumber, AccountNumber, u16)> = HashSet::new();
-        let mut reverse_only: Vec<CreditLineView> = Vec::new();
-
+        max_hops: u8,
+    ) -> (Vec<LineEdge>, Vec<AccountNumber>) {
+        let mut seen = HashSet::new();
+        let mut accounts: Vec<_> = seeds.iter().copied().filter(|a| seen.insert(*a)).collect();
+        let mut lines = Vec::new();
+        let mut unwind = Vec::new();
+        let mut start = 0;
         for _ in 0..max_hops {
-            let frontier: HashSet<AccountNumber> = debtors.clone();
-            let mut grew = false;
-            for line in &all_lines {
-                let (creditor, debtor, asset_id, _) = *line;
-                if !frontier.contains(&debtor) {
-                    continue;
-                }
-                let key = (creditor, debtor, asset_id);
-                if !seen_line.insert(key) {
-                    continue;
-                }
-                selected_lines.push(*line);
-                if debtors.insert(creditor) {
-                    grew = true;
-                }
-            }
-            // Claims: if frontier account is owed by X, they can path-draw on X
-            // (create reverse debt and auto-net) without X having lined them.
-            for &(creditor, debtor, asset_id, reverse_claim) in &all_obs {
-                if !frontier.contains(&creditor) {
-                    continue;
-                }
-                let key = (debtor, creditor, asset_id);
-                if seen_line.contains(&key) {
-                    continue;
-                }
-                seen_line.insert(key);
-                reverse_only.push(CreditLineView::from_reverse_claim(
-                    debtor,
-                    creditor,
-                    asset_id,
-                    reverse_claim,
-                ));
-                if debtors.insert(debtor) {
-                    grew = true;
-                }
-            }
-            if !grew {
+            let end = accounts.len();
+            if start == end {
                 break;
             }
-        }
-
-        let mut credit_lines: Vec<CreditLineView> = selected_lines
-            .into_iter()
-            .map(|(creditor, debtor, asset_id, line)| {
-                CreditLineView::from_line(creditor, debtor, asset_id, line)
-            })
-            .collect();
-        credit_lines.extend(reverse_only);
-
-        let now = now_seconds();
-
-        let forward_offers: Vec<ForwardOfferView> = RoutingPolicyTab::with_service(tally::SERVICE)
-            .get_index_pk()
-            .iter()
-            .filter(|p| {
-                debtors.contains(&p.account) && p.forwarding.as_ref().is_some_and(|o| o.is_live())
-            })
-            .filter_map(ForwardOfferView::from_policy)
-            .collect();
-
-        let relay_rows: Vec<TallyRelay> = TallyRelayTable::with_service(tally::SERVICE)
-            .get_index_pk()
-            .iter()
-            .filter(|r| debtors.contains(&r.owner))
-            .collect();
-        let relay_pairs: HashSet<(AccountNumber, u16, u16)> = relay_rows
-            .iter()
-            .map(|r| (r.owner, r.asset_lo, r.asset_hi))
-            .collect();
-        let relays = relay_rows
-            .into_iter()
-            .map(TallyRelayView::from_row)
-            .collect();
-
-        let fx_offers: Vec<FxOfferView> = FxOfferTab::with_service(tally::SERVICE)
-            .get_index_pk()
-            .iter()
-            .filter(|p| {
-                // A rebook-only row settles one person's debt. It is not a path rate.
-                if !(debtors.contains(&p.poster)
-                    && p.is_live()
-                    && p.poster_is_creditor
-                    && !p.rebook_only)
-                {
-                    return false;
+            let line_start = lines.len();
+            let unwind_start = unwind.len();
+            for i in start..end {
+                let debtor = accounts[i];
+                for row in pairs_involving(debtor) {
+                    let conn = Connection::from_pair(&row, debtor);
+                    let is_line = conn.line().is_some();
+                    if !is_line && conn.reverse().value == 0 {
+                        continue;
+                    }
+                    // Keep zero-limit lines: they establish consent in other assets.
+                    let edge = LineEdge {
+                        creditor: conn.creditor,
+                        debtor,
+                        asset_id: row.asset_id,
+                        capacity: conn.capacity(),
+                        reverse_claim: conn.reverse().value,
+                        exposure: conn.forward().value,
+                        is_line,
+                    };
+                    if seen.insert(conn.creditor) {
+                        accounts.push(conn.creditor);
+                    }
+                    if is_line {
+                        lines.push(edge);
+                    } else {
+                        unwind.push(edge);
+                    }
                 }
-                let (lo, hi) = if p.from_asset < p.to_asset {
-                    (p.from_asset, p.to_asset)
-                } else {
-                    (p.to_asset, p.from_asset)
+            }
+            // Preserve primary-key order within each depth for equal-price paths.
+            let key = |e: &LineEdge| {
+                let (c, d) = (e.creditor.value, e.debtor.value);
+                (c.min(d), c.max(d), e.asset_id, c)
+            };
+            lines[line_start..].sort_unstable_by_key(key);
+            unwind[unwind_start..].sort_unstable_by_key(key);
+            start = end;
+        }
+        lines.extend(unwind);
+        accounts.sort_unstable_by_key(|a| a.value);
+        (lines, accounts)
+    }
+
+    fn build_path_graph(seeds: &[AccountNumber], max_hops: u8) -> RoutingGraph {
+        let (lines, accounts) = reachable_lines(seeds, max_hops);
+        let now = now_seconds();
+        let policies = RoutingPolicyTab::with_service(tally::SERVICE);
+        let relays = TallyRelayTable::with_service(tally::SERVICE);
+        let orders = FxOfferTab::with_service(tally::SERVICE);
+        let mut routing = Vec::new();
+        let mut fx = Vec::new();
+        let mut relay_pairs = HashSet::new();
+        for &owner in &accounts {
+            for policy in policies
+                .get_index_pk()
+                .range((owner, FIRST_ACCOUNT, 0)..=(owner, LAST_ACCOUNT, u16::MAX))
+            {
+                let Some(offer) = policy.forwarding else {
+                    continue;
                 };
-                !relay_pairs.contains(&(p.poster, lo, hi))
-            })
-            .map(FxOfferView::from)
-            .collect();
-
-        let accounts = debtors.into_iter().collect();
-
-        PathGraphView {
-            accounts,
-            creditLines: credit_lines,
-            forwardOffers: forward_offers,
-            fxOffers: fx_offers,
-            relays,
+                if !tally::tables::live_at(offer.expires_at, now) {
+                    continue;
+                }
+                routing.push(RoutingEdge {
+                    creditor: policy.counterparty,
+                    debtor: owner,
+                    asset_id: policy.asset_id,
+                    hop_fee_fixed: offer.fee_fixed.value,
+                    hop_fee_ppm: offer.fee_ppm,
+                    expires_at: offer.expires_at.seconds,
+                    allow_unknown: offer.allow_unknown,
+                });
+            }
+            for pool in relays
+                .get_index_pk()
+                .range((owner, 0, 0)..=(owner, u16::MAX, u16::MAX))
+            {
+                relay_pairs.insert((owner, pool.asset_lo, pool.asset_hi));
+                for (from_asset, to_asset, input, output) in [
+                    (
+                        pool.asset_lo,
+                        pool.asset_hi,
+                        pool.reserve_lo,
+                        pool.reserve_hi,
+                    ),
+                    (
+                        pool.asset_hi,
+                        pool.asset_lo,
+                        pool.reserve_hi,
+                        pool.reserve_lo,
+                    ),
+                ] {
+                    fx.push(FxEdge {
+                        poster: owner,
+                        from_asset,
+                        to_asset,
+                        fee_fixed: 0,
+                        fx_rate: 0,
+                        remaining: 0,
+                        expires_at: 0,
+                        reserve_in: input.value,
+                        reserve_out: output.value,
+                        swap_fee_ppm: pool.fee_ppm,
+                    });
+                }
+            }
+        }
+        for poster in accounts {
+            for order in orders
+                .get_index_pk()
+                .range((poster, 0, 0, false)..=(poster, u16::MAX, u16::MAX, true))
+            {
+                let (from, to) = (order.from_asset, order.to_asset);
+                if !order.poster_is_creditor
+                    || order.rebook_only
+                    || !tally::tables::live_at(order.expires_at, now)
+                    || relay_pairs.contains(&(poster, from.min(to), from.max(to)))
+                {
+                    continue;
+                }
+                fx.push(FxEdge {
+                    poster,
+                    from_asset: from,
+                    to_asset: to,
+                    fee_fixed: order.fee_fixed.value,
+                    fx_rate: order.fx_rate,
+                    remaining: order.remaining.value,
+                    expires_at: order.expires_at.seconds,
+                    reserve_in: 0,
+                    reserve_out: 0,
+                    swap_fee_ppm: 0,
+                });
+            }
+        }
+        RoutingGraph {
+            lines,
+            routing,
+            fx,
             now,
         }
     }
@@ -2056,13 +2050,13 @@ mod service {
     /// payer, where the draw only unwinds the claim. Any other first
     /// hop can still use what that account already owes the payer, and no more.
     fn limit_first_hops_to_payer_consent(
-        lines: &mut [tally::path_find::LineEdge],
+        lines: &mut [LineEdge],
         payer: AccountNumber,
         payee: AccountNumber,
     ) {
         // Same rule as `Connection::knows`: a line in any asset. A debt is not
         // consent.
-        let mut lined: std::collections::HashSet<AccountNumber> = std::collections::HashSet::new();
+        let mut lined = HashSet::new();
         for row in pairs_involving(payer) {
             for (creditor, debtor, _, _) in pair_lines(&row) {
                 if creditor == payer {
@@ -2077,87 +2071,6 @@ mod service {
                 edge.is_line = false;
             }
         }
-    }
-
-    fn raw_qty(d: &Decimal) -> u64 {
-        d.quantity.value
-    }
-
-    fn graph_edges(
-        graph: &PathGraphView,
-    ) -> (
-        Vec<tally::path_find::LineEdge>,
-        Vec<tally::path_find::RoutingEdge>,
-        Vec<tally::path_find::FxEdge>,
-    ) {
-        let lines = graph
-            .creditLines
-            .iter()
-            .map(|l| tally::path_find::LineEdge {
-                creditor: l.creditor,
-                debtor: l.debtor,
-                asset_id: l.assetId,
-                capacity: raw_qty(&l.capacity),
-                reverse_claim: raw_qty(&l.reverseClaim),
-                exposure: raw_qty(&l.exposure),
-                is_line: l.isLine,
-            })
-            .collect();
-        let routing = graph
-            .forwardOffers
-            .iter()
-            .map(|r| tally::path_find::RoutingEdge {
-                creditor: r.nextHop,
-                debtor: r.poster,
-                asset_id: r.assetId,
-                hop_fee_fixed: raw_qty(&r.feeFixed),
-                hop_fee_ppm: r.feePpm,
-                expires_at: r.expiresAt,
-                allow_unknown: r.allowUnknown,
-            })
-            .collect();
-        let mut fx: Vec<tally::path_find::FxEdge> = Vec::new();
-        for r in &graph.relays {
-            fx.push(tally::path_find::FxEdge {
-                poster: r.owner,
-                from_asset: r.assetLo,
-                to_asset: r.assetHi,
-                fee_fixed: 0,
-                fx_rate: 0,
-                remaining: 0,
-                expires_at: 0,
-                reserve_in: raw_qty(&r.reserveLo),
-                reserve_out: raw_qty(&r.reserveHi),
-                swap_fee_ppm: r.feePpm,
-            });
-            fx.push(tally::path_find::FxEdge {
-                poster: r.owner,
-                from_asset: r.assetHi,
-                to_asset: r.assetLo,
-                fee_fixed: 0,
-                fx_rate: 0,
-                remaining: 0,
-                expires_at: 0,
-                reserve_in: raw_qty(&r.reserveHi),
-                reserve_out: raw_qty(&r.reserveLo),
-                swap_fee_ppm: r.feePpm,
-            });
-        }
-        for p in &graph.fxOffers {
-            fx.push(tally::path_find::FxEdge {
-                poster: p.poster,
-                from_asset: p.fromAsset,
-                to_asset: p.toAsset,
-                fee_fixed: raw_qty(&p.feeFixed),
-                fx_rate: p.fxRate.parse().unwrap_or(0),
-                remaining: raw_qty(&p.remaining),
-                expires_at: p.expiresAt,
-                reserve_in: 0,
-                reserve_out: 0,
-                swap_fee_ppm: 0,
-            });
-        }
-        (lines, routing, fx)
     }
 
     #[action]

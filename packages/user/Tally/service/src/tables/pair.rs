@@ -151,11 +151,18 @@ impl Pair {
         let Some(row) = Self::get(low, high, asset_id) else {
             return (None, 0.into(), 0.into());
         };
-        let creditor_is_low = creditor == low;
+        row.snapshot_for(creditor)
+    }
+
+    pub(super) fn snapshot_for(
+        &self,
+        creditor: AccountNumber,
+    ) -> (Option<Line>, Quantity, Quantity) {
+        let creditor_is_low = creditor == self.low;
         (
-            row.line_of(creditor_is_low),
-            row.owed(creditor_is_low).into(),
-            row.owed(!creditor_is_low).into(),
+            self.line_of(creditor_is_low),
+            self.owed(creditor_is_low).into(),
+            self.owed(!creditor_is_low).into(),
         )
     }
 

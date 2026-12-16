@@ -36,6 +36,25 @@ impl Connection {
         }
     }
 
+    /// Read the draw from `debtor` to the other side without fetching the row again.
+    pub fn from_pair(row: &Pair, debtor: AccountNumber) -> Self {
+        let creditor = if debtor == row.low {
+            row.high
+        } else {
+            assert_eq!(debtor, row.high, "debtor must be a party to the pair");
+            row.low
+        };
+        let (line, forward, reverse) = row.snapshot_for(creditor);
+        Self {
+            creditor,
+            debtor,
+            asset_id: row.asset_id,
+            line,
+            forward,
+            reverse,
+        }
+    }
+
     pub fn line(&self) -> Option<&Line> {
         self.line.as_ref()
     }

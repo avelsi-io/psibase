@@ -677,6 +677,44 @@ mod tests {
         Ok(())
     }
 
+    #[psibase::test_case(packages("Tally"))]
+    fn test_quoted_reverse_claim_and_depleting_line(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let (alice, gary, _, usd) = quoted_net(&chain);
+        let creditor = Wrapper::push_from(&chain, gary);
+        creditor.rm_crd_lne(alice, usd).get()?;
+        creditor.deposit(alice, usd, 400.into(), None).get()?;
+
+        // A reverse claim is routable without a line.
+        let (route, send, _, hops) = quote_route(&chain, alice, gary, usd, 100)?;
+        assert_eq!((send, hops), (100, 1));
+        Wrapper::push_from(&chain, alice)
+            .path_pay(route, send.into(), 100.into(), None)
+            .get()?;
+        assert_eq!(exp(&chain, alice, gary, usd), 300);
+
+        // The same edge now combines unwind and the unspent budget, not the raised limit.
+        creditor.st_crd_lne(alice, usd, 200.into(), true).get()?;
+        creditor.st_crd_lne(alice, usd, 900.into(), true).get()?;
+        let over = Decimal::new(501.into(), Asset::get(usd).unwrap().precision);
+        let reply = tally_gql_as(
+            &chain,
+            alice,
+            &format!(
+                r#"{{ quotePath(from: "alice", to: "gary", amount: "{over}", fromAsset: {usd}, toAsset: {usd}, maxHops: 1) {{ route }} }}"#
+            ),
+        )?;
+        assert!(gql_error(&reply).contains("no path"), "{reply}");
+        let (route, send, _, hops) = quote_route(&chain, alice, gary, usd, 500)?;
+        assert_eq!((send, hops), (500, 1));
+        Wrapper::push_from(&chain, alice)
+            .path_pay(route, send.into(), 500.into(), None)
+            .get()?;
+        assert_eq!(exp(&chain, gary, alice, usd), 200);
+        Ok(())
+    }
+
     /// The amounts are the protection here, not `min_return`: a floor of 0
     /// would accept any fill, and a replaced fee still fails.
     #[psibase::test_case(packages("Tally"))]
