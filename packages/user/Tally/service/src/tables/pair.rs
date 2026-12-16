@@ -1,6 +1,6 @@
 use psibase::{services::tokens::Quantity, AccountNumber, Table};
 
-use super::{assert_account_exists, Row};
+use super::{assert_account_exists, GroupDebt, Row};
 use crate::tables::tables::{Asset, Line, Pair, PairTable};
 
 /// `low` is the account with the smaller account number.
@@ -208,6 +208,7 @@ impl Pair {
             }
         }
         let netted = amount.value.min(row.owed(!creditor_is_low));
+        GroupDebt::consume(creditor, debtor, asset_id, netted);
         row.add_claim(creditor_is_low, amount.value);
         row.store();
         netted.into()
@@ -228,8 +229,19 @@ impl Pair {
         if amount.value == 0 {
             return;
         }
+        GroupDebt::consume(debtor, creditor, asset_id, amount.value);
+        Self::reduce_claim(creditor, debtor, asset_id, amount.value);
+    }
+
+    /// Group clearing already consumed the specific group's attribution.
+    pub(super) fn reduce_claim(
+        creditor: AccountNumber,
+        debtor: AccountNumber,
+        asset_id: u16,
+        amount: u64,
+    ) {
         let (mut row, creditor_is_low) = Self::load(creditor, debtor, asset_id);
-        row.remove_claim(creditor_is_low, amount.value);
+        row.remove_claim(creditor_is_low, amount);
         row.store();
     }
 

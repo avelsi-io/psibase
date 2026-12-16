@@ -125,7 +125,8 @@ export function SettlementSettings({
                                 Circular settlement
                             </span>
                             <span className="text-muted-foreground block text-sm">
-                                Reduce matching debts without sending money.
+                                Reduce matching debts across your network without
+                                sending money.
                                 <span className="mt-1 block">
                                     Default: {status}
                                     {settings.isSuccess &&
@@ -142,7 +143,9 @@ export function SettlementSettings({
                 <DialogHeader>
                     <DialogTitle>Circular settlement in {symbol}</DialogTitle>
                     <DialogDescription>
-                        Tally automatically finds circles of three or more people.
+                        These settings apply to network settlement, not automatic
+                        debt simplification within groups. Tally finds circles
+                        of three or more people.
                         Everyone must allow settlement with the person they owe
                         and the person who owes them. Anyone in the circle can
                         then clear the same amount from each debt. No money moves

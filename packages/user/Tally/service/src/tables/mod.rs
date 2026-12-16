@@ -5,6 +5,8 @@ mod claim_offer;
 mod connection;
 mod forward_offer;
 mod fx_offer;
+mod group;
+mod group_debt;
 mod helpers;
 mod init;
 mod invite;
@@ -27,6 +29,7 @@ pub use helpers::{
     assert_account_exists, cash_sub, emit_activity_row, emit_pair_activity, live_at, relay_sub,
     ActivityKind, GLOBAL,
 };
+pub(crate) use path::draw_payment_leg;
 pub use path::{draw_path, path_required_send, run_path, run_sell_path};
 #[cfg(test)]
 pub(crate) use path::{peek_required_send, price_test_hops};
@@ -614,6 +617,93 @@ pub mod tables {
         }
     }
 
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupExpense {
+        pub author: AccountNumber,
+        pub payer: AccountNumber,
+        pub memo: Memo,
+        pub asset_id: u16,
+        /// Raw amounts aligned with the immutable member list.
+        pub shares: Vec<Quantity>,
+    }
+
+    #[table(name = "ExpenseGroupTable", index = 15)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct ExpenseGroup {
+        #[primary_key]
+        pub id: u32,
+        pub name: Memo,
+        pub owner: AccountNumber,
+        pub members: Vec<AccountNumber>,
+        pub revision: u32,
+        pub expenses: Vec<GroupExpense>,
+        /// Retained for deployed rows: unanimous legacy sheets stay read-only.
+        pub approvals: Vec<AccountNumber>,
+        pub cancelled: bool,
+        pub invoice_ids: Vec<u32>,
+    }
+
+    #[table(name = "GroupMemberTable", index = 16)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupMember {
+        pub account: AccountNumber,
+        pub group_id: u32,
+    }
+
+    impl GroupMember {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.group_id)
+        }
+    }
+
+    #[table(name = "GroupInvoiceTable", index = 17)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupInvoice {
+        #[primary_key]
+        pub invoice_id: u32,
+        pub group_id: u32,
+    }
+
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupTransfer {
+        pub debtor: AccountNumber,
+        pub creditor: AccountNumber,
+        pub asset_id: u16,
+        pub amount: u64,
+    }
+
+    #[table(name = "GroupPaymentsTable", index = 18)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupPayments {
+        #[primary_key]
+        pub group_id: u32,
+        pub transfers: Vec<GroupTransfer>,
+    }
+
+    /// Outstanding subset of a pair balance, not the cumulative payments on a sheet.
+    #[table(name = "GroupDebtTable", index = 19)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupDebt {
+        pub group_id: u32,
+        pub asset_id: u16,
+        pub debtor: AccountNumber,
+        pub creditor: AccountNumber,
+        pub amount: u64,
+    }
+
+    impl GroupDebt {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber, u16, u32) {
+            (self.debtor, self.creditor, self.asset_id, self.group_id)
+        }
+
+        #[secondary_key(1)]
+        fn by_group(&self) -> (u32, u16, AccountNumber, AccountNumber) {
+            (self.group_id, self.asset_id, self.debtor, self.creditor)
+        }
+    }
+
     /// Service key for sealed routes and settlement proposals. The key is
     /// objective state and arrives as an action argument. The seal keeps
     /// details out of the UI and plugin, not from services, validators or
@@ -668,6 +758,11 @@ rows! {
     ClaimOffer in ClaimOfferTab,
     TallyInvite in TallyInviteTable,
     TallyRelay in TallyRelayTable,
+    ExpenseGroup in ExpenseGroupTable,
+    GroupMember in GroupMemberTable,
+    GroupInvoice in GroupInvoiceTable,
+    GroupPayments in GroupPaymentsTable,
+    GroupDebt in GroupDebtTable,
     FxOffer in FxOfferTab,
     InitRow in InitTable,
     Pair in PairTable,

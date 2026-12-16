@@ -120,7 +120,7 @@ fn execute_path(
     hops: &[QuotedHop],
     amount: Quantity,
     allow_same_asset_return: bool,
-) -> Quantity {
+) -> (Quantity, u64) {
     assert!(!hops.is_empty(), "path must include at least one hop");
     assert!(amount.value > 0, "path amount must be positive");
     assert_path_shape(sender, hops, allow_same_asset_return);
@@ -139,7 +139,7 @@ fn execute_path(
     );
 
     let first = hops[0];
-    Connection::get_live(first.account, sender, first.asset_id).draw(amount, sender);
+    let created = Connection::get_live(first.account, sender, first.asset_id).draw(amount, sender);
     for (pair, (forward, order)) in hops.windows(2).zip(read.forwards.iter().zip(read.orders)) {
         let (prev, next) = (pair[0], pair[1]);
         if let Some(mut order) = order {
@@ -151,7 +151,9 @@ fn execute_path(
     for (relay, &(_, reserve_lo, reserve_hi)) in read.relays.into_iter().zip(priced.pools.iter()) {
         relay.save_reserves(reserve_lo, reserve_hi);
     }
-    Quantity::new(hops[hops.len() - 1].amount)
+    // Intermediaries did not accept a group invoice. Their claims are never tagged.
+    let direct = if hops.len() == 1 { created } else { 0 };
+    (Quantity::new(hops[hops.len() - 1].amount), direct)
 }
 
 /// Execute hops and write no summary row. Returns the last-hop amount, which
@@ -162,9 +164,17 @@ fn execute_path(
 /// whose pool filled the trade, and that row would name its owner. Each hop
 /// still writes its own `path_draw` row for the two accounts on that hop.
 pub fn draw_path(sender: AccountNumber, hops: &[QuotedHop], amount: Quantity) -> Quantity {
-    let forward = execute_path(sender, hops, amount, false);
-    assert!(forward.value > 0, "path_pay final amount below min_return");
-    forward
+    draw_payment_leg(sender, hops, amount).0
+}
+
+pub(crate) fn draw_payment_leg(
+    sender: AccountNumber,
+    hops: &[QuotedHop],
+    amount: Quantity,
+) -> (Quantity, u64) {
+    let result = execute_path(sender, hops, amount, false);
+    assert!(result.0.value > 0, "path_pay final amount below min_return");
+    result
 }
 
 /// Execute hops, optionally tick an invoice, emit sender↔payee activity.
@@ -185,7 +195,7 @@ pub fn run_path(
     let hop_count = hops.len();
     let first_asset = hops[0].asset_id;
     let last_hop = hops[hops.len() - 1];
-    let forward = execute_path(sender, hops, amount, false);
+    let (forward, direct) = execute_path(sender, hops, amount, false);
     assert!(
         forward.value >= min_return.value,
         "path_pay final amount below min_return"
@@ -197,6 +207,7 @@ pub fn run_path(
             last_hop.account,
             last_hop.asset_id,
             forward,
+            direct,
         );
     }
     if hop_count >= 2 || !memo.is_empty() {
@@ -228,7 +239,7 @@ pub fn run_sell_path(
     let hop_count = hops.len();
     let first_asset = hops[0].asset_id;
     let last_hop = hops[hops.len() - 1];
-    let forward = execute_path(sender, hops, amount, true);
+    let (forward, _) = execute_path(sender, hops, amount, true);
     assert!(
         forward.value >= min_return.value,
         "path_pay final amount below min_return"

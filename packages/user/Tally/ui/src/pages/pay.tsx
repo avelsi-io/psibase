@@ -105,6 +105,7 @@ function Invoice({ user, id }: { user: string; id: number }) {
         )
             return;
         if (
+            fresh.data.groupId !== current.groupId ||
             fresh.data.remaining !== current.remaining ||
             fresh.data.assetId !== current.assetId ||
             fresh.data.poster !== current.poster
@@ -206,6 +207,7 @@ function Invoice({ user, id }: { user: string; id: number }) {
             {review && !paidAt && (
                 <TransferDialog
                     open={open}
+                    groupInvoice={review.groupId !== null}
                     onOpenChange={(next) => {
                         if (!next) setReview(null);
                     }}

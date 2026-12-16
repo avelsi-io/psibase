@@ -8,6 +8,7 @@ mod tests {
         FxOffer, FxSide, InitTable, Pair, PairTable, PayAuth, PayAuthTab, PayRequest, RequestKind,
         TallyInvite, TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
     };
+    use crate::tables::{ExpenseGroup, GroupExpense, Row};
     use crate::Wrapper;
     use psibase::fracpack::Pack;
     use psibase::services::tokens::{Decimal, Precision, Quantity};
@@ -15677,6 +15678,608 @@ mod tests {
     const JOHN: AccountNumber = account!("john");
     const BRANDON: AccountNumber = account!("brandon");
     const MIKE: AccountNumber = account!("mike");
+
+    fn shares(values: &[u64]) -> Vec<Quantity> {
+        values.iter().copied().map(Quantity::new).collect()
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn group_plan_nets_per_asset_in_member_order(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        settlement_net(&chain, [0; 3]);
+        let alice = account!("alice");
+        chain.new_account(alice)?;
+        let id = Wrapper::push_from(&chain, JOHN)
+            .cr_group("Trip".into(), vec![MIKE, JOHN, BRANDON, alice])
+            .get()?;
+        let expense = |asset_id, payer, amounts: &[u64]| GroupExpense {
+            author: JOHN,
+            payer,
+            memo: "meal".into(),
+            asset_id,
+            shares: shares(amounts),
+        };
+        let mut group = ExpenseGroup::by_pk(&id).unwrap();
+        group.expenses = vec![
+            expense(9, MIKE, &[2, 6, 0, 0]),
+            expense(3, alice, &[3, 0, 4, 1]),
+            expense(3, JOHN, &[5, 2, 0, 0]),
+            expense(3, MIKE, &[0, 1, 0, 0]),
+            expense(7, JOHN, &[6, 0, 0, 0]),
+            expense(7, MIKE, &[0, 6, 0, 0]),
+        ];
+        // Asset 3 nets to [-7, +4, -4, +7]; asset 7 cancels entirely.
+        let expected = vec![
+            (3, MIKE, JOHN, 4),
+            (3, MIKE, alice, 3),
+            (3, BRANDON, alice, 4),
+            (9, JOHN, MIKE, 6),
+        ];
+        assert_eq!(group.plan(), expected);
+        group.expenses.reverse();
+        assert_eq!(group.plan(), expected);
+        Ok(())
+    }
+
+    fn group_query(chain: &psibase::Chain, who: AccountNumber, id: u32) -> serde_json::Value {
+        let query = format!(
+            "{{ expenseGroups {{ id }} expenseGroup(id: {id}) {{
+                id revision finalized payments {{ debtor creditor assetId amount invoiceId }}
+                settlements {{ debtor creditor assetId amount }}
+            }} }}"
+        );
+        let reply = tally_gql_as(chain, who, &query).unwrap();
+        assert!(reply["errors"].is_null(), "{reply}");
+        reply["data"].clone()
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_membership_and_invalid_shares(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let mike = Wrapper::push_from(&chain, MIKE);
+        for members in [vec![JOHN], vec![JOHN, JOHN], vec![BRANDON, MIKE]] {
+            assert!(john.cr_group("Trip".into(), members).get().is_err());
+        }
+        let id = john.cr_group("Trip".into(), vec![JOHN, BRANDON]).get()?;
+        assert!(john.stl_group(id, 1, 0).get().is_err());
+        for amounts in [&[1][..], &[1, 2, 3], &[0, 0], &[u64::MAX, 1]] {
+            assert!(john
+                .add_expense(id, 1, JOHN, "meal".into(), usd, shares(amounts))
+                .get()
+                .is_err());
+        }
+        assert!(john
+            .add_expense(id, 1, MIKE, "meal".into(), usd, shares(&[1, 2]))
+            .get()
+            .is_err());
+        assert!(mike
+            .add_expense(id, 1, JOHN, "meal".into(), usd, shares(&[1, 2]))
+            .get()
+            .is_err());
+        john.add_expense(id, 1, JOHN, "meal".into(), usd, shares(&[1, 2]))
+            .get()?;
+        assert!(mike.stl_group(id, 2, 0).get().is_err());
+        assert!(john.stl_group(id, 2, 1).get().is_err());
+        assert!(john
+            .edit_expense(id, 2, 0, JOHN, "meal".into(), usd, shares(&[1]))
+            .get()
+            .is_err());
+        assert!(mike.rm_expense(id, 2, 0).get().is_err());
+        assert_eq!(
+            group_query(&chain, MIKE, id),
+            serde_json::json!({"expenseGroups": [], "expenseGroup": null})
+        );
+        for member in [JOHN, BRANDON] {
+            let data = group_query(&chain, member, id);
+            assert_eq!(data["expenseGroups"], serde_json::json!([{"id": id}]));
+            assert_eq!(data["expenseGroup"]["id"], id);
+            assert_eq!(data["expenseGroup"]["revision"], 2);
+        }
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_changes_cancel_pending_invoices_and_only_empty_groups_close(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let mike = Wrapper::push_from(&chain, MIKE);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        let id = john
+            .cr_group("Trip".into(), vec![JOHN, BRANDON, MIKE])
+            .get()?;
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        let add = |revision| {
+            mike.add_expense(id, revision, JOHN, "meal".into(), usd, shares(&[0, 5, 0]))
+                .get()
+        };
+        add(1)?;
+        assert!(john.cncl_group(id, 2).get().is_err());
+        assert!(mike.stl_group(id, 2, 0).get().is_err());
+        let first = brandon.stl_group(id, 2, 0).get()?;
+        assert_eq!(group().revision, 3);
+        assert!(john.stl_group(id, 3, 0).get().is_err());
+        assert!(add(2).is_err());
+        assert!(john.rm_expense(id, 2, 0).get().is_err());
+        assert!(brandon.rm_expense(id, 3, 0).get().is_err());
+        assert!(brandon
+            .edit_expense(id, 3, 0, JOHN, "meal".into(), usd, shares(&[0, 1, 0]))
+            .get()
+            .is_err());
+        assert!(PayRequest::get(first).is_some());
+        add(3)?;
+        assert!(PayRequest::get(first).is_none());
+        assert_eq!(group().plan(), vec![(usd, BRANDON, JOHN, 10)]);
+
+        let second = john.stl_group(id, 4, 0).get()?;
+        let edit = |revision| {
+            mike.edit_expense(
+                id,
+                revision,
+                0,
+                JOHN,
+                "lunch".into(),
+                usd,
+                shares(&[0, 2, 3]),
+            )
+            .get()
+        };
+        assert!(edit(4).is_err());
+        edit(5)?;
+        assert!(PayRequest::get(second).is_none());
+        assert_eq!(
+            group().plan(),
+            vec![(usd, BRANDON, JOHN, 7), (usd, MIKE, JOHN, 3)]
+        );
+        let a = john.stl_group(id, 6, 0).get()?;
+        assert!(mike.stl_group(id, 6, 1).get().is_err());
+        let b = mike.stl_group(id, 7, 1).get()?;
+        assert!(PayRequest::get(a).is_some() && PayRequest::get(b).is_some());
+        john.rm_expense(id, 8, 1).get()?;
+        assert!(PayRequest::get(a).is_none() && PayRequest::get(b).is_none());
+        assert_eq!(
+            group().plan(),
+            vec![(usd, BRANDON, JOHN, 2), (usd, MIKE, JOHN, 3)]
+        );
+        mike.rm_expense(id, 9, 0).get()?;
+        assert!(group().plan().is_empty());
+        assert_eq!(
+            group_query(&chain, JOHN, id)["expenseGroup"]["settlements"],
+            serde_json::json!([])
+        );
+        assert!(john.cncl_group(id, 9).get().is_err());
+        assert!(mike.cncl_group(id, 10).get().is_err());
+        john.cncl_group(id, 10).get()?;
+        assert!(group().cancelled);
+        assert_eq!(group().revision, 11);
+        assert!(add(11).is_err());
+        assert!(john.cncl_group(id, 11).get().is_err());
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_invoice_progress_is_private_to_its_parties(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let mike = Wrapper::push_from(&chain, MIKE);
+        let id = john
+            .cr_group("Trip".into(), vec![JOHN, BRANDON, MIKE])
+            .get()?;
+        john.add_expense(id, 1, JOHN, "Tickets".into(), usd, shares(&[10, 0, 90]))
+            .get()?;
+        let invoice = john.stl_group(id, 2, 0).get()?;
+        let query = format!("{{ expenseGroup(id: {id}) {{ expenses {{ shares }} payments {{ invoiceId remaining }} }} }}");
+        let progress = |user| {
+            let reply = tally_gql_as(&chain, user, &query).unwrap();
+            let group = &reply["data"]["expenseGroup"];
+            assert_eq!(
+                group["expenses"][0]["shares"],
+                serde_json::json!(["10", "0", "90"])
+            );
+            group["payments"][0].clone()
+        };
+        let route = |amount| {
+            seal_with(
+                &chain,
+                MIKE,
+                vec![hop(JOHN, usd)],
+                amount,
+                amount,
+                chain_seconds(&chain) + 60,
+            )
+        };
+        offer_line(&chain, JOHN, MIKE, usd);
+        mike.path_pay(route(35), 35.into(), 35.into(), Some(invoice))
+            .get()?;
+        for member in [JOHN, MIKE] {
+            assert_eq!(
+                progress(member),
+                serde_json::json!({"invoiceId": invoice, "remaining": "55"})
+            );
+        }
+        let group = ExpenseGroup::by_pk(&id).unwrap();
+        assert_eq!(group.revision, 4);
+        assert_eq!(group.plan(), vec![(usd, MIKE, JOHN, 55)]);
+        assert_eq!(
+            progress(BRANDON),
+            serde_json::json!({"invoiceId": null, "remaining": null})
+        );
+        john.rm_req(invoice).get()?;
+        assert!(mike.pay_inv(route(55), 55.into(), invoice).get().is_err());
+        let group = ExpenseGroup::by_pk(&id).unwrap();
+        assert_eq!(group.plan(), vec![(usd, MIKE, JOHN, 55)]);
+        assert_eq!(exp(&chain, JOHN, MIKE, usd), 35);
+        let data = group_query(&chain, BRANDON, id);
+        assert_eq!(
+            data["expenseGroup"]["settlements"],
+            serde_json::json!([{"debtor": "mike", "creditor": "john", "assetId": usd, "amount": "35"}])
+        );
+        let replacement = mike.stl_group(id, group.revision, 0).get()?;
+        assert_ne!(replacement, invoice);
+        assert_eq!(PayRequest::get_assert(replacement).amount.value, 55);
+        mike.pay_inv(route(55), 55.into(), replacement).get()?;
+        let paid = ExpenseGroup::by_pk(&id).unwrap();
+        assert_eq!(paid.revision, group.revision + 2);
+        assert!(paid.plan().is_empty());
+        assert_eq!(exp(&chain, JOHN, MIKE, usd), 90);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_paid_correction_reverses_overpayment_and_allows_reuse(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let mike = Wrapper::push_from(&chain, MIKE);
+        let id = john.cr_group("Trip".into(), vec![JOHN, MIKE]).get()?;
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        let route = |payer, payee, amount| {
+            seal_with(
+                &chain,
+                payer,
+                vec![hop(payee, usd)],
+                amount,
+                amount,
+                chain_seconds(&chain) + 60,
+            )
+        };
+        offer_line(&chain, JOHN, MIKE, usd);
+        mike.add_expense(id, 1, JOHN, "hotel".into(), usd, shares(&[0, 90]))
+            .get()?;
+        let invoice = mike.stl_group(id, 2, 0).get()?;
+        assert_eq!(group().plan(), vec![(usd, MIKE, JOHN, 90)]);
+        mike.pay_inv(route(MIKE, JOHN, 90), 90.into(), invoice)
+            .get()?;
+        assert_eq!(group().revision, 4);
+        assert!(group().plan().is_empty());
+        assert!(john.stl_group(id, 4, 0).get().is_err());
+        let paid = group_query(&chain, JOHN, id);
+        assert_eq!(paid["expenseGroup"]["payments"], serde_json::json!([]));
+        assert_eq!(
+            paid["expenseGroup"]["settlements"],
+            serde_json::json!([{"debtor": "mike", "creditor": "john", "assetId": usd, "amount": "90"}])
+        );
+
+        let correct = |revision| {
+            john.edit_expense(
+                id,
+                revision,
+                0,
+                JOHN,
+                "refund".into(),
+                usd,
+                shares(&[0, 60]),
+            )
+            .get()
+        };
+        assert!(correct(3).is_err());
+        correct(4)?;
+        assert_eq!(group().expenses[0].author, MIKE);
+        assert_eq!(group().plan(), vec![(usd, JOHN, MIKE, 30)]);
+        let refund = mike.stl_group(id, 5, 0).get()?;
+        john.pay_inv(route(JOHN, MIKE, 30), 30.into(), refund)
+            .get()?;
+        assert_eq!(group().revision, 7);
+        assert!(group().plan().is_empty());
+        assert_eq!(exp(&chain, JOHN, MIKE, usd), 60);
+
+        mike.rm_expense(id, 7, 0).get()?;
+        assert_eq!(group().plan(), vec![(usd, JOHN, MIKE, 60)]);
+        assert!(john.cncl_group(id, 8).get().is_err());
+        john.add_expense(id, 8, JOHN, "train".into(), usd, shares(&[0, 80]))
+            .get()?;
+        assert_eq!(group().plan(), vec![(usd, MIKE, JOHN, 20)]);
+        let next = john.stl_group(id, 9, 0).get()?;
+        assert_eq!(PayRequest::get_assert(next).amount.value, 20);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_parties_invoice_preview_once_without_payment(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let debts = [19, 0, 31];
+        let usd = settlement_net(&chain, debts);
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let john = Wrapper::push_from(&chain, JOHN);
+        let mike = Wrapper::push_from(&chain, MIKE);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        let id = john
+            .cr_group("Trip".into(), vec![JOHN, BRANDON, MIKE])
+            .get()?;
+        john.add_expense(id, 1, JOHN, "hotel".into(), usd, shares(&[50, 300, 100]))
+            .get()?;
+        brandon
+            .add_expense(id, 2, BRANDON, "meal".into(), usd, shares(&[100, 10, 0]))
+            .get()?;
+        mike.add_expense(id, 3, MIKE, "ride".into(), aud, shares(&[75, 0, 25]))
+            .get()?;
+
+        let mut plan = [
+            (usd, BRANDON, JOHN, 200u64),
+            (usd, MIKE, JOHN, 100),
+            (aud, JOHN, MIKE, 75),
+        ];
+        plan.sort_by_key(|payment| payment.0);
+        let mut payments: Vec<_> = plan
+            .iter()
+            .map(|(asset, debtor, creditor, amount)| {
+                serde_json::json!({
+                    "debtor": debtor.to_string(), "creditor": creditor.to_string(),
+                    "assetId": asset, "amount": amount.to_string(), "invoiceId": null
+                })
+            })
+            .collect();
+        let preview = group_query(&chain, MIKE, id);
+        assert_eq!(
+            preview["expenseGroup"],
+            serde_json::json!({
+                "id": id, "revision": 4, "settlements": [],
+                "finalized": false, "payments": payments
+            })
+        );
+        assert!(PayRequest::get(id + 1).is_none());
+        assert_cycle(&chain, usd, debts);
+        assert_cycle(&chain, aud, [0; 3]);
+
+        for (i, (asset, debtor, creditor, amount)) in plan.into_iter().enumerate() {
+            let revision = 4 + i as u32;
+            let invoice_id = john.stl_group(id, revision, i as u32).get()?;
+            let other = if debtor == JOHN { creditor } else { debtor };
+            assert!(Wrapper::push_from(&chain, other)
+                .stl_group(id, revision + 1, i as u32)
+                .get()
+                .is_err());
+            let invoice = PayRequest::get_assert(invoice_id);
+            assert_eq!(invoice.kind, PayRequest::INVOICE);
+            assert_eq!(invoice.poster, creditor);
+            assert_eq!(invoice.counterparty, debtor);
+            assert_eq!(invoice.asset_id, asset);
+            assert_eq!(invoice.amount.value, amount);
+            assert_eq!(invoice.remaining.value, amount);
+            payments[i]["invoiceId"] = invoice_id.into();
+        }
+        let pending = group_query(&chain, JOHN, id);
+        assert_eq!(pending["expenseGroup"]["revision"], 7);
+        assert_eq!(
+            pending["expenseGroup"]["payments"],
+            serde_json::json!(payments)
+        );
+        assert_eq!(
+            pending["expenseGroup"]["settlements"],
+            serde_json::json!([])
+        );
+        assert_eq!(ExpenseGroup::by_pk(&id).unwrap().plan(), plan.to_vec());
+        assert!(PayRequest::get(id + 4).is_none());
+        assert_cycle(&chain, usd, debts);
+        assert_cycle(&chain, aud, [0; 3]);
+        Ok(())
+    }
+
+    fn cycle_group(chain: &psibase::Chain, name: &str) -> u32 {
+        Wrapper::push_from(chain, JOHN)
+            .cr_group(name.into(), vec![JOHN, BRANDON, MIKE])
+            .get()
+            .unwrap()
+    }
+
+    // Invoice one leg at a time so the expense planner never nets the cycle itself.
+    fn cycle_invoice(
+        chain: &psibase::Chain,
+        id: u32,
+        asset: u16,
+        debtor: AccountNumber,
+        amount: u64,
+    ) -> u32 {
+        let index = CYCLE.iter().position(|leg| leg.0 == debtor).unwrap();
+        let creditor = CYCLE[index].1;
+        let mut amounts = [0; 3];
+        amounts[index] = amount;
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        let payer = Wrapper::push_from(chain, debtor);
+        payer
+            .add_expense(
+                id,
+                group().revision,
+                creditor,
+                "meal".into(),
+                asset,
+                shares(&amounts),
+            )
+            .get()
+            .unwrap();
+        let pending = group();
+        assert_eq!(pending.plan(), vec![(asset, debtor, creditor, amount)]);
+        payer.stl_group(id, pending.revision, 0).get().unwrap()
+    }
+
+    fn pay_cycle_leg(
+        chain: &psibase::Chain,
+        id: u32,
+        asset: u16,
+        debtor: AccountNumber,
+        amount: u64,
+    ) {
+        let invoice = cycle_invoice(chain, id, asset, debtor, amount);
+        let creditor = PayRequest::get_assert(invoice).poster;
+        offer_line(chain, creditor, debtor, asset);
+        let route = seal_inv(chain, debtor, vec![hop(creditor, asset)], invoice);
+        Wrapper::push_from(chain, debtor)
+            .pay_inv(route, amount.into(), invoice)
+            .get()
+            .unwrap();
+        assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_direct_fulfillment_nets_only_group_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [100, 0, 0]);
+        let id = cycle_group(&chain, "Trip");
+        pay_cycle_leg(&chain, id, usd, JOHN, 50);
+        pay_cycle_leg(&chain, id, usd, BRANDON, 30);
+        assert_cycle(&chain, usd, [150, 30, 0]);
+        pay_cycle_leg(&chain, id, usd, MIKE, 40);
+        assert_cycle(&chain, usd, [120, 0, 10]);
+
+        let data = group_query(&chain, JOHN, id);
+        assert_eq!(
+            data["expenseGroup"]["settlements"],
+            serde_json::json!([
+                {"debtor": "john", "creditor": "brandon", "assetId": usd, "amount": "50"},
+                {"debtor": "brandon", "creditor": "mike", "assetId": usd, "amount": "30"},
+                {"debtor": "mike", "creditor": "john", "assetId": usd, "amount": "40"}
+            ])
+        );
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_cycle_isolated_by_group_id(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let trip = cycle_group(&chain, "Trip");
+        let home = cycle_group(&chain, "Home");
+        pay_cycle_leg(&chain, trip, usd, JOHN, 50);
+        pay_cycle_leg(&chain, trip, usd, BRANDON, 30);
+        pay_cycle_leg(&chain, home, usd, MIKE, 40);
+        assert_cycle(&chain, usd, [50, 30, 40]);
+        pay_cycle_leg(&chain, trip, usd, MIKE, 10);
+        assert_cycle(&chain, usd, [40, 20, 40]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_repayment_and_forgiveness_consume_group_debt_first(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [100, 0, 0]);
+        let id = cycle_group(&chain, "Trip");
+        pay_cycle_leg(&chain, id, usd, JOHN, 50);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        brandon.deposit(JOHN, usd, 20.into(), None).get()?;
+        brandon.forgive(JOHN, usd, 20.into()).get()?;
+        assert_cycle(&chain, usd, [110, 0, 0]);
+        Wrapper::push_from(&chain, JOHN)
+            .deposit(BRANDON, usd, 40.into(), None)
+            .get()?;
+        assert_cycle(&chain, usd, [150, 0, 0]);
+
+        // Restoring the pair balance does not restore the 40 already discharged.
+        pay_cycle_leg(&chain, id, usd, BRANDON, 30);
+        pay_cycle_leg(&chain, id, usd, MIKE, 40);
+        assert_cycle(&chain, usd, [140, 20, 30]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_reverse_offset_tags_only_new_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let id = cycle_group(&chain, "Trip");
+        Wrapper::push_from(&chain, BRANDON)
+            .deposit(JOHN, usd, 35.into(), None)
+            .get()?;
+        pay_cycle_leg(&chain, id, usd, JOHN, 50);
+        assert_cycle(&chain, usd, [15, 0, 0]);
+        // Make the live balance large enough to expose attribution of the gross 50.
+        Wrapper::push_from(&chain, JOHN)
+            .deposit(BRANDON, usd, 35.into(), None)
+            .get()?;
+        pay_cycle_leg(&chain, id, usd, BRANDON, 30);
+        pay_cycle_leg(&chain, id, usd, MIKE, 40);
+        assert_cycle(&chain, usd, [35, 15, 25]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_split_only_simplifies_the_direct_leg(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [100, 0, 0]);
+        let id = cycle_group(&chain, "Trip");
+        let invoice = cycle_invoice(&chain, id, usd, JOHN, 50);
+        let via = account!("gary");
+        chain.new_account(via)?;
+        offer_line(&chain, BRANDON, JOHN, usd);
+        offer_line(&chain, via, JOHN, usd);
+        offer_line(&chain, BRANDON, via, usd);
+        forward_any(&chain, via, usd);
+        let until = chain_seconds(&chain) + 60;
+        let routes = vec![
+            seal_with(&chain, JOHN, vec![hop(BRANDON, usd)], 10, 10, until),
+            seal_with(
+                &chain,
+                JOHN,
+                vec![hop(via, usd), hop(BRANDON, usd)],
+                40,
+                40,
+                until,
+            ),
+        ];
+        Wrapper::push_from(&chain, JOHN)
+            .pay_split(routes, 50.into(), 50.into(), Some(invoice))
+            .get()?;
+        assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
+        pay_cycle_leg(&chain, id, usd, BRANDON, 30);
+        pay_cycle_leg(&chain, id, usd, MIKE, 40);
+        assert_cycle(&chain, usd, [100, 20, 30]);
+        assert_eq!(exp(&chain, via, JOHN, usd), 40);
+        assert_eq!(exp(&chain, BRANDON, via, usd), 40);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_third_party_payment_does_not_tag_named_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [100, 0, 0]);
+        let id = cycle_group(&chain, "Trip");
+        let invoice = cycle_invoice(&chain, id, usd, JOHN, 50);
+        let gary = account!("gary");
+        chain.new_account(gary).unwrap();
+        offer_line(&chain, BRANDON, gary, usd);
+        let route = seal(&chain, gary, vec![hop(BRANDON, usd)], 50.into());
+        Wrapper::push_from(&chain, gary)
+            .path_pay(route, 50.into(), 50.into(), Some(invoice))
+            .get()?;
+        assert!(ExpenseGroup::by_pk(&id).unwrap().plan().is_empty());
+        assert_eq!(exp(&chain, BRANDON, gary, usd), 50);
+        pay_cycle_leg(&chain, id, usd, BRANDON, 30);
+        pay_cycle_leg(&chain, id, usd, MIKE, 40);
+        assert_cycle(&chain, usd, [100, 30, 40]);
+        Ok(())
+    }
+
     // (account, who they owe, who owes them). Debts below follow this order.
     const CYCLE: [(AccountNumber, AccountNumber, AccountNumber); 3] = [
         (JOHN, BRANDON, MIKE),

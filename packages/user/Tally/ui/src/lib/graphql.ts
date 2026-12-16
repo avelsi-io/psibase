@@ -139,6 +139,7 @@ const zFxOffer = z.object({
 
 const zPayRequest = z.object({
     id: z.number(),
+    groupId: z.number().int().nullable(),
     kind: z.number(),
     poster: z.string(),
     counterparty: z.string(),
@@ -359,7 +360,7 @@ export async function fetchInvite(id: number): Promise<TallyInvite | null> {
 export async function fetchRequests(account: string): Promise<PayRequest[]> {
     const data = await gqlAuth<{ requests: PayRequest[] }>(
         `{ requests(account: "${account}") {
-            id kind poster counterparty assetId amount remaining memo
+            id groupId kind poster counterparty assetId amount remaining memo
             expiresAt createdAt
         } }`,
     );

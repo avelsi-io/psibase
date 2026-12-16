@@ -210,6 +210,37 @@ interface api {
     /// Cancel an open request. Poster only.
     cancel-request: func(id: u32) -> result<_, error>;
 
+    /// `members` must include the caller. `name` is limited to 80 bytes.
+    create-group: func(name: string, members: list<string>) -> result<_, error>;
+
+    /// `shares` are raw integer strings in member order, including zero shares.
+    /// `memo` is limited to 80 bytes.
+    add-expense: func(
+        id: u32,
+        revision: u32,
+        payer: string,
+        memo: string,
+        asset-id: u16,
+        shares: list<string>,
+    ) -> result<_, error>;
+
+    /// `shares` and `memo` follow the same rules as `add-expense`.
+    edit-expense: func(
+        id: u32,
+        revision: u32,
+        index: u32,
+        payer: string,
+        memo: string,
+        asset-id: u16,
+        shares: list<string>,
+    ) -> result<_, error>;
+
+    remove-expense: func(id: u32, revision: u32, index: u32) -> result<_, error>;
+
+    settle-group: func(id: u32, revision: u32, index: u32) -> result<_, error>;
+
+    cancel-group: func(id: u32, revision: u32) -> result<_, error>;
+
     /// Book a deposit: sender receives value and credits `depositor`, then auto-nets.
     /// `amount` is a human decimal string.
     /// If supplied, `request-id` identifies the please-book being fulfilled.

@@ -162,13 +162,14 @@ impl Connection {
         Pair::apply(self.creditor, self.debtor, self.asset_id, amount, new_draw)
     }
 
-    /// Draw for `path_pay`. `payer` started the path. This connection's
-    /// debtor is the hop.
-    pub fn draw(self, amount: Quantity, payer: AccountNumber) {
+    /// Draw for `path_pay`. `payer` started the path. Return only credit
+    /// created after offsetting the reverse claim.
+    pub fn draw(self, amount: Quantity, payer: AccountNumber) -> u64 {
         let creditor = self.creditor;
         let debtor = self.debtor;
         let asset_id = self.asset_id;
         let netted = self.apply_draw(amount);
         emit_path_draw(payer, creditor, debtor, asset_id, amount, netted);
+        amount.value - netted.value
     }
 }

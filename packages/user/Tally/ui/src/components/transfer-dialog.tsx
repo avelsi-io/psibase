@@ -30,6 +30,7 @@ import {
 } from "@/hooks/use-tally-mutations";
 import { amountPlaceholder, formatRawAmount, humanToRaw } from "@/lib/amount";
 import { amountFieldValidator } from "@/lib/form";
+import { groupInvoiceNotice } from "@/lib/group-balances";
 import {
     type TransferPrefill,
     assetIdBySymbol,
@@ -170,12 +171,14 @@ export function TransferDialog({
     open,
     onOpenChange,
     onPaid,
+    groupInvoice,
     prefill,
     defaultAsset,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onPaid?: () => void;
+    groupInvoice?: boolean;
     prefill?: TransferPrefill | null;
     /** Accounts passes the selected currency. That locks the send currency. */
     defaultAsset?: number;
@@ -762,6 +765,9 @@ export function TransferDialog({
                                         This payment can reduce what you’re owed
                                         or increase what you owe.
                                     </p>
+                                )}
+                                {invoice && groupInvoice && (
+                                    <p className="text-sm">{groupInvoiceNotice}</p>
                                 )}
                                 <div className="space-y-2 text-sm">
                                     <p className="text-muted-foreground">

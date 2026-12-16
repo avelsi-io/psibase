@@ -34,6 +34,7 @@ impl PayRequest {
     }
 
     pub fn create(
+        actor: AccountNumber,
         kind: RequestKind,
         poster: AccountNumber,
         counterparty: AccountNumber,
@@ -78,7 +79,7 @@ impl PayRequest {
             ActivityKind::PleaseBook
         };
         emit_pair_activity(
-            poster,
+            actor,
             poster,
             counterparty,
             asset_id,
@@ -95,6 +96,12 @@ impl PayRequest {
     pub fn cancel(id: u32, sender: AccountNumber) {
         let row = Self::get_assert(id);
         assert!(row.poster == sender, "only the poster can cancel a request");
+        super::GroupInvoice::update(&row, None);
+        row.cancel_open(sender);
+    }
+
+    pub(super) fn cancel_open(&self, sender: AccountNumber) {
+        let row = self;
         assert!(row.remaining.value > 0, "request already fulfilled");
         emit_pair_activity(
             sender,
@@ -136,6 +143,7 @@ impl PayRequest {
         last_hop: AccountNumber,
         last_asset: u16,
         delivered: Quantity,
+        direct_credit: u64,
     ) {
         let mut row = Self::get_assert(id);
         assert!(row.kind == Self::INVOICE, "request is not an invoice");
@@ -156,6 +164,7 @@ impl PayRequest {
             delivered,
             "invoice payment exceeds remaining",
         );
+        let group_id = super::GroupInvoice::update(&row, Some(delivered));
         row.persist_or_erase();
         emit_pair_activity(
             payer,
@@ -169,6 +178,12 @@ impl PayRequest {
             row.id,
             &row.memo.to_string(),
         );
+        if let Some(group_id) = group_id {
+            if payer == row.counterparty && direct_credit > 0 {
+                assert!(direct_credit <= delivered.value, "credit exceeds payment");
+                super::GroupDebt::record(group_id, row.asset_id, payer, row.poster, direct_credit);
+            }
+        }
     }
 
     /// Before deposit: creditor (sender) books the poster as depositor.

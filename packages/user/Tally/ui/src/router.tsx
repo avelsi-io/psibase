@@ -69,6 +69,13 @@ export const router = createBrowserRouter([
                 },
             },
             {
+                path: "groups/:id?",
+                lazy: async () => {
+                    const { GroupsPage } = await import("@/pages/groups");
+                    return { element: withGate(<GroupsPage />) };
+                },
+            },
+            {
                 path: "requests",
                 lazy: async () => {
                     const { RequestsPage } = await import("@/pages/requests");

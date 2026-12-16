@@ -3,6 +3,7 @@ import {
     ArrowLeftRight,
     History,
     Inbox,
+    ReceiptText,
     Settings,
     Users,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import {
 const main = [
     { to: "/accounts", label: "Accounts", icon: Users },
     { to: "/requests", label: "Requests", icon: Inbox },
+    { to: "/groups", label: "Groups", icon: ReceiptText },
     { to: "/swap", label: "Swap", icon: ArrowDownUp },
     { to: "/history", label: "Activity", icon: History },
 ];
@@ -112,7 +114,7 @@ function MobileLinks() {
     return (
         <nav
             aria-label="Main"
-            className="bg-background fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t pb-[env(safe-area-inset-bottom)] md:hidden"
+            className="bg-background fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t pb-[env(safe-area-inset-bottom)] md:hidden"
         >
             {main.map(({ to, label, icon: Icon }) => (
                 <NavLink

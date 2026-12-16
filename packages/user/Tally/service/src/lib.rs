@@ -1013,11 +1013,14 @@ pub mod service {
                 "split must pay the exact invoice balance"
             );
         }
+        let mut direct = 0u64;
         for leg in legs {
-            draw_path(payer, &leg.hops, leg.terms.amount_in.into());
+            let (_, created) =
+                crate::tables::draw_payment_leg(payer, &leg.hops, leg.terms.amount_in.into());
+            direct = direct.checked_add(created).expect("split credit overflow");
         }
         if let Some(id) = request_id {
-            PayRequest::fulfill_invoice(id, payer, payee, to, amount_out);
+            PayRequest::fulfill_invoice(id, payer, payee, to, amount_out, direct);
         }
         emit_pair_activity(
             payer,
@@ -1275,15 +1278,70 @@ pub mod service {
         memo: Memo,
         expires_at: Option<TimePointSec>,
     ) -> u32 {
+        let sender = get_sender();
         PayRequest::create(
+            sender,
             kind,
-            get_sender(),
+            sender,
             account_or_global(counterparty),
             asset_id,
             amount,
             memo,
             expiry(expires_at),
         )
+    }
+
+    /// Start a shared expense sheet. The member order also fixes share order.
+    #[action]
+    fn cr_group(name: Memo, members: Vec<AccountNumber>) -> u32 {
+        crate::tables::ExpenseGroup::create(get_sender(), name, members)
+    }
+
+    #[action]
+    fn add_expense(
+        id: u32,
+        revision: u32,
+        payer: AccountNumber,
+        memo: Memo,
+        asset_id: u16,
+        shares: Vec<Quantity>,
+    ) {
+        let sender = get_sender();
+        crate::tables::ExpenseGroup::editable(id, revision, sender)
+            .add(sender, payer, memo, asset_id, shares);
+    }
+
+    #[action]
+    fn edit_expense(
+        id: u32,
+        revision: u32,
+        index: u32,
+        payer: AccountNumber,
+        memo: Memo,
+        asset_id: u16,
+        shares: Vec<Quantity>,
+    ) {
+        let sender = get_sender();
+        crate::tables::ExpenseGroup::editable(id, revision, sender)
+            .edit(sender, index, payer, memo, asset_id, shares);
+    }
+
+    #[action]
+    fn rm_expense(id: u32, revision: u32, index: u32) {
+        let sender = get_sender();
+        crate::tables::ExpenseGroup::editable(id, revision, sender).remove(sender, index);
+    }
+
+    #[action]
+    fn stl_group(id: u32, revision: u32, index: u32) -> u32 {
+        let sender = get_sender();
+        crate::tables::ExpenseGroup::editable(id, revision, sender).settle(sender, index)
+    }
+
+    #[action]
+    fn cncl_group(id: u32, revision: u32) {
+        let sender = get_sender();
+        crate::tables::ExpenseGroup::editable(id, revision, sender).cancel(sender);
     }
 
     /// Cancel an open request. Poster only.

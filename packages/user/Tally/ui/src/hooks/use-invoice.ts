@@ -13,6 +13,7 @@ import { graphqlAuth } from "@shared/lib/graphql/graphql-auth";
 const decimal = z.string().regex(/^\d+(\.\d+)?$/);
 const requestSchema = z.object({
     id: z.number().int(),
+    groupId: z.number().int().nullable(),
     kind: z.number().int(),
     poster: z.string(),
     counterparty: z.string(),
@@ -31,7 +32,7 @@ async function fetchInvoice(
     const data = await graphqlAuth<{ request: unknown }>(
         tallyAuthorized.authorized.graphql,
         `{ request(id: ${id}) {
-            id kind poster counterparty assetId amount remaining memo
+            id groupId kind poster counterparty assetId amount remaining memo
             expiresAt createdAt
         } }`,
     );

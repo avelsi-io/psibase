@@ -803,6 +803,7 @@ mod service {
     #[derive(SimpleObject)]
     struct PayRequestView {
         id: u32,
+        groupId: Option<u32>,
         kind: u8,
         poster: AccountNumber,
         counterparty: AccountNumber,
@@ -849,6 +850,10 @@ mod service {
             let p = asset_precision(r.asset_id);
             Self {
                 id: r.id,
+                groupId: tally::tables::GroupInvoiceTable::with_service(tally::SERVICE)
+                    .get_index_pk()
+                    .get(&r.id)
+                    .map(|link| link.group_id),
                 kind: r.kind,
                 poster: r.poster,
                 counterparty: r.counterparty,
@@ -918,6 +923,51 @@ mod service {
         }
     }
 
+    #[derive(SimpleObject)]
+    struct GroupSummary {
+        id: u32,
+        name: String,
+        owner: AccountNumber,
+        members: Vec<AccountNumber>,
+        expenseCount: u32,
+        finalized: bool,
+        cancelled: bool,
+    }
+
+    #[derive(SimpleObject)]
+    struct ExpenseView {
+        author: AccountNumber,
+        payer: AccountNumber,
+        memo: String,
+        assetId: u16,
+        shares: Vec<String>,
+    }
+
+    #[derive(SimpleObject)]
+    struct GroupPayment {
+        debtor: AccountNumber,
+        creditor: AccountNumber,
+        assetId: u16,
+        amount: String,
+        /// Only the two invoice parties see its id and live balance.
+        invoiceId: Option<u32>,
+        remaining: Option<String>,
+    }
+
+    #[derive(SimpleObject)]
+    struct ExpenseGroupView {
+        id: u32,
+        name: String,
+        owner: AccountNumber,
+        members: Vec<AccountNumber>,
+        revision: u32,
+        settlements: Vec<GroupPayment>,
+        finalized: bool,
+        cancelled: bool,
+        expenses: Vec<ExpenseView>,
+        payments: Vec<GroupPayment>,
+    }
+
     struct Query {
         user: Option<AccountNumber>,
     }
@@ -949,6 +999,98 @@ mod service {
                 ppmScale: PPM_SCALE,
                 rateScale: RATE_SCALE.to_string(),
             }
+        }
+
+        /// Newest memberships first. Pass the last id as `before` for the next page.
+        async fn expenseGroups(&self, before: Option<u32>) -> Result<Vec<GroupSummary>> {
+            let me = self.user()?;
+            let groups = tally::tables::ExpenseGroupTable::with_service(tally::SERVICE);
+            let memberships = tally::tables::GroupMemberTable::with_service(tally::SERVICE);
+            Ok(memberships
+                .get_index_pk()
+                .range((me, 0)..(me, before.unwrap_or(u32::MAX)))
+                .rev()
+                .take(20)
+                .filter_map(|m| groups.get_index_pk().get(&m.group_id))
+                .map(|g| GroupSummary {
+                    id: g.id,
+                    name: g.name.to_string(),
+                    owner: g.owner,
+                    finalized: g.finalized(),
+                    cancelled: g.cancelled,
+                    members: g.members,
+
+                    expenseCount: g.expenses.len() as u32,
+                })
+                .collect())
+        }
+
+        /// Expense shares and net payment amounts are raw integer strings.
+        async fn expenseGroup(&self, id: u32) -> Result<Option<ExpenseGroupView>> {
+            let me = self.user()?;
+            let Some(group) = tally::tables::ExpenseGroupTable::with_service(tally::SERVICE)
+                .get_index_pk()
+                .get(&id)
+                .filter(|g| g.members.contains(&me))
+            else {
+                return Ok(None);
+            };
+            let transfers = group.settlements();
+            let payments = group
+                .plan_with(&transfers)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (asset, debtor, creditor, amount))| {
+                    let invoiceId = group
+                        .invoice_ids
+                        .get(i)
+                        .copied()
+                        .filter(|&id| id != 0 && (debtor == me || creditor == me));
+                    let remaining = invoiceId
+                        .and_then(PayRequest::get)
+                        .map(|r| r.remaining.value.to_string());
+                    GroupPayment {
+                        debtor,
+                        creditor,
+                        assetId: asset,
+                        amount: amount.to_string(),
+                        invoiceId,
+                        remaining,
+                    }
+                })
+                .collect();
+            Ok(Some(ExpenseGroupView {
+                id,
+                name: group.name.to_string(),
+                owner: group.owner,
+                revision: group.revision,
+                finalized: group.finalized(),
+                cancelled: group.cancelled,
+                members: group.members,
+                settlements: transfers
+                    .into_iter()
+                    .map(|t| GroupPayment {
+                        debtor: t.debtor,
+                        creditor: t.creditor,
+                        assetId: t.asset_id,
+                        amount: t.amount.to_string(),
+                        invoiceId: None,
+                        remaining: None,
+                    })
+                    .collect(),
+                payments,
+                expenses: group
+                    .expenses
+                    .into_iter()
+                    .map(|e| ExpenseView {
+                        author: e.author,
+                        payer: e.payer,
+                        memo: e.memo.to_string(),
+                        assetId: e.asset_id,
+                        shares: e.shares.iter().map(|s| s.value.to_string()).collect(),
+                    })
+                    .collect(),
+            }))
         }
 
         /// All registered assets.

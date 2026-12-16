@@ -32,6 +32,7 @@ define_trust! {
             - Post or remove credit lines, book-auths, forward offers, claim offers, and currency policies
             - Deposit, book an authorized expense, forgive, and convert obligations
             - Create or cancel invoices and please-book requests
+            - Create, settle, or cancel expense groups and add, edit, or remove expenses
             - Create or cancel a repeating payment
             - Buy or sell claims under a posted claim offer
             - Post cash quotes (an out quote may put tokens in your cash vault), withdraw from the cash vault, cash_in (sell tokens from your wallet)
@@ -70,6 +71,12 @@ define_trust! {
             remove_fx_offer,
             create_request,
             cancel_request,
+            create_group,
+            add_expense,
+            edit_expense,
+            remove_expense,
+            settle_group,
+            cancel_group,
             set_pay_auth,
             cancel_pay_auth,
             deposit,
@@ -670,6 +677,103 @@ impl Api for TallyPlugin {
         trust::assert_authorized(trust::FunctionName::cancel_request)?;
         let packed = tally::action_structs::rm_req { id }.packed();
         add_action_to_transaction(tally::action_structs::rm_req::ACTION_NAME, &packed)
+    }
+
+    fn create_group(name: String, members: Vec<String>) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::create_group)?;
+        let packed = tally::action_structs::cr_group {
+            name: name
+                .parse()
+                .map_err(|_| ErrorType::ConversionError("name too long (max 80 bytes)".into()))?,
+            members: members
+                .iter()
+                .map(|member| parse_account(member))
+                .collect::<Result<Vec<_>, Error>>()?,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::cr_group::ACTION_NAME, &packed)
+    }
+
+    fn add_expense(
+        id: u32,
+        revision: u32,
+        payer: String,
+        memo: String,
+        asset_id: u16,
+        shares: Vec<String>,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::add_expense)?;
+        let packed = tally::action_structs::add_expense {
+            id,
+            revision,
+            payer: parse_account(&payer)?,
+            memo: memo
+                .parse()
+                .map_err(|_| ErrorType::ConversionError("memo too long (max 80 bytes)".into()))?,
+            asset_id,
+            shares: shares
+                .iter()
+                .map(|share| parse_raw(share).map(Quantity::new))
+                .collect::<Result<Vec<_>, Error>>()?,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::add_expense::ACTION_NAME, &packed)
+    }
+
+    fn edit_expense(
+        id: u32,
+        revision: u32,
+        index: u32,
+        payer: String,
+        memo: String,
+        asset_id: u16,
+        shares: Vec<String>,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::edit_expense)?;
+        let packed = tally::action_structs::edit_expense {
+            id,
+            revision,
+            index,
+            payer: parse_account(&payer)?,
+            memo: memo
+                .parse()
+                .map_err(|_| ErrorType::ConversionError("memo too long (max 80 bytes)".into()))?,
+            asset_id,
+            shares: shares
+                .iter()
+                .map(|share| parse_raw(share).map(Quantity::new))
+                .collect::<Result<Vec<_>, Error>>()?,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::edit_expense::ACTION_NAME, &packed)
+    }
+
+    fn remove_expense(id: u32, revision: u32, index: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::remove_expense)?;
+        let packed = tally::action_structs::rm_expense {
+            id,
+            revision,
+            index,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::rm_expense::ACTION_NAME, &packed)
+    }
+
+    fn settle_group(id: u32, revision: u32, index: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::settle_group)?;
+        let packed = tally::action_structs::stl_group {
+            id,
+            revision,
+            index,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::stl_group::ACTION_NAME, &packed)
+    }
+
+    fn cancel_group(id: u32, revision: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::cancel_group)?;
+        let packed = tally::action_structs::cncl_group { id, revision }.packed();
+        add_action_to_transaction(tally::action_structs::cncl_group::ACTION_NAME, &packed)
     }
 
     fn deposit(

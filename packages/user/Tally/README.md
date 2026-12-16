@@ -59,6 +59,8 @@ There is no separate `net` action for two people. Circular settlement is a separ
 
 ### Circular settlement
 
+These network permissions apply to general ledger settlement. Direct credit created by paying a group invoice has a separate, automatic rule limited to that group (see **Group expenses**).
+
 If John owes Brandon $12, Brandon owes Mike $5, and Mike owes John $8, settling the circle subtracts $5 from all three debts. That leaves $7, $0 and $3. Everyone owes $5 less and is owed $5 less. No money moves, no fee is charged, and no credit line is required or spent.
 
 - **Consent is off by default.** In **Settings**, choose a currency to set its circular settlement default or review exceptions. On a person’s page, **Credit & permissions → Circular settlement** lets you use the default, always allow or never allow. Circles can have 3–256 participants. Both parties to every debt must allow settlement with each other in that currency.
@@ -80,6 +82,19 @@ Choose **Request** on Accounts or **Requests → New request**. On a person’s 
 
 - **Ask for a payment** creates an invoice. Share it from **Outgoing → Link & QR**. The link and QR code point to `/pay/:id` and contain no amount or payment instructions. Sign in to see the live invoice. **Review payment** refreshes the balance before you confirm. Print the receipt after payment; fully paid invoices are removed and the link cannot recover the receipt.
 - **I already paid** asks the named person to confirm a payment or expense outside Tally (please-book). Choose **Incoming → Review → Confirm** only if you received the payment or had the expense covered. Confirmation updates the balance; it sends no money.
+
+## Group expenses
+
+Choose **Groups → New group** and enter 2–16 accounts including yourself. Membership is fixed. Groups stay open after settlement. Any member can add expenses in up to four currencies, including currencies with recorded payments. Only the owner can cancel an empty group with no payment history.
+
+1. **Add expense** records who paid, a description, and the shares. Split equally among selected people, enter exact amounts, assign percentages with a running total, or use relative shares. **Adjustment** splits the total minus all adjustments equally, then adds each person’s signed adjustment back. A blank means zero. For example, on a $20 bill, entering `-2` for yourself and leaving Isabelle blank gives you $9 and Isabelle $11. Fractional units go to the largest remainders, breaking ties by member order. The author or group owner can edit or remove an expense.
+2. **Outstanding balances** shows each person's paid amount, share and difference. Within each currency, Tally matches net debtors to net creditors in member order. It does not convert currencies or change pre-existing debts. For example, if John paid $600, Mike $180 and Brandon $120 and all expenses were shared equally, Mike owes John $120 and Brandon owes John $180.
+3. **Create invoice** is available to either party for a current balance. No vote or automatic payment occurs. Pay from **Groups** or **Requests**. Only amounts delivered against that invoice count toward group settlement, including partial payments. Paying on someone’s behalf reduces the billed member’s balance. Cancelling an invoice does not settle its unpaid amount.
+4. **Corrections** recalculate balances and cancel open group invoices, not past payments. If Isabelle paid John $20 and her corrected share is $15, John owes her $5 in a two-person group. He can pay it back or let later expenses offset it. Larger groups net the credit against other balances in that currency. Legacy finalized sheets remain read-only because closed invoices did not distinguish payment from cancellation.
+
+**Automatic group simplification.** Paying your own group invoice authorizes automatic circular settlement of the new direct credit that payment creates. No separate setting, signature or fee is needed. This includes partial payments and the direct leg of a split payment. Reverse balances offset first; personal loans, earlier untracked payments, third-party payments and intermediary hops do not qualify. Only debts tagged to the same group and currency can be cleared together. The service reduces all sides equally, records `cycle_net` activity and leaves invoice history, overall net positions and depleting budgets unchanged. A general repayment, write-off or other reduction consumes tagged debt first, in ascending group ID order. Adding new personal credit cannot restore an old tag.
+
+The authenticated queries `expenseGroups(before)` (20 newest memberships per page) and `expenseGroup(id)` are member-only. All members see cumulative settlements by billed member, recipient and currency. Only invoice parties receive their invoice id and live remaining amount. Shares and payment amounts are raw integer strings. As with requests, group contents are on-chain; avoid sensitive descriptions. Group IDs use the same monotonic sequence as request IDs.
 
 ## Path pay
 
@@ -214,6 +229,9 @@ The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `
 | `set_claim` / `rm_claim` | Post / remove a buy or sell claim offer; omit debtor for global |
 | `path_pay` | Multi-hop draw (`min_return`; optional `request_id` ticks an invoice) |
 | `pay_inv` | Pay invoice: exact remaining, `max_spend` budget |
+| `cr_group` / `cncl_group` | Start a shared expense group / cancel an empty group as owner |
+| `add_expense` / `edit_expense` / `rm_expense` | Record shares in member order or edit/remove by zero-based index at the current revision |
+| `stl_group` | Issue one invoice by current revision and zero-based outstanding balance index |
 | `pay_split` | Execute 2–4 sealed paths atomically with exact totals and an optional invoice ID |
 | `st_pay_ath` / `run_pay_ath` / `rm_pay_ath` | Repeating payment: create (`max_spend` per period) / run the oldest due period / delete. The route starts and ends in the series asset; hops between may convert. A payee-run must start at the payee, an account the payer knows, or an account that owes the payer |
 | `sell_claim` | Sell a claim into a buyer’s offer |
@@ -273,10 +291,17 @@ cargo-psibase package
 
 Install with `cargo-psibase install` against a local psinode. Open `https://tally.<root>/`. GraphiQL: `/graphiql`.
 
+## Pinkduck ledger layout
+
+**Do not use the default package or `deploy.sh` for `pinkduck.lol`.** Its original `PairTable` had an optional `budget_started`. Psibase retains table schemas across upgrades. Pinkduck therefore uses the permanent mapping in `pinkduck.py` and the inactive definitions in `pinkduck-archive.rs`. New ledger tables use slots 17–27, groups use 15–16 and 28–30. Never reuse the archived slots or move these allocations. The asset registry, ID counters, token-backed pools and vault index remain in slots 4, 0, 12 and 14 respectively. Historical events remain on chain; they do not represent current balances.
+
+After building `ui/dist`, run `python3 pinkduck.py` from the Tally directory with the Psibase build tools and SDK available. It builds in isolation, runs the group tests and packages the release; it does **not** deploy. Use the `Tally.psi` in `packages/user/target/pinkduck/packages/user/target/wasm32-wasip1/release/packages/` and its adjacent release schemas for **both** services. Submit through the chain's producer approval process, verify the schemas and `routingReady`, then upload the matching `data/tally` plugin and UI. Rebuilding this layout does not reset the ledger a second time.
+
 ## Test
 
 ```bash
 cargo-psibase test   # from packages/user/Tally/service
+node --test group*.test.mjs   # from packages/user/Tally/ui, Node 24+
 ```
 
 `psitest` boots `TestDefault` with the SDK’s `Tokens` package before installing Tally. Use an SDK with the read-only `Tokens.getSharedBal` in this checkout. Older builds can return `database cannot be written in subjective context` when the UI queries pending token fees.
