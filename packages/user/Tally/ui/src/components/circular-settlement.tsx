@@ -142,11 +142,11 @@ export function SettlementSettings({
                 <DialogHeader>
                     <DialogTitle>Circular settlement in {symbol}</DialogTitle>
                     <DialogDescription>
-                        If three people owe each other in a circle, all three
-                        must allow settlement with both others. Tally finds
-                        matches automatically. Any one of you can then clear the
-                        same amount from all three debts. No money moves and
-                        there are no fees.
+                        Tally automatically finds circles of three or more people.
+                        Everyone must allow settlement with the person they owe
+                        and the person who owes them. Anyone in the circle can
+                        then clear the same amount from each debt. No money moves
+                        and there are no fees.
                         <span className="text-foreground mt-2 block font-medium">
                             Allowing this may let people infer other debts.
                         </span>
@@ -300,8 +300,8 @@ export function CircularSettlement({
                         Review circular settlement
                     </DialogTitle>
                     <DialogDescription>
-                        Clearing the same amount from all three debts leaves
-                        your overall balance unchanged. No payments or fees.
+                        Clearing the same amount from each debt in the circle
+                        leaves your overall balance unchanged. No payments or fees.
                     </DialogDescription>
                 </DialogHeader>
                 {valid || settle.isPending ? (

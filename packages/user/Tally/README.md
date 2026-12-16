@@ -61,9 +61,9 @@ There is no separate `net` action for two people. Circular settlement is a separ
 
 If John owes Brandon $12, Brandon owes Mike $5, and Mike owes John $8, settling the circle subtracts $5 from all three debts. That leaves $7, $0 and $3. Everyone owes $5 less and is owed $5 less. No money moves, no fee is charged, and no credit line is required or spent.
 
-- **Consent is off by default.** In **Settings**, choose a currency to set its circular settlement default or review exceptions. On a person’s page, **Credit & permissions → Circular settlement** lets you use the default, always allow or never allow. Each of the three people must allow both others in the same currency.
-- **Discovery is automatic; clearing is not.** When **Accounts** shows a match for the selected currency, choose **Review**, then **Clear [amount]** to sign. The signed-in caller’s `nettingSettings` lists their explicit choices. `settlementOpportunities(assetId)` returns `[]` or the largest eligible reduction as a human decimal `amount` with `assetId`, an opaque `settlement` and `expiresAt` (Unix seconds). Any participant can submit their own 60-second proposal. `settle` rechecks the signer, currency, exact amount, all three balances and all six permissions before changing any balance.
-- **Privacy has limits.** Neither discovery nor review names the other people. Each `cycle_net` history entry names only that pair. Even so, a match or the two changes in your history can let you infer a debt between the others. As with payment routes, the seal does not hide chain state or history from those who can read it.
+- **Consent is off by default.** In **Settings**, choose a currency to set its circular settlement default or review exceptions. On a person’s page, **Credit & permissions → Circular settlement** lets you use the default, always allow or never allow. Circles can have 3–256 participants. Both parties to every debt must allow settlement with each other in that currency.
+- **Discovery is automatic; clearing is not.** When **Accounts** shows a match for the selected currency, choose **Review**, then **Clear [amount]** to sign. The signed-in caller’s `nettingSettings` lists their explicit choices. `settlementOpportunities(assetId)` returns `[]` or the largest eligible reduction as a human decimal `amount` with `assetId`, an opaque `settlement` and `expiresAt` (Unix seconds). Discovery expands at most 256 accounts and checks at most 8,192 pair rows across currencies. If the search exceeds either budget, it reports an error rather than claiming there is no match. Any participant can submit their own 60-second proposal. `settle` rechecks the signer, currency, exact amount, every balance and both permissions on every debt before changing any balance.
+- **Privacy has limits.** Neither discovery nor review names the other people. Each `cycle_net` history entry names only that pair. Even so, a match or the two changes in your history can let you infer relationships in the circle. The padded proposal size can reveal a range of circle lengths. Refresh outstanding proposals after upgrading to the v2 seal. As with payment routes, the seal does not hide chain state or history from those who can read it.
 
 ## Requests
 
@@ -78,7 +78,7 @@ The protocol allows partial fulfillment (`remaining` declines). Poster can `rm_r
 
 Choose **Request** on Accounts or **Requests → New request**. On a person’s page, **Request** fills in their account for you. Creating a request changes no balances.
 
-- **Ask for a payment** creates an invoice. Share it from **Outgoing → Link & QR**. For an incoming invoice, **Pay** opens it on Accounts with its ID. Choose **Review payment**, then **Pay invoice**.
+- **Ask for a payment** creates an invoice. Share it from **Outgoing → Link & QR**. The link and QR code point to `/pay/:id` and contain no amount or payment instructions. Sign in to see the live invoice. **Review payment** refreshes the balance before you confirm. Print the receipt after payment; fully paid invoices are removed and the link cannot recover the receipt.
 - **I already paid** asks the named person to confirm a payment or expense outside Tally (please-book). Choose **Incoming → Review → Confirm** only if you received the payment or had the expense covered. Confirmation updates the balance; it sends no money.
 
 ## Path pay
@@ -92,6 +92,10 @@ Choose **Request** on Accounts or **Requests → New request**. On a person’s 
 - **Asset change** — the previous hop’s **creditor** (middle man) sizes the next hop: with their relay curve for the pair if they posted one, otherwise their creditor-side FX offer. The payer’s claim stays in the from-asset; the middle man takes the to-asset liability. The sender’s offer is ignored.
 - **min_return** — final **amount_out** in the last hop’s asset must be at least this.
 - **Invoice** — `pay_inv(route, max_spend, request_id)` pays exactly the outstanding amount. `max_spend` is the send budget. An exact-out `quotePath` skips routes where FX or relay rounding would overpay, and returns no path if none can deliver exactly. `path_pay` with an invoice ID allows partial payments but rejects overpayments.
+
+`quotePayment` uses the signed-in payer. Pass `amount` as a raw integer string (unlike `quotePath`, which accepts a decimal). Set `exactOut` to target what the recipient gets rather than what you spend. Review shows the quoted totals, the amounts per path and the projected changes to your claims, debt and available credit in the spending currency. This is not a reservation.
+
+Tally prefers one path. If none can fill the payment, it tries 2–4 distinct paths. Paths with the same ordered accounts and currencies count as duplicates even if the amounts or seals differ. Search is bounded and paths cannot share a relay pool, so it may miss a feasible or cheaper split. `pay_split` checks the exact combined input and output and, for invoices, the full live balance. All paths succeed together or none do.
 
 `quotePath` on the query service needs a signed-in caller who is the payer or the payee. It searches a scoped subgraph (lines + reverse claims + clearing + FX), not the full network, and returns the sealed route with amounts in raw units, an expiry, and a hop count. It does not return the hops.
 
@@ -163,7 +167,7 @@ Path pay does **not** rebook. It only uses the middle man’s quote to size the 
 
 A **relay** (`st_relay`) is a constant-product curve between two Tally assets. Both reserves are virtual reserves, not a debt, and one row prices both directions. If the previous hop’s creditor posted a relay for the pair, a path that changes asset there uses the curve. An account cannot post a relay and a creditor-side FX offer for the same pair: the second post is refused until the first is removed. The outgoing IOU still needs forwarding permission and pays any applicable forwarding fee.
 
-**Swapping IOUs.** `quoteSwap(amount, fromAsset, toAsset, maxHops)` prices an exact decimal input for the signed-in user. It compares the best ordinary return path (including FX orders and longer paths) with splits across 2–4 distinct relays for that pair. A split uses one neighbour for both the entire input and the combined return. The pools can belong to that neighbour or their immediate counterparties. Each leg converts once and accounts for its pool fee and any forwarding fees. A split must improve the net return or fill an amount no single path can handle. Transfers and exact-out quotes still use `quotePath`.
+**Swapping IOUs.** `quoteSwap(amount, fromAsset, toAsset, maxHops)` prices an exact decimal input for the signed-in user. It compares the best ordinary return path (including FX orders and longer paths) with splits across 2–4 distinct relays for that pair. A split uses one neighbour for both the entire input and the combined return. The pools can belong to that neighbour or their immediate counterparties. Each leg converts once and accounts for its pool fee and any forwarding fees. A split must improve the net return or fill an amount no single path can handle. Payments to others use `quotePayment`; single-route quotes remain available through `quotePath`.
 
 The result gives raw `amountIn`, `amountOut`, `minReturn`, `expiresAt` and `legs` (one sealed route quote per leg). The UI shows the total and, for a split, the number of pools, not the owners. `iouSwap` checks the totals and submits one `path_pay` per leg in **one transaction**. If any draw no longer fits or its price has changed, none settle.
 
@@ -186,7 +190,7 @@ On chain, quantities are raw integers. The plugin and GraphQL use **human decima
 | Layer | Role |
 |-------|------|
 | **service** | Tables and actions |
-| **r-tally** | GraphQL: caller-scoped lines, obligations, requests and history; public offers, FX and Tally relays; token pools listed to owners and their immediate neighbours; `quotePath` and `quoteSwap` return sealed routes |
+| **r-tally** | GraphQL: caller-scoped lines, obligations, requests and history; public offers, FX and Tally relays; token pools listed to owners and their immediate neighbours; `quotePayment`, `quotePath` and `quoteSwap` return sealed routes |
 | **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `iouSwap`, …) |
 | **ui** | React app on the `tally` subdomain |
 
@@ -206,10 +210,11 @@ The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `
 | `set_forward` | Specific / global path-forward offer (fee, expiry, `allow_unknown`) |
 | `rm_forward` | Remove path-forward offer |
 | `st_netting` | Set or clear a settlement preference (`setNetting` in the plugin; omit account for currency default, `undefined` to inherit) |
-| `settle` | Submit a sealed three-person proposal with its currency and exact reduction |
+| `settle` | Submit a sealed proposal for a circle of three or more people with its currency and exact reduction |
 | `set_claim` / `rm_claim` | Post / remove a buy or sell claim offer; omit debtor for global |
 | `path_pay` | Multi-hop draw (`min_return`; optional `request_id` ticks an invoice) |
 | `pay_inv` | Pay invoice: exact remaining, `max_spend` budget |
+| `pay_split` | Execute 2–4 sealed paths atomically with exact totals and an optional invoice ID |
 | `st_pay_ath` / `run_pay_ath` / `rm_pay_ath` | Repeating payment: create (`max_spend` per period) / run the oldest due period / delete. The route starts and ends in the series asset; hops between may convert. A payee-run must start at the payee, an account the payer knows, or an account that owes the payer |
 | `sell_claim` | Sell a claim into a buyer’s offer |
 | `buy_claim` | Buy a claim from a seller’s offer |

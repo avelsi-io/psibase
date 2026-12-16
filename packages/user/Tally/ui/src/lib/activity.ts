@@ -290,7 +290,7 @@ export function describeEvent(
                 title: you
                     ? `You owe ${other} ${qty(e.amount, sym)} less`
                     : `${other} owes you ${qty(e.amount, sym)} less`,
-                detail: "All three debts fell by the same amount. No money moved.",
+                detail: "All debts in the circle fell by the same amount. No money moved.",
             };
         case "forgive": {
             const title = you

@@ -13,6 +13,9 @@ use crate::pricing::{forward_fee, Hop, Pools, Swap, Terms};
 use crate::route::QuotedHop;
 use crate::split;
 
+mod payment;
+pub use payment::find_payment_split;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineEdge {
     pub creditor: AccountNumber,
@@ -1239,6 +1242,189 @@ mod tests {
         assert_eq!(q.hops[0].account, acct("bob"));
         assert_eq!(q.amount_in, 100);
         assert_eq!(q.amount_out, 100);
+    }
+
+    fn payment(
+        lines: &[LineEdge],
+        routing: &[RoutingEdge],
+        fx: &[FxEdge],
+        amount: u64,
+        asset: u16,
+        exact_out: bool,
+    ) -> Option<Vec<PathQuote>> {
+        find_payment_split(
+            lines,
+            routing,
+            fx,
+            acct("alice"),
+            acct("steve"),
+            amount,
+            1,
+            asset,
+            4,
+            0,
+            exact_out,
+        )
+    }
+
+    #[test]
+    fn payment_split_uneven_in_both_directions() {
+        let mut lines = vec![];
+        let mut routing = vec![];
+        for (via, cap) in [("bob", 40), ("gary", 35), ("tom", 25)] {
+            lines.push(line(via, "alice", 1, 100));
+            lines.push(line("steve", via, 1, cap));
+            routing.push(global_rte(via, 1, 0));
+        }
+        for exact_out in [false, true] {
+            let legs = payment(&lines, &routing, &[], 100, 1, exact_out).unwrap();
+            assert_eq!(legs.len(), 3);
+            for (leg, amount) in legs.iter().zip([40, 35, 25]) {
+                assert_eq!((leg.amount_in, leg.amount_out), (amount, amount));
+            }
+            assert!(payment(&lines, &routing, &[], 101, 1, exact_out).is_none());
+            assert!(payment(&lines, &routing, &[], 40, 1, exact_out).is_none());
+        }
+    }
+
+    #[test]
+    fn payment_split_reserves_fixed_fee_and_prices_percent_per_leg() {
+        let lines = [
+            line("bob", "alice", 1, 90),
+            line("steve", "bob", 1, 90),
+            line("gary", "alice", 1, 60),
+            line("steve", "gary", 1, 60),
+        ];
+        let mut fixed = global_rte("gary", 1, 0);
+        fixed.hop_fee_fixed = 15;
+        let routing = [global_rte("bob", 1, 100_000), fixed];
+        let legs = payment(&lines, &routing, &[], 100, 1, false).unwrap();
+        assert_eq!(legs.iter().map(|q| q.amount_in).sum::<u64>(), 100);
+        for q in legs {
+            assert_eq!(
+                q.amount_out,
+                if q.hops[0].account == acct("bob") {
+                    q.amount_in * 9 / 10
+                } else {
+                    q.amount_in - 15
+                }
+            );
+            assert!(q.amount_out > 0);
+        }
+        let legs = payment(&lines, &routing, &[], 126, 1, true).unwrap();
+        assert_eq!(legs.iter().map(|q| q.amount_in).sum::<u64>(), 150);
+        assert_eq!(legs.iter().map(|q| q.amount_out).sum::<u64>(), 126);
+    }
+
+    #[test]
+    fn payment_split_rounding_can_require_two_non_maximal_legs() {
+        let lines = [
+            line("bob", "alice", 1, 60),
+            line("hub", "bob", 1, 60),
+            line("gary", "alice", 1, 60),
+            line("hub", "gary", 1, 60),
+            line("steve", "hub", 1, 89),
+        ];
+        let routing = [
+            global_rte("bob", 1, 100_000),
+            global_rte("gary", 1, 100_000),
+            global_rte("hub", 1, 0),
+        ];
+        // 60/40 draws 90 on the exit, but 59/41 draws 53 + 36.
+        let legs = payment(&lines, &routing, &[], 100, 1, false).unwrap();
+        assert_eq!(legs.iter().map(|q| q.amount_out).sum::<u64>(), 89);
+
+        let lines = [
+            line("bob", "alice", 1, 10),
+            line("steve", "bob", 2, 20),
+            line("gary", "alice", 1, 10),
+            line("steve", "gary", 2, 30),
+        ];
+        let routing = [global_rte("bob", 2, 0), global_rte("gary", 2, 0)];
+        let fx = [
+            order_fx("bob", 1, 2, 2 * RATE_SCALE, 10),
+            order_fx("gary", 1, 2, 3 * RATE_SCALE, 10),
+        ];
+        // Neither 20 + 25 nor 30 + 15 is attainable; 18 + 27 is.
+        let legs = payment(&lines, &routing, &fx, 45, 2, true).unwrap();
+        assert_eq!(legs.iter().map(|q| q.amount_out).sum::<u64>(), 45);
+    }
+
+    #[test]
+    fn payment_split_shared_closed_exit_only_unwinds_once() {
+        let lines = [
+            line("bob", "alice", 1, 60),
+            line("hub", "bob", 1, 60),
+            line("gary", "alice", 1, 60),
+            line("hub", "gary", 1, 60),
+            line_with_reverse("steve", "hub", 1, 100, 75),
+        ];
+        let mut exit = global_rte("hub", 1, 0);
+        exit.allow_unknown = false;
+        exit.hop_fee_fixed = 5;
+        let routing = [global_rte("bob", 1, 0), global_rte("gary", 1, 0), exit];
+        for (amount, exact_out) in [(85, false), (75, true)] {
+            let legs = payment(&lines, &routing, &[], amount, 1, exact_out).unwrap();
+            assert_eq!(legs.iter().map(|q| q.amount_out).sum::<u64>(), 75);
+            assert!(payment(&lines, &routing, &[], amount + 1, 1, exact_out).is_none());
+        }
+    }
+
+    #[test]
+    fn payment_split_shared_order_uses_gross_input_and_relay_is_exclusive() {
+        let lines = [
+            line("hub", "alice", 1, 100),
+            line("bob", "hub", 2, 60),
+            line("steve", "bob", 2, 60),
+            line("gary", "hub", 2, 60),
+            line("steve", "gary", 2, 60),
+        ];
+        let routing = [
+            global_rte("hub", 2, 0),
+            global_rte("bob", 2, 0),
+            global_rte("gary", 2, 0),
+        ];
+        let fx = [order_fx("hub", 1, 2, RATE_SCALE * 2, 50)];
+        let legs = payment(&lines, &routing, &fx, 100, 2, true).unwrap();
+        assert_eq!(legs.iter().map(|q| q.amount_in).sum::<u64>(), 50);
+        assert!(payment(&lines, &routing, &fx, 51, 2, false).is_none());
+        assert!(payment(&lines, &routing, &fx, 99, 2, true).is_none());
+        let relay = [relay_fx("hub", 1, 2, 1000, 1000)];
+        assert!(payment(&lines, &routing, &relay, 90, 2, false).is_none());
+    }
+
+    #[test]
+    fn payment_split_limits_and_shared_first_draw() {
+        let mut lines = vec![reverse_only("hub", "alice", 1, 49)];
+        let mut routing = vec![global_rte("hub", 1, 0)];
+        for via in ["bob", "gary", "tom", "dan", "eve"] {
+            lines.push(line(via, "hub", 1, 10));
+            lines.push(line("steve", via, 1, 10));
+            routing.push(global_rte(via, 1, 0));
+        }
+        assert_eq!(
+            payment(&lines, &routing, &[], 40, 1, true).unwrap().len(),
+            4
+        );
+        assert!(payment(&lines, &routing, &[], 41, 1, true).is_none());
+        lines[0] = reverse_only("hub", "alice", 1, 34);
+        assert!(payment(&lines, &routing, &[], 35, 1, false).is_none());
+        for (payee, hops) in [("steve", 2), ("alice", 4)] {
+            assert!(find_payment_split(
+                &lines,
+                &routing,
+                &[],
+                acct("alice"),
+                acct(payee),
+                20,
+                1,
+                1,
+                hops,
+                0,
+                false,
+            )
+            .is_none());
+        }
     }
 
     #[test]

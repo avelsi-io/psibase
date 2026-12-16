@@ -178,10 +178,10 @@ For unequal debts, Tally subtracts the smallest balance from each one:
 Each person gives up exactly as much of a claim as they lose in debt. There are no new IOUs, conversions, token transfers or fees. Credit lines are not required. Lower exposure frees up revolving headroom as usual; a depleting budget is neither spent nor refilled.
 
 1. **Choose who can participate.** In **Settings**, choose a currency and set its circular settlement default (initially off). On a person’s page, open **Credit & permissions → Circular settlement** to use the default, always allow or never allow. Exceptions override the default even if you change it later. `st_netting` stores this choice separately from forwarding terms on the same `RoutingPolicy` row. A line or a forwarding offer is not consent.
-2. **Find a match.** For the selected currency, **Accounts** checks `settlementOpportunities` for the signed-in person. Tally looks for someone you owe who in turn owes someone who owes you. It offers only the largest eligible reduction and only if all six permissions are in place. Choose **Review** to see the amount, not the other people’s names or balances. Neither the lookup nor a regular payment clears the circle.
-3. **Clear it.** Choose **Clear [amount]** to sign. Anyone in the circle can sign their own proposal. It expires after 60 seconds and is bound to that account, the currency, the three exact balances and the current routing key epoch. If any balance differs, anyone has opted out, or the signed reduction is not the minimum, nothing changes. Otherwise all three reductions happen together.
+2. **Find a match.** For the selected currency, **Accounts** checks `settlementOpportunities` for the signed-in person. Tally follows debts from you back to you through at least two other people. If finding the largest match would require expanding more than 256 accounts or checking more than 8,192 pair rows, Tally reports an incomplete search instead of saying there is no match. Both parties to each debt must consent. The smallest debt in each circle determines how much can clear; Tally offers the circle with the largest such amount. Choose **Review** to see the amount, not the other people’s names or balances. Neither the lookup nor a regular payment clears the circle.
+3. **Clear it.** Choose **Clear [amount]** to sign. Anyone in the circle can sign their own proposal. It expires after 60 seconds and is bound to that account, the currency, every exact balance and the current routing key epoch. If any balance differs, anyone has opted out, or the signed reduction is not the minimum, nothing changes. Otherwise every debt falls by the same amount in one transaction. Refresh old proposals after upgrading to the v2 settlement seal.
 
-**Privacy:** Your history shows the two debts that changed for you. Each `cycle_net` entry names just one counterparty; the actor is that pair’s debtor, not necessarily the signer. A match or the pattern of changes can still tell you something about the other two people’s relationship. The seal keeps details out of the app and plugin, not out of chain state and history.
+**Privacy:** Your history shows the two debts that changed for you. Each `cycle_net` entry names just one counterparty; the actor is that pair’s debtor, not necessarily the signer. A match or the pattern of changes can still tell you something about relationships in the circle. Power-of-two padding obscures the exact length, but proposal size still reveals a range. The seal keeps details out of the app and plugin, not out of chain state and history.
 
 ### Write-off (`forgive`)
 
@@ -255,6 +255,8 @@ If hop *i*’s asset differs from hop *i−1*, the previous hop’s **creditor**
 
 ### Paying an invoice
 
+Share the link or QR code from **Outgoing → Link & QR**. `/pay/:id` identifies the invoice, not a fixed amount. The signed-in checkout refreshes the outstanding balance before review. Print the receipt on success; the ledger removes a fully paid invoice.
+
 `pay_inv(route, max_spend, request_id)`:
 
 - Remaining on the invoice is the exact **out**.
@@ -265,6 +267,14 @@ If hop *i*’s asset differs from hop *i−1*, the previous hop’s **creditor**
 If rounding skips the amount due, `quotePath` with `exactOut: true` looks for another route rather than overpaying. `path_pay` can also pass a `request_id` for a partial payment. Both actions reject a payment above the live remaining amount.
 
 An invoice fulfill **does not** shrink an existing debt to the payee. The books that change are the hop draws. Fulfill only decreases `remaining` and writes history.
+
+### Reviewing and splitting a payment
+
+`quotePayment` takes a raw integer string: the amount to spend for exact-in, or the amount to deliver for exact-out. It first tries one path, then searches for a combination of 2–4 paths. For example, paths with capacity 40, 35 and 25 can deliver 100 together. Shared credit, reverse claims and FX orders count only once. Paths cannot reuse the same relay pool. The search has a work limit, so it does not guarantee the cheapest split or find every possible combination.
+
+The simulation projects the signed-in payer’s total claims, debt and available credit in the spending currency. It groups draws against the same first counterparty before calculating claims used and new debt. The response uses raw integer strings and does not name intermediaries. It reserves nothing: a balance or offer can change before confirmation.
+
+`pay_split` checks the sealed paths and both totals, executes all draws atomically and records one aggregate payment. A linked invoice must be paid in full at its live remaining amount. If any path fails, no draw or invoice change survives.
 
 ### Finding a path (off-chain)
 
@@ -410,7 +420,7 @@ GraphQL `activity(account, counterparty?, assetId?)` is the pair view when both 
 | Layer | Role |
 |-------|------|
 | **service** (`tally`) | Tables and actions. Source of truth. |
-| **r-tally** | GraphQL: public assets, offers, FX and relays; your own lines, obligations, requests and `activity` (rows you are a party to); `quotePath` and `quoteSwap`. |
+| **r-tally** | GraphQL: public assets, offers, FX and relays; your own lines, obligations, requests and `activity` (rows you are a party to); `quotePayment`, `quotePath` and `quoteSwap`. |
 | **plugin** | WIT `api` for the Supervisor (`setCreditLine`, `pathPay`, `iouSwap`, …). Human decimals in, raw out. |
 | **ui** | React app on the `tally` subdomain. |
 

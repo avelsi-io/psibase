@@ -70,7 +70,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(value: &str) -> Result<Vec<u8>, &'static str> {
-    if value.len() % 2 != 0 || value.len() > 4096 {
+    if value.len() % 2 != 0 {
         return Err(INVALID);
     }
     fn digit(b: u8) -> Result<u8, &'static str> {
@@ -89,21 +89,22 @@ fn hex_decode(value: &str) -> Result<Vec<u8>, &'static str> {
 
 /// A circle is not a payment route. Each account owes the next (last owes
 /// first), and the first is the only account that may submit this proposal.
-/// The query publishes only the minimum, not the three balances.
+/// Each entry binds a debtor to its full outgoing balance, not just the minimum.
 #[derive(psibase::Pack, psibase::Unpack)]
 pub struct Settlement {
-    pub accounts: [AccountNumber; 3],
-    pub balances: [u64; 3],
+    pub debts: Vec<(AccountNumber, u64)>,
     pub asset_id: u16,
     pub expires_at: i64,
 }
 
 impl Settlement {
+    pub const MAX_DEBTS: usize = 256;
+    // Maximum padded plaintext bucket plus nonce and authentication tag, in hex.
+    const MAX_ENCODED: usize = 2 * (8192 + 24 + 16);
     pub(crate) const INVALID: &str = "settlement unavailable; check for a new match";
 
     pub fn amount(&self) -> u64 {
-        let [a, b, c] = self.balances;
-        a.min(b).min(c)
+        self.debts.iter().map(|&(_, owed)| owed).min().unwrap_or(0)
     }
 
     // Domain separation from payment routes, including when a rotation
@@ -113,14 +114,26 @@ impl Settlement {
             return Err(Self::INVALID);
         }
         let mut mac = <HmacSha as Mac>::new_from_slice(&key.secret).map_err(|_| Self::INVALID)?;
-        mac.update(b"psibase:tally:settlement:v1\0");
+        mac.update(b"psibase:tally:settlement:v2\0");
         mac.update(&key.epoch.to_le_bytes());
         Ok(XChaCha20Poly1305::new(&mac.finalize().into_bytes()))
     }
 
     pub fn seal(&self, key: &RouteKey, nonce: &[u8; 24]) -> Result<String, &'static str> {
+        if !(3..=Self::MAX_DEBTS).contains(&self.debts.len()) {
+            return Err(Self::INVALID);
+        }
+        // Bucket lengths rather than disclosing the exact number of debts.
+        let mut plain = self.packed();
+        plain.push(1);
+        let size = plain
+            .len()
+            .max(256)
+            .checked_next_power_of_two()
+            .ok_or(Self::INVALID)?;
+        plain.resize(size, 0);
         let sealed = Self::cipher(key)?
-            .encrypt(XNonce::from_slice(nonce), self.packed().as_slice())
+            .encrypt(XNonce::from_slice(nonce), plain.as_slice())
             .map_err(|_| Self::INVALID)?;
         let mut blob = nonce.to_vec();
         blob.extend_from_slice(&sealed);
@@ -128,13 +141,24 @@ impl Settlement {
     }
 
     pub(crate) fn open(key: &RouteKey, encoded: &str, now: i64) -> Result<Self, &'static str> {
+        if encoded.len() > Self::MAX_ENCODED {
+            return Err(Self::INVALID);
+        }
         let blob = hex_decode(encoded).map_err(|_| Self::INVALID)?;
         let (nonce, sealed) = blob.split_at_checked(24).ok_or(Self::INVALID)?;
         let plain = Self::cipher(key)?
             .decrypt(XNonce::from_slice(nonce), sealed)
             .map_err(|_| Self::INVALID)?;
-        let proposal = Self::unpacked(&plain).map_err(|_| Self::INVALID)?;
-        if !(now..=now.saturating_add(QUOTE_TTL)).contains(&proposal.expires_at) {
+        let end = plain.iter().rposition(|&b| b != 0).ok_or(Self::INVALID)?;
+        if plain[end] != 1 {
+            return Err(Self::INVALID);
+        }
+        let proposal = Self::unpacked(&plain[..end]).map_err(|_| Self::INVALID)?;
+        let mut seen = std::collections::BTreeSet::new();
+        if !(now..=now.saturating_add(QUOTE_TTL)).contains(&proposal.expires_at)
+            || !(3..=Self::MAX_DEBTS).contains(&proposal.debts.len())
+            || proposal.debts.iter().any(|(a, _)| !seen.insert(a.value))
+        {
             return Err(Self::INVALID);
         }
         Ok(proposal)
@@ -264,10 +288,10 @@ pub fn seal(
 }
 
 fn decode(encoded: &str) -> Result<(Vec<u8>, RouteTerms), &'static str> {
-    let blob = hex_decode(encoded)?;
-    if blob.len() != 53 + 24 + SLOTS * SEALED + 32 {
+    if encoded.len() != 2 * (53 + 24 + SLOTS * SEALED + 32) {
         return Err(INVALID);
     }
+    let blob = hex_decode(encoded)?;
     let terms = parse_context(&blob[..53])?;
     Ok((blob, terms))
 }

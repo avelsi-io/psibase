@@ -19,7 +19,7 @@ export const router = createBrowserRouter([
         element: <Layout />,
         children: [
             { index: true, element: <Navigate to="/accounts" replace /> },
-            { path: "accounts", element: withGate(<AccountsPage />) },
+            { path: "accounts", element: <AccountsPage /> },
             {
                 path: "swap",
                 lazy: async () => {
@@ -59,6 +59,13 @@ export const router = createBrowserRouter([
                 lazy: async () => {
                     const { InvitePage } = await import("@/pages/invite");
                     return { element: <InvitePage /> };
+                },
+            },
+            {
+                path: "pay/:id?",
+                lazy: async () => {
+                    const { PayPage } = await import("@/pages/pay");
+                    return { element: withGate(<PayPage />) };
                 },
             },
             {

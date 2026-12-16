@@ -563,6 +563,151 @@ type SwapQuote = Omit<PathQuote, "route" | "hopCount"> & {
     legs: PathQuote[];
 };
 
+export type PaymentSimulation = {
+    claimsBefore: string;
+    claimsAfter: string;
+    debtBefore: string;
+    debtAfter: string;
+    availableBefore: string;
+    availableAfter: string;
+    unwound: string;
+    newDebt: string;
+};
+
+export type PaymentQuote = SwapQuote & { simulation: PaymentSimulation };
+
+function unsignedRaw(value: string) {
+    return typeof value === "string" && /^(0|[1-9]\d*)$/.test(value);
+}
+
+function validSimulation(s: PaymentSimulation) {
+    return (
+        s &&
+        [
+            s.claimsBefore,
+            s.claimsAfter,
+            s.debtBefore,
+            s.debtAfter,
+            s.availableBefore,
+            s.availableAfter,
+            s.unwound,
+            s.newDebt,
+        ].every(unsignedRaw)
+    );
+}
+
+function checkedPaymentExpiry(q: PaymentQuote) {
+    const invalid = new Error("Invalid payment quote. Try again.");
+    if (!Array.isArray(q?.legs) || q.legs.length < 1 || q.legs.length > 4)
+        throw invalid;
+
+    const routes = new Set<string>();
+    let totalIn = 0n;
+    let totalOut = 0n;
+    let minimum = 0n;
+    for (const part of [q, ...q.legs]) {
+        if (
+            !part ||
+            !Number.isSafeInteger(part.expiresAt) ||
+            ![part.amountIn, part.amountOut, part.minReturn].every(
+                (v) => unsignedRaw(v) && v !== "0" && BigInt(v) < 1n << 64n,
+            ) ||
+            BigInt(part.minReturn) > BigInt(part.amountOut)
+        )
+            throw invalid;
+    }
+    for (const leg of q.legs) {
+        if (
+            typeof leg.route !== "string" ||
+            !leg.route.trim() ||
+            routes.has(leg.route) ||
+            !Number.isSafeInteger(leg.hopCount) ||
+            leg.hopCount < 1
+        )
+            throw invalid;
+        routes.add(leg.route);
+        totalIn += BigInt(leg.amountIn);
+        totalOut += BigInt(leg.amountOut);
+        minimum += BigInt(leg.minReturn);
+    }
+    if (
+        totalIn !== BigInt(q.amountIn) ||
+        totalOut !== BigInt(q.amountOut) ||
+        minimum !== BigInt(q.minReturn)
+    )
+        throw invalid;
+    const expiresAt = Math.min(q.expiresAt, ...q.legs.map((l) => l.expiresAt));
+    if (expiresAt * 1000 <= Date.now())
+        throw new Error("Payment quote expired.");
+    return expiresAt;
+}
+
+/** The signed-in payer is implicit. Only sealed routes and payer totals leave the service. */
+export function useQuotePayment() {
+    return useMutation({
+        mutationFn: async (p: {
+            to: string;
+            /** Raw spend units, or raw receive units for exact-out. */
+            amount: string;
+            fromAsset: number;
+            toAsset: number;
+            maxHops?: number;
+            exactOut?: boolean;
+        }): Promise<PaymentQuote> => {
+            const exactOut = p.exactOut === true;
+            const { quotePayment: q } = await quoteGraphql<{
+                quotePayment: PaymentQuote;
+            }>(
+                tallyAuthorized.authorized.graphql,
+                `{ quotePayment(to: ${JSON.stringify(p.to)}, amount: ${JSON.stringify(p.amount)}, fromAsset: ${p.fromAsset}, toAsset: ${p.toAsset}, ${p.maxHops === undefined ? "" : `maxHops: ${p.maxHops}, `}exactOut: ${exactOut}) {
+                    amountIn amountOut minReturn expiresAt
+                    legs { route amountIn amountOut minReturn expiresAt hopCount }
+                    simulation {
+                        claimsBefore claimsAfter debtBefore debtAfter
+                        availableBefore availableAfter unwound newDebt
+                    }
+                } }`,
+            );
+            const expiresAt = checkedPaymentExpiry(q);
+            if ((exactOut ? q.amountOut : q.amountIn) !== p.amount) {
+                throw new Error("Invalid payment quote. Try again.");
+            }
+            if (!validSimulation(q.simulation)) {
+                throw new Error("Invalid payment simulation. Try again.");
+            }
+            return { ...q, expiresAt };
+        },
+    });
+}
+
+export function usePaySplit() {
+    const invalidate = useInvalidateTally();
+    return useMutation({
+        mutationFn: ({
+            quote,
+            requestId,
+        }: {
+            quote: PaymentQuote;
+            requestId?: number;
+        }) => {
+            checkedPaymentExpiry(quote);
+            if (quote.legs.length < 2)
+                throw new Error("Expected a split payment.");
+            return tallyCall("paySplit", [
+                quote.legs.map((leg) => leg.route),
+                quote.amountIn,
+                quote.amountOut,
+                requestId,
+            ]);
+        },
+        onSuccess: (_, { requestId }) => {
+            invalidate();
+            toast.success(requestId ? "Invoice paid" : "Payment sent");
+        },
+        onError: (e: Error) => toast.error(tallyErrorMessage(e.message)),
+    });
+}
+
 function validSwapQuote(q: SwapQuote, expectedIn: bigint, maxHops: number) {
     if (!Array.isArray(q?.legs) || q.legs.length < 1 || q.legs.length > 4) {
         return false;

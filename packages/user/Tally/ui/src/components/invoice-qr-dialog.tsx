@@ -1,7 +1,8 @@
-import { Copy, QrCode } from "lucide-react";
+import { Copy, QrCode, Share2 } from "lucide-react";
 import { QRCodeSVG } from "@/components/lazy-qr";
 
 import { displayAmount } from "@/lib/amount";
+import { isNamedAccount } from "@/lib/contacts";
 import type { PayRequest } from "@/lib/graphql";
 import { invoicePayUrl } from "@/lib/invoice-url";
 
@@ -34,15 +35,22 @@ export function InvoiceQrDialog({
     const url = request ? invoicePayUrl(request) : "";
 
     const onCopy = async () => {
-        if (!url) {
-            toast("No invoice link.");
-            return;
-        }
-        if ("clipboard" in navigator) {
+        try {
             await navigator.clipboard.writeText(url);
-            toast("Copied to clipboard.");
-        } else {
-            toast("Copying failed, not in a secure context.");
+            toast.success("Invoice link copied.");
+        } catch {
+            toast.error(
+                "Could not copy. Select the link and copy it manually.",
+            );
+        }
+    };
+
+    const onShare = async () => {
+        try {
+            await navigator.share({ title: "Tally invoice", url });
+        } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") return;
+            toast.error("Could not share. Copy the invoice link instead.");
         }
     };
 
@@ -57,14 +65,13 @@ export function InvoiceQrDialog({
                     <DialogDescription>
                         {request ? (
                             <>
-                                Show this code so anyone with a path to you can
-                                pay{" "}
+                                {isNamedAccount(request.counterparty)
+                                    ? `Share with ${request.counterparty} to pay`
+                                    : "Anyone signed in with this link can review and pay"}{" "}
                                 <span className="text-foreground font-medium">
                                     {displayAmount(request.remaining)} {symbol}
                                 </span>
-                                {request.memo
-                                    ? ` · ${request.memo}`
-                                    : ""}.
+                                {request.memo ? ` · ${request.memo}` : ""}.
                             </>
                         ) : (
                             "Select an invoice to share."
@@ -83,12 +90,18 @@ export function InvoiceQrDialog({
                         </div>
                         <div className="flex w-full items-center space-x-2">
                             <div className="grid flex-1 gap-2">
-                                <Label htmlFor="invoice-link" className="sr-only">
+                                <Label
+                                    htmlFor="invoice-link"
+                                    className="sr-only"
+                                >
                                     Link
                                 </Label>
                                 <Input
                                     id="invoice-link"
                                     value={url}
+                                    onFocus={(event) =>
+                                        event.currentTarget.select()
+                                    }
                                     readOnly
                                 />
                             </div>
@@ -105,6 +118,12 @@ export function InvoiceQrDialog({
                     </div>
                 ) : null}
                 <DialogFooter>
+                    {url && typeof navigator.share === "function" && (
+                        <Button type="button" onClick={onShare}>
+                            <Share2 className="size-4" />
+                            Share link
+                        </Button>
+                    )}
                     <Button
                         type="button"
                         variant="secondary"

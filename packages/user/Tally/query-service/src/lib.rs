@@ -8,7 +8,7 @@ mod service {
     use serde_aux::field_attributes::deserialize_number_from_string;
     use std::collections::HashSet;
     use tally::math::{try_swap_in, try_swap_out};
-    use tally::path_find::{FxEdge, FxPricing, LineEdge, OutputTarget, RoutingEdge};
+    use tally::path_find::{FxEdge, FxPricing, LineEdge, OutputTarget, PathQuote, RoutingEdge};
     use tally::route::{Settlement, QUOTE_TTL};
     use tally::split;
     use tally::tables::{
@@ -236,26 +236,12 @@ mod service {
         toAsset: Option<u16>,
         max_hops: u8,
     ) -> Result<RouteQuote> {
-        let RoutingGraph {
-            mut lines,
-            routing,
-            fx,
-            now,
-        } = build_path_graph(&[from, to], max_hops);
-        // A payee quoting for the payer routes a payment she did not
-        // choose, and the chain limits where that route may start.
+        let mut graph = build_path_graph(&[from, to], max_hops);
         let for_payer = user != from;
         if for_payer {
-            limit_first_hops_to_payer_consent(&mut lines, from, to);
+            limit_first_hops_to_payer_consent(&mut graph.lines, from, to);
         }
-        let found = match amount {
-            RouteAmount::Receive(target) => tally::path_find::find_tally_path_exact_out(
-                &lines, &routing, &fx, from, to, target, fromAsset, toAsset, max_hops, now,
-            ),
-            RouteAmount::Send(raw) => tally::path_find::find_tally_path(
-                &lines, &routing, &fx, from, to, raw, fromAsset, toAsset, max_hops, now,
-            ),
-        };
+        let found = graph.single(from, to, amount, fromAsset, toAsset, max_hops);
         let Some(quote) = found else {
             return Err(async_graphql::Error::new(if for_payer {
                 "no path the payer has agreed to: it must start at the payee, an account the payer has a line to or owes, or an account that owes the payer"
@@ -267,22 +253,23 @@ mod service {
             RouteAmount::Send(_) => quote.amount_out,
             RouteAmount::Receive(target) => target.minimum(),
         };
-        seal_quote(&quote, from, to, fromAsset, min_return, now)
+        seal_quote(&quote, from, to, fromAsset, min_return, graph.now)
     }
 
     /// Every row with `account` on either side.
     fn pairs_involving(account: AccountNumber) -> Vec<Pair> {
+        pairs_up_to(account, usize::MAX)
+    }
+
+    fn pairs_up_to(account: AccountNumber, limit: usize) -> Vec<Pair> {
         let table = PairTable::with_service(tally::SERVICE);
-        let mut rows: Vec<Pair> = table
+        let span = (account, FIRST_ACCOUNT, 0)..=(account, LAST_ACCOUNT, u16::MAX);
+        table
             .get_index_pk()
-            .range((account, FIRST_ACCOUNT, 0)..=(account, LAST_ACCOUNT, u16::MAX))
-            .collect();
-        rows.extend(
-            table
-                .get_index_by_high()
-                .range((account, FIRST_ACCOUNT, 0)..=(account, LAST_ACCOUNT, u16::MAX)),
-        );
-        rows
+            .range(span.clone())
+            .chain(table.get_index_by_high().range(span))
+            .take(limit)
+            .collect()
     }
 
     #[derive(SimpleObject)]
@@ -323,60 +310,89 @@ mod service {
         expiresAt: i64,
     }
 
-    /// Only look up the missing edge between two consenting neighbours of
-    /// the caller. Each caller-side balance bounds the possible reduction.
-    fn best_settlement(account: AccountNumber, asset_id: u16) -> Option<Settlement> {
-        let mut creditors = Vec::new();
-        let mut debtors = Vec::new();
-        for row in pairs_involving(account) {
-            if row.asset_id != asset_id {
-                continue;
-            }
-            let Some((creditor, debtor, owed)) = pair_owed(&row) else {
-                continue;
-            };
-            let (peer, side) = if debtor == account {
-                (creditor, &mut creditors)
-            } else {
-                (debtor, &mut debtors)
-            };
-            if RoutingPolicy::can_net(account, peer, asset_id) {
-                side.push((peer, owed));
-            }
+    /// Widest path from the caller back to a distinct logical copy of itself.
+    /// A pair has only one net debt direction, so a return takes at least three edges.
+    fn best_settlement(account: AccountNumber, asset_id: u16) -> Result<Option<Settlement>> {
+        use std::cmp::Reverse;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        // Count rows across both indexes before filtering by asset. One extra
+        // row distinguishes an exhausted budget from a complete search.
+        let mut accounts_left = Settlement::MAX_DEBTS;
+        let mut rows_left = 8_192usize;
+        let mut expand = |account| -> Result<Vec<Pair>> {
+            let limit = || async_graphql::Error::new("settlement search limit reached");
+            accounts_left = accounts_left.checked_sub(1).ok_or_else(limit)?;
+            let rows = pairs_up_to(account, rows_left + 1);
+            rows_left = rows_left.checked_sub(rows.len()).ok_or_else(limit)?;
+            Ok(rows)
+        };
+        let first = expand(account)?;
+        if !first.iter().any(|row| {
+            row.asset_id == asset_id
+                && pair_owed(row).is_some_and(|(creditor, debtor, _)| {
+                    creditor == account && RoutingPolicy::can_net(debtor, account, asset_id)
+                })
+        }) {
+            return Ok(None);
         }
-        if creditors.is_empty() || debtors.is_empty() {
-            return None;
-        }
-        creditors.sort_by_key(|&(_, owed)| std::cmp::Reverse(owed));
-        debtors.sort_by_key(|&(_, owed)| std::cmp::Reverse(owed));
-        let expires_at = now_seconds() + QUOTE_TTL;
-        let mut best = None;
-        let mut largest = 0;
-        for (creditor, outgoing) in creditors {
-            if outgoing <= largest {
-                break;
-            }
-            for &(debtor, incoming) in &debtors {
-                if outgoing.min(incoming) <= largest {
-                    break;
-                }
-                // The caller owes `creditor`, who must owe `debtor`, who
-                // owes the caller. The reverse middle debt cannot cancel.
-                let middle = Pair::exposure(debtor, creditor, asset_id).value;
-                if middle <= largest || !RoutingPolicy::can_net(creditor, debtor, asset_id) {
+
+        // One frontier entry per account. Widths can only decrease along a path,
+        // so a popped account is final. Lower account numbers break width ties.
+        let mut frontier = BTreeSet::new();
+        let mut best = BTreeMap::<u64, (u64, AccountNumber, u64)>::new();
+        let mut rows = first;
+        let mut current = account;
+        let mut width = u64::MAX;
+        loop {
+            for row in rows {
+                if row.asset_id != asset_id {
                     continue;
                 }
-                let circle = Settlement {
-                    accounts: [account, creditor, debtor],
-                    balances: [outgoing, middle, incoming],
-                    asset_id,
-                    expires_at,
+                let Some((creditor, debtor, owed)) = pair_owed(&row) else {
+                    continue;
                 };
-                largest = circle.amount();
-                best = Some(circle);
+                if debtor != current || creditor == GLOBAL || creditor == debtor {
+                    continue;
+                }
+                let candidate = width.min(owed);
+                let id = creditor.value;
+                let previous = best.get(&id).map_or(0, |entry| entry.0);
+                if candidate <= previous || !RoutingPolicy::can_net(debtor, creditor, asset_id) {
+                    continue;
+                }
+                frontier.remove(&(previous, Reverse(id)));
+                frontier.insert((candidate, Reverse(id)));
+                best.insert(id, (candidate, debtor, owed));
             }
+            let Some((next_width, Reverse(id))) = frontier.pop_last() else {
+                return Ok(None);
+            };
+            current = AccountNumber::new(id);
+            if current == account {
+                break;
+            }
+            width = next_width;
+            rows = expand(current)?;
         }
-        best
+
+        // Only the winning path needs materializing. Record full balances for
+        // stale-quote checks, including the closing edge back to the caller.
+        let mut debts = Vec::new();
+        loop {
+            let (_, debtor, owed) = best.remove(&current.value).expect("settlement predecessor");
+            debts.push((debtor, owed));
+            if debtor == account {
+                break;
+            }
+            current = debtor;
+        }
+        debts.reverse();
+        Ok(Some(Settlement {
+            debts,
+            asset_id,
+            expires_at: now_seconds() + QUOTE_TTL,
+        }))
     }
 
     #[derive(SimpleObject)]
@@ -726,6 +742,45 @@ mod service {
         now: i64,
     }
 
+    impl RoutingGraph {
+        fn single(
+            &self,
+            from: AccountNumber,
+            to: AccountNumber,
+            amount: RouteAmount,
+            from_asset: u16,
+            to_asset: Option<u16>,
+            max_hops: u8,
+        ) -> Option<PathQuote> {
+            match amount {
+                RouteAmount::Receive(target) => tally::path_find::find_tally_path_exact_out(
+                    &self.lines,
+                    &self.routing,
+                    &self.fx,
+                    from,
+                    to,
+                    target,
+                    from_asset,
+                    to_asset,
+                    max_hops,
+                    self.now,
+                ),
+                RouteAmount::Send(raw) => tally::path_find::find_tally_path(
+                    &self.lines,
+                    &self.routing,
+                    &self.fx,
+                    from,
+                    to,
+                    raw,
+                    from_asset,
+                    to_asset,
+                    max_hops,
+                    self.now,
+                ),
+            }
+        }
+    }
+
     /// History row from `history.tally.activity` (amounts already human decimals).
     #[derive(Deserialize, SimpleObject)]
     struct ActivityEvent {
@@ -1044,13 +1099,13 @@ mod service {
                 .collect())
         }
 
-        /// Largest permitted three-person cancellation for the caller, if any.
+        /// Largest permitted circular cancellation for the caller, if any.
         /// The other participants and individual balances stay inside the seal.
         async fn settlementOpportunities(
             &self,
             assetId: u16,
         ) -> Result<Vec<SettlementOpportunity>> {
-            let Some(circle) = best_settlement(self.user()?, assetId) else {
+            let Some(circle) = best_settlement(self.user()?, assetId)? else {
                 return Ok(Vec::new());
             };
             let settlement = circle
@@ -1275,6 +1330,84 @@ mod service {
                 RouteAmount::Send(amount_raw)
             };
             seal_route(user, from, to, amount, fromAsset, toAsset, max_hops)
+        }
+
+        /// Private transfer preview. Amount is raw input, or raw destination
+        /// units when exactOut. Only the signed-in payer can simulate their book.
+        async fn quotePayment(
+            &self,
+            to: AccountNumber,
+            amount: String,
+            fromAsset: u16,
+            toAsset: u16,
+            maxHops: Option<u8>,
+            exactOut: Option<bool>,
+        ) -> Result<PaymentQuote> {
+            let payer = self.user()?;
+            if payer == to {
+                return Err(async_graphql::Error::new(
+                    "from and to are the same account",
+                ));
+            }
+            let raw = amount
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    async_graphql::Error::new("amount must be a positive raw integer")
+                })?;
+            let exact = exactOut.unwrap_or(false);
+            let target = if exact {
+                RouteAmount::Receive(OutputTarget::Exact(raw))
+            } else {
+                RouteAmount::Send(raw)
+            };
+            let depth = maxHops.unwrap_or(6).clamp(1, 12);
+            let graph = build_path_graph(&[payer, to], depth);
+            let paths = match graph.single(payer, to, target, fromAsset, Some(toAsset), depth) {
+                Some(path) => vec![path],
+                None => tally::path_find::find_payment_split(
+                    &graph.lines,
+                    &graph.routing,
+                    &graph.fx,
+                    payer,
+                    to,
+                    raw,
+                    fromAsset,
+                    toAsset,
+                    depth,
+                    graph.now,
+                    exact,
+                )
+                .ok_or_else(|| async_graphql::Error::new("no path or split payment available"))?,
+            };
+            let mut amount_in = 0u64;
+            let mut amount_out = 0u64;
+            let mut legs = Vec::with_capacity(paths.len());
+            for path in &paths {
+                amount_in = amount_in
+                    .checked_add(path.amount_in)
+                    .ok_or_else(|| async_graphql::Error::new("payment input overflow"))?;
+                amount_out = amount_out
+                    .checked_add(path.amount_out)
+                    .ok_or_else(|| async_graphql::Error::new("payment output overflow"))?;
+                legs.push(seal_quote(
+                    path,
+                    payer,
+                    to,
+                    fromAsset,
+                    path.amount_out,
+                    graph.now,
+                )?);
+            }
+            Ok(PaymentQuote {
+                amountIn: amount_in.to_string(),
+                amountOut: amount_out.to_string(),
+                minReturn: amount_out.to_string(),
+                expiresAt: graph.now + QUOTE_TTL,
+                legs,
+                simulation: simulate_payment(payer, fromAsset, &paths, amount_in)?,
+            })
         }
 
         /// Sell an exact decimal amount of one IOU for another as the signed-in
@@ -1714,6 +1847,75 @@ mod service {
                 .after(after)
                 .query()
         }
+    }
+
+    #[derive(SimpleObject)]
+    struct PaymentQuote {
+        amountIn: String,
+        amountOut: String,
+        minReturn: String,
+        expiresAt: i64,
+        legs: Vec<RouteQuote>,
+        simulation: PaymentSimulation,
+    }
+
+    /// Payer-wide raw spend-asset totals, without identifying first hops.
+    #[derive(SimpleObject)]
+    struct PaymentSimulation {
+        claimsBefore: String,
+        claimsAfter: String,
+        debtBefore: String,
+        debtAfter: String,
+        availableBefore: String,
+        availableAfter: String,
+        unwound: String,
+        newDebt: String,
+    }
+
+    fn simulate_payment(
+        payer: AccountNumber,
+        asset: u16,
+        paths: &[PathQuote],
+        send: u64,
+    ) -> Result<PaymentSimulation> {
+        // The sender cannot recur inside a payment. Group first draws so a
+        // shared reverse claim is only unwound once across all legs.
+        let mut draws = std::collections::HashMap::<AccountNumber, u64>::new();
+        for path in paths {
+            let first = &path.hops[0];
+            *draws.entry(first.account).or_default() += first.amount;
+        }
+        let (mut claims, mut debt, mut available, mut unwound) = (0u128, 0u128, 0u128, 0u128);
+        for row in pairs_involving(payer)
+            .iter()
+            .filter(|r| r.asset_id == asset)
+        {
+            let conn = Connection::from_pair(row, payer);
+            let reverse = conn.reverse().value;
+            claims += u128::from(reverse);
+            debt += u128::from(conn.forward().value);
+            available += u128::from(reverse) + u128::from(conn.line_headroom());
+            if let Some(draw) = draws.remove(&conn.creditor) {
+                if draw > conn.capacity() {
+                    return Err(async_graphql::Error::new("insufficient payment capacity"));
+                }
+                unwound += u128::from(draw.min(reverse));
+            }
+        }
+        if !draws.is_empty() {
+            return Err(async_graphql::Error::new("no path"));
+        }
+        let new_debt = u128::from(send) - unwound;
+        Ok(PaymentSimulation {
+            claimsBefore: claims.to_string(),
+            claimsAfter: (claims - unwound).to_string(),
+            debtBefore: debt.to_string(),
+            debtAfter: (debt + new_debt).to_string(),
+            availableBefore: available.to_string(),
+            availableAfter: (available - u128::from(send)).to_string(),
+            unwound: unwound.to_string(),
+            newDebt: new_debt.to_string(),
+        })
     }
 
     /// Aggregate raw amounts and the independently sealed routes to submit together.

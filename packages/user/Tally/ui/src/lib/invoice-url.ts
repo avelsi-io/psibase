@@ -1,21 +1,15 @@
-import { displayAmount } from "@/lib/amount";
 import type { PayRequest } from "@/lib/graphql";
 
-export function invoicePaySearch(r: PayRequest): URLSearchParams {
-    const asset = String(r.assetId);
-    return new URLSearchParams({
-        request: String(r.id),
-        payee: r.poster,
-        fromAsset: asset,
-        toAsset: asset,
-        amount: displayAmount(r.remaining),
-    });
+export function parseInvoiceId(value?: string): number | null {
+    if (!value || !/^[1-9]\d{0,9}$/.test(value)) return null;
+    const id = Number(value);
+    return id <= 0xffffffff ? id : null;
 }
 
-/** Absolute Transfer URL a payer can open (or scan) to pay this invoice. */
+export function invoicePayPath(id: number): string {
+    return `/pay/${id}`;
+}
+
 export function invoicePayUrl(r: PayRequest): string {
-    return new URL(
-        `/accounts?${invoicePaySearch(r).toString()}`,
-        window.location.origin,
-    ).href;
+    return new URL(invoicePayPath(r.id), window.location.origin).href;
 }

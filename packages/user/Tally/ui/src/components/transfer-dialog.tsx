@@ -13,18 +13,22 @@ import {
 import { AccountSuggestions } from "@/components/account-suggestions";
 import { AmountRow } from "@/components/amount-row";
 import { defaultAssetId } from "@/components/asset-select";
-import { BalancePreview } from "@/components/balance-preview";
+
 import { TransferQrDialog } from "@/components/transfer-qr-dialog";
 
 import { useAssetMap } from "@/hooks/use-assets";
 import { useTallyContacts } from "@/hooks/use-tally-contacts";
 import {
     type PathQuote,
+    type PaymentQuote,
+    type PaymentSimulation,
     usePathPay,
     usePayInvoice,
+    usePaySplit,
     useQuotePath,
+    useQuotePayment,
 } from "@/hooks/use-tally-mutations";
-import { amountPlaceholder, formatRawAmount } from "@/lib/amount";
+import { amountPlaceholder, formatRawAmount, humanToRaw } from "@/lib/amount";
 import { amountFieldValidator } from "@/lib/form";
 import {
     type TransferPrefill,
@@ -40,8 +44,10 @@ import { toast } from "@shared/shadcn/ui/sonner";
 /** Which amount the user typed last. The other one is filled in from the quote. */
 type Side = "send" | "receive";
 
+type TransferQuote = PaymentQuote | PathQuote;
+
 type QuoteResult =
-    | { key: string; quote: PathQuote }
+    | { key: string; quote: TransferQuote }
     | { key: string; error: string };
 
 export type { TransferPrefill } from "@/lib/transfer-url";
@@ -51,7 +57,17 @@ const QUOTE_STALE =
     "The payment details changed. Review the new quote before sending.";
 
 function quoteError(message: string, invoice: boolean): string {
-    if (/no (path|route)\b/i.test(message)) {
+    if (/expired|stale/i.test(message)) {
+        return "This quote expired. Retry to get a new quote before paying.";
+    }
+    if (/invalid payment (quote|simulation)/i.test(message)) {
+        return "Tally couldn’t verify the payment totals or balance changes. Retry for a new quote.";
+    }
+    if (
+        /no (payment )?(paths?|routes?|split)\b|capacity|insufficient|credit line|liquidity/i.test(
+            message,
+        )
+    ) {
         return invoice
             ? "Tally couldn’t find a way to pay this invoice. Check your available credit or try again later."
             : "Tally couldn’t find a way to send this amount. Check the account, try a smaller amount or change the currency.";
@@ -64,7 +80,11 @@ function quoteError(message: string, invoice: boolean): string {
     if (/routing key/i.test(message)) {
         return "Payments are unavailable right now. Try again later.";
     }
-    if (/sign in/i.test(message)) return "Sign in again to get a quote.";
+    if (/sign in|signed in|unauthorized/i.test(message))
+        return "Sign in again to get a quote.";
+    if (/asset|currency/i.test(message)) {
+        return "Tally couldn’t quote these currencies. Check the selected currencies and try again.";
+    }
     if (/amount|decimal/i.test(message)) {
         return invoice
             ? "Tally couldn’t use this invoice amount. Ask for an updated invoice link."
@@ -89,14 +109,73 @@ function QuoteRow({ label, value }: { label: string; value: string }) {
     );
 }
 
+function SimulationPreview({
+    simulation: s,
+    precision,
+    symbol,
+}: {
+    simulation: PaymentSimulation;
+    precision: number;
+    symbol: string;
+}) {
+    const format = (raw: string) => formatRawAmount(raw, precision);
+    const rows = [
+        ["Claims held", s.claimsBefore, s.claimsAfter],
+        ["Debt", s.debtBefore, s.debtAfter],
+        ["Available capacity", s.availableBefore, s.availableAfter],
+    ];
+    return (
+        <section className="min-w-0 space-y-2 text-sm">
+            <table className="w-full table-fixed text-right tabular-nums [overflow-wrap:anywhere]">
+                <caption className="pb-2 text-left font-medium">
+                    Your projected balances in {symbol}
+                </caption>
+                <thead className="text-muted-foreground">
+                    <tr>
+                        <th scope="col" className="text-left">
+                            Balance
+                        </th>
+                        <th scope="col">Before</th>
+                        <th scope="col">After</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {rows.map(([label, before, after]) => (
+                        <tr key={label} className="border-t">
+                            <th
+                                scope="row"
+                                className="py-1 text-left font-normal"
+                            >
+                                {label}
+                            </th>
+                            <td>{format(before)}</td>
+                            <td className="font-medium">{format(after)}</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+            <p className="[overflow-wrap:anywhere]">
+                Claims used: {format(s.unwound)} {symbol}. New debt:{" "}
+                {format(s.newDebt)} {symbol}.
+            </p>
+            <p className="text-muted-foreground">
+                Available capacity includes claims you can draw on. These totals
+                cover all your {symbol} positions. Intermediaries stay private.
+            </p>
+        </section>
+    );
+}
+
 export function TransferDialog({
     open,
     onOpenChange,
+    onPaid,
     prefill,
     defaultAsset,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    onPaid?: () => void;
     prefill?: TransferPrefill | null;
     /** Accounts passes the selected currency. That locks the send currency. */
     defaultAsset?: number;
@@ -111,8 +190,11 @@ export function TransferDialog({
     } = useAssetMap();
     const pathPay = usePathPay();
     const payInvoice = usePayInvoice();
+    const paySplit = usePaySplit();
     const { mutate: quotePath } = useQuotePath();
-    const paying = pathPay.isPending || payInvoice.isPending;
+    const { mutate: quotePayment } = useQuotePayment();
+    const paying =
+        pathPay.isPending || payInvoice.isPending || paySplit.isPending;
     const payeeId = useId();
 
     const requestId = prefill?.requestId ?? 0;
@@ -168,7 +250,7 @@ export function TransferDialog({
     const [toAsset, setToAsset] = useState<number | undefined>();
     const [edited, setEdited] = useState<Side>("receive");
     const [result, setResult] = useState<QuoteResult | null>(null);
-    const [review, setReview] = useState<PathQuote | null>(null);
+    const [review, setReview] = useState<TransferQuote | null>(null);
     const [qrOpen, setQrOpen] = useState(false);
     const quoteSeq = useRef(0);
 
@@ -198,6 +280,7 @@ export function TransferDialog({
     const from = fromAsset === undefined ? undefined : byId.get(fromAsset);
     const to = toAsset === undefined ? undefined : byId.get(toAsset);
     const driverAsset = edited === "send" ? from : to;
+    const driverPrecision = driverAsset?.precision;
     const driverAmount = amount.trim();
     const driverError =
         driverAmount && driverAsset
@@ -237,31 +320,50 @@ export function TransferDialog({
             : null;
 
     const runQuote = useCallback(() => {
-        if (!key || !user || fromAsset === undefined || toAsset === undefined) {
+        if (
+            !key ||
+            !user ||
+            fromAsset === undefined ||
+            toAsset === undefined ||
+            driverPrecision === undefined
+        ) {
             return;
         }
         const id = ++quoteSeq.current;
         setResult(null);
-        quotePath(
-            {
-                fromAccount: user,
-                toAccount: account,
-                amount: driverAmount,
-                fromAsset,
-                toAsset,
-                exactOut: edited === "receive",
+        const params = { fromAsset, toAsset, exactOut: edited === "receive" };
+        const callbacks = {
+            onSuccess: (quote: TransferQuote) => {
+                if (id === quoteSeq.current) setResult({ key, quote });
             },
-            {
-                onSuccess: (quote) => {
-                    if (id === quoteSeq.current) setResult({ key, quote });
-                },
-                onError: (e) => {
-                    if (id === quoteSeq.current) {
-                        setResult({ key, error: e.message });
-                    }
-                },
+            onError: (e: Error) => {
+                if (id === quoteSeq.current)
+                    setResult({ key, error: e.message });
             },
-        );
+        };
+        if (account === user) {
+            quotePath(
+                {
+                    ...params,
+                    fromAccount: user,
+                    toAccount: account,
+                    amount: driverAmount,
+                },
+                callbacks,
+            );
+        } else {
+            quotePayment(
+                {
+                    ...params,
+                    to: account,
+                    amount: humanToRaw(
+                        driverAmount,
+                        driverPrecision,
+                    ).toString(),
+                },
+                callbacks,
+            );
+        }
     }, [
         key,
         user,
@@ -270,7 +372,9 @@ export function TransferDialog({
         fromAsset,
         toAsset,
         edited,
+        driverPrecision,
         quotePath,
+        quotePayment,
     ]);
 
     useEffect(() => {
@@ -285,8 +389,22 @@ export function TransferDialog({
         return () => window.clearTimeout(timer);
     }, [key, runQuote]);
 
-    // Check at both steps: never send a replacement quote without review.
-    const fresh = (q: PathQuote) => {
+    useEffect(() => {
+        if (!quote || paying) return;
+        const remaining = quote.expiresAt * 1000 - Date.now();
+        if (remaining > 0x7fffffff) return;
+        const timer = window.setTimeout(
+            () => {
+                setReview(null);
+                setResult({ key, error: "Payment quote expired" });
+            },
+            Math.max(0, remaining),
+        );
+        return () => window.clearTimeout(timer);
+    }, [key, quote, paying]);
+
+    // Background tabs can delay timers. Never send a replacement without review.
+    const fresh = (q: TransferQuote) => {
         if (q.expiresAt > Math.floor(Date.now() / 1000)) return true;
         setReview(null);
         toast("That quote expired. Getting a new one for you to review.");
@@ -308,13 +426,29 @@ export function TransferDialog({
                 setResult(null);
                 setAmount("");
                 onOpenChange(false);
+                onPaid?.();
+            },
+            onError: () => {
+                setReview(null);
+                // Closing re-enables the live invoice query. Never requote a
+                // frozen balance after another payer may have changed it.
+                if (invoice) onOpenChange(false);
+                else runQuote();
             },
         };
+        if ("legs" in quote && quote.legs.length > 1) {
+            paySplit.mutate(
+                { quote, requestId: invoice ? requestId : undefined },
+                done,
+            );
+            return;
+        }
+        const leg = "legs" in quote ? quote.legs[0] : quote;
         if (invoice) {
             payInvoice.mutate(
                 {
-                    route: quote.route,
-                    maxSpend: quote.amountIn,
+                    route: leg.route,
+                    maxSpend: leg.amountIn,
                     requestId,
                 },
                 done,
@@ -322,9 +456,9 @@ export function TransferDialog({
         } else {
             pathPay.mutate(
                 {
-                    route: quote.route,
-                    amount: quote.amountIn,
-                    minReturn: quote.minReturn,
+                    route: leg.route,
+                    amount: leg.amountIn,
+                    minReturn: leg.minReturn,
                 },
                 done,
             );
@@ -341,8 +475,7 @@ export function TransferDialog({
             ? null
             : transferSuggestUrl(account, receiveAmount, to.symbol);
 
-    // The sealed hop list includes the recipient. A missing count is not direct.
-    const direct = quote?.hopCount === 1 && fromAsset === toAsset;
+    const payment = quote && "legs" in quote ? quote : null;
     // A currency conversion has no separate fee in the quote.
     const extra =
         quote && fromAsset === toAsset
@@ -601,19 +734,36 @@ export function TransferDialog({
                                         value={`${receive} ${to.symbol}`}
                                     />
                                 </dl>
-                                {direct && fromAsset !== undefined && (
-                                    <BalancePreview
-                                        account={payee.trim()}
-                                        assetId={fromAsset}
-                                        delta={-BigInt(quote.amountIn)}
+                                {payment && payment.legs.length > 1 && (
+                                    <section className="space-y-2 text-sm">
+                                        <h3 className="font-medium">
+                                            Split across {payment.legs.length}{" "}
+                                            paths
+                                        </h3>
+                                        <dl className="grid gap-1">
+                                            {payment.legs.map((leg, index) => (
+                                                <QuoteRow
+                                                    key={index}
+                                                    label={`Path ${index + 1}`}
+                                                    value={`${formatRawAmount(leg.amountIn, from.precision)} ${from.symbol} → ${formatRawAmount(leg.amountOut, to.precision)} ${to.symbol}`}
+                                                />
+                                            ))}
+                                        </dl>
+                                    </section>
+                                )}
+                                {payment ? (
+                                    <SimulationPreview
+                                        simulation={payment.simulation}
+                                        precision={from.precision}
+                                        symbol={from.symbol}
                                     />
+                                ) : (
+                                    <p className="text-sm">
+                                        This payment can reduce what you’re owed
+                                        or increase what you owe.
+                                    </p>
                                 )}
                                 <div className="space-y-2 text-sm">
-                                    <p>
-                                        {direct
-                                            ? "This direct payment reduces what they owe you first. Any extra increases what you owe them."
-                                            : "This payment may use several Tally balances. It can reduce what you’re owed or increase what you owe."}
-                                    </p>
                                     <p className="text-muted-foreground">
                                         To record a repayment made outside
                                         Tally, choose{" "}

@@ -43,7 +43,7 @@ import {
     REQUEST_INVOICE,
     REQUEST_PLEASE_BOOK,
 } from "@/lib/graphql";
-import { invoicePaySearch } from "@/lib/invoice-url";
+import { invoicePayPath } from "@/lib/invoice-url";
 import { dueCount, formatUnix, periodLabel, seriesEnded } from "@/lib/pay-auth";
 import { isOpenRequest } from "@/lib/requests";
 
@@ -408,11 +408,7 @@ export function RequestsPage() {
             >
                 {received && invoice && amount && (
                     <Button asChild>
-                        <Link
-                            to={`/accounts?${invoicePaySearch(r).toString()}`}
-                        >
-                            Pay
-                        </Link>
+                        <Link to={invoicePayPath(r.id)}>Pay</Link>
                     </Button>
                 )}
                 {received && r.kind === REQUEST_PLEASE_BOOK && (

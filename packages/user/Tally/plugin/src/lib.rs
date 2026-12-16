@@ -42,7 +42,7 @@ define_trust! {
         High => "
             - Allow or revoke circular settlement and clear matching debts (any consenting participant can initiate it)
             - Disown a debt you owe (reduces what you owe one account; they do not sign, and it cannot be undone)
-            - Path-pay (draw on others' credit along a path)
+            - Pay along one path or split a payment across up to four paths
             - Swap IOUs along one or more sealed paths in one transaction
             - Take an FX order that can draw both lines
             - Pay an invoice along a path (max spend)
@@ -97,6 +97,7 @@ define_trust! {
             disown,
             take_fx,
             path_pay,
+            pay_split,
             iou_swap,
             pay_inv,
             run_pay_auth,
@@ -770,6 +771,23 @@ impl Api for TallyPlugin {
             parse_raw(&min_return)?,
             request_id,
         )
+    }
+
+    fn pay_split(
+        routes: Vec<String>,
+        amount_in: String,
+        amount_out: String,
+        request_id: Option<u32>,
+    ) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::pay_split)?;
+        let packed = tally::action_structs::pay_split {
+            routes,
+            amount_in: Quantity::new(parse_raw(&amount_in)?),
+            amount_out: Quantity::new(parse_raw(&amount_out)?),
+            request_id,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::pay_split::ACTION_NAME, &packed)
     }
 
     fn iou_swap(

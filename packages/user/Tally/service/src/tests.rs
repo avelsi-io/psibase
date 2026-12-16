@@ -1330,6 +1330,328 @@ mod tests {
         Ok(())
     }
 
+    const PAYMENT_PAYER: AccountNumber = account!("alice");
+    const PAYMENT_PAYEE: AccountNumber = account!("steve");
+    const PAYMENT_VIA: [AccountNumber; 3] = [account!("gary"), account!("james"), account!("mike")];
+
+    fn payment_net(chain: &psibase::Chain) -> u16 {
+        Wrapper::push(chain).init().get().unwrap();
+        ensure_route_key(chain);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        chain.new_account(PAYMENT_PAYER).unwrap();
+        chain.new_account(PAYMENT_PAYEE).unwrap();
+        for (via, limit) in PAYMENT_VIA.into_iter().zip([30, 40, 25]) {
+            chain.new_account(via).unwrap();
+            Wrapper::push_from(chain, via)
+                .st_crd_lne(
+                    PAYMENT_PAYER,
+                    usd,
+                    Quantity::new(limit),
+                    via == PAYMENT_VIA[0],
+                )
+                .get()
+                .unwrap();
+            forward_any(chain, via, usd);
+            offer_line(chain, PAYMENT_PAYEE, via, usd);
+        }
+        let [gary, james, mike] = PAYMENT_VIA;
+        // Gary's raised limit does not refill his 30 budget. Alice can unwind 10 first.
+        let creditor = Wrapper::push_from(chain, gary);
+        creditor
+            .st_crd_lne(PAYMENT_PAYER, usd, 90.into(), true)
+            .get()
+            .unwrap();
+        creditor
+            .deposit(PAYMENT_PAYER, usd, 10.into(), None)
+            .get()
+            .unwrap();
+        Wrapper::push_from(chain, PAYMENT_PAYER)
+            .deposit(james, usd, 5.into(), None)
+            .get()
+            .unwrap();
+        // A claim in another asset must not enter the USD preview.
+        Wrapper::push_from(chain, mike)
+            .deposit(PAYMENT_PAYER, aud, 500.into(), None)
+            .get()
+            .unwrap();
+        usd
+    }
+
+    fn payment_query(usd: u16) -> String {
+        format!(
+            r#"{{ quotePayment(to: "steve", amount: "100", fromAsset: {usd}, toAsset: {usd},
+                exactOut: true, maxHops: 4) {{
+                amountIn amountOut minReturn expiresAt
+                legs {{ route amountIn amountOut minReturn hopCount }}
+                simulation {{ claimsBefore claimsAfter debtBefore debtAfter
+                    availableBefore availableAfter unwound newDebt }}
+            }} }}"#
+        )
+    }
+
+    fn payment_preview(chain: &psibase::Chain, usd: u16) -> (Vec<Quoted>, serde_json::Value) {
+        let reply = tally_gql_as(chain, PAYMENT_PAYER, &payment_query(usd)).unwrap();
+        let q = &reply["data"]["quotePayment"];
+        for field in ["amountIn", "amountOut", "minReturn"] {
+            assert_eq!(q[field], "100", "{reply}");
+        }
+        assert!(q["expiresAt"].as_i64().unwrap() > chain_seconds(chain));
+        let legs = q["legs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(read_path_quote)
+            .collect();
+        (legs, q["simulation"].clone())
+    }
+
+    fn split_routes(chain: &psibase::Chain, usd: u16) -> Vec<String> {
+        let (mut legs, simulation) = payment_preview(chain, usd);
+        assert_eq!(
+            simulation,
+            serde_json::json!({
+                "claimsBefore": "10", "claimsAfter": "0", "debtBefore": "5", "debtAfter": "95",
+                "availableBefore": "100", "availableAfter": "0", "unwound": "10", "newDebt": "90"
+            })
+        );
+        legs.sort_by_key(|leg| std::cmp::Reverse(leg.amount_in));
+        assert_eq!(legs.len(), 3);
+        for (leg, amount) in legs.iter().zip([40, 35, 25]) {
+            assert_eq!(
+                (leg.amount_in, leg.amount_out, leg.min_return),
+                (amount, amount, amount)
+            );
+            assert_eq!(leg.hops, 2);
+            assert!(!leg.route.is_empty());
+        }
+        legs.into_iter().map(|leg| leg.route).collect()
+    }
+
+    fn assert_payment_state(usd: u16, paid: bool) {
+        use crate::tables::Connection;
+        let expected = if paid {
+            [(0, 30, 0, 40), (0, 40, 0, 35), (0, 25, 0, 25)]
+        } else {
+            [(10, 0, 40, 0), (0, 5, 35, 0), (0, 0, 25, 0)]
+        };
+        for (via, (claim, debt, available, delivered)) in PAYMENT_VIA.into_iter().zip(expected) {
+            let edge = Connection::get_live(via, PAYMENT_PAYER, usd);
+            assert_eq!(edge.reverse().value, claim, "{via}");
+            assert_eq!(edge.forward().value, debt, "{via}");
+            assert_eq!(edge.capacity(), available, "{via}");
+            assert_eq!(
+                Connection::get_live(PAYMENT_PAYEE, via, usd)
+                    .forward()
+                    .value,
+                delivered
+            );
+        }
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_quote_payment_split_simulation(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let routes = split_routes(&chain, usd);
+        assert_payment_state(usd, false);
+        Wrapper::push_from(&chain, PAYMENT_PAYER)
+            .pay_split(routes, 100.into(), 100.into(), None)
+            .get()?;
+        assert_payment_state(usd, true);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_quote_payment_prefers_single(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        offer_line(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd);
+        let (legs, simulation) = payment_preview(&chain, usd);
+        assert_eq!(legs.len(), 1);
+        let leg = &legs[0];
+        assert_eq!(
+            (leg.hops, leg.amount_in, leg.amount_out, leg.min_return),
+            (1, 100, 100, 100)
+        );
+        // Include all USD positions, not just the direct edge.
+        assert_eq!(
+            simulation,
+            serde_json::json!({
+                "claimsBefore": "10", "claimsAfter": "10", "debtBefore": "5", "debtAfter": "105",
+                "availableBefore": "100100", "availableAfter": "100000", "unwound": "0", "newDebt": "100"
+            })
+        );
+        Wrapper::push_from(&chain, PAYMENT_PAYER)
+            .path_pay(leg.route.clone(), 100.into(), 100.into(), None)
+            .get()?;
+        assert_eq!(exp(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd), 100);
+        assert_payment_state(usd, false);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_quote_payment_private_payer(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let query = payment_query(usd);
+        let reply = tally_gql(&chain, &query)?;
+        assert!(gql_error(&reply).contains("sign in"), "{reply}");
+        assert!(reply["data"]["quotePayment"].is_null());
+        let bob = account!("bob");
+        chain.new_account(bob)?;
+        let reply = tally_gql_as(&chain, bob, &query)?;
+        assert!(gql_error(&reply).contains("no path"), "{reply}");
+        assert!(reply["data"]["quotePayment"].is_null());
+        let routes = split_routes(&chain, usd);
+        // Give Bob enough credit so only the payer binding prevents execution.
+        for via in PAYMENT_VIA {
+            offer_line(&chain, via, bob, usd);
+        }
+        Wrapper::push_from(&chain, bob)
+            .pay_split(routes, 100.into(), 100.into(), None)
+            .get()
+            .expect_err("another payer's sealed routes");
+        assert_payment_state(usd, false);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_pay_split_stale_last_leg_rolls_back(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let routes = split_routes(&chain, usd);
+        // The sorted 25 leg is Mike's. The first two draws still fit.
+        Wrapper::push_from(&chain, PAYMENT_VIA[2])
+            .set_forward(None, usd, 1.into(), 0, None, true)
+            .get()?;
+        Wrapper::push_from(&chain, PAYMENT_PAYER)
+            .pay_split(routes.clone(), 100.into(), 100.into(), None)
+            .get()
+            .expect_err("last leg repriced");
+        assert_payment_state(usd, false);
+        forward_any(&chain, PAYMENT_VIA[2], usd);
+        Wrapper::push_from(&chain, PAYMENT_PAYER)
+            .pay_split(routes, 100.into(), 100.into(), None)
+            .get()?;
+        assert_payment_state(usd, true);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_pay_split_rejects_duplicates_and_wrong_totals(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let routes = split_routes(&chain, usd);
+        let payer = Wrapper::push_from(&chain, PAYMENT_PAYER);
+        for (send, receive) in [(101, 100), (100, 99)] {
+            payer
+                .pay_split(
+                    routes.clone(),
+                    Quantity::new(send),
+                    Quantity::new(receive),
+                    None,
+                )
+                .get()
+                .expect_err("totals must match exactly, not just bound the payment");
+        }
+        // All draws fit and totals match, isolating the count and duplicate checks.
+        offer_line(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd);
+        let (legs, _) = payment_preview(&chain, usd);
+        assert_eq!(legs.len(), 1);
+        let direct = &legs[0].route;
+        payer
+            .pay_split(vec![direct.clone()], 100.into(), 100.into(), None)
+            .get()
+            .expect_err("a single route belongs to path_pay");
+        payer
+            .pay_split(vec![direct.clone(); 2], 200.into(), 200.into(), None)
+            .get()
+            .expect_err("duplicate route");
+        let (fresh, _) = payment_preview(&chain, usd);
+        let resealed = &fresh[0].route;
+        assert_ne!(direct, resealed);
+        payer
+            .pay_split(
+                vec![direct.clone(), resealed.clone()],
+                200.into(),
+                200.into(),
+                None,
+            )
+            .get()
+            .expect_err("same path sealed with a fresh nonce");
+        let mut four = routes;
+        four.push(direct.clone());
+        let mut five = four.clone();
+        let bob = account!("bob");
+        chain.new_account(bob)?;
+        offer_line(&chain, bob, PAYMENT_PAYER, usd);
+        offer_line(&chain, PAYMENT_PAYEE, bob, usd);
+        forward_any(&chain, bob, usd);
+        five.push(seal_with(
+            &chain,
+            PAYMENT_PAYER,
+            vec![hop(bob, usd), hop(PAYMENT_PAYEE, usd)],
+            100,
+            100,
+            chain_seconds(&chain) + 60,
+        ));
+        payer
+            .pay_split(five, 300.into(), 300.into(), None)
+            .get()
+            .expect_err("at most four routes");
+        assert_eq!(exp(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd), 0);
+        assert_payment_state(usd, false);
+        payer.pay_split(four, 200.into(), 200.into(), None).get()?;
+        assert_eq!(exp(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd), 100);
+        assert_payment_state(usd, true);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_pay_split_invoice_live_remaining(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let usd = payment_net(&chain);
+        let routes = split_routes(&chain, usd);
+        let payee = Wrapper::push_from(&chain, PAYMENT_PAYEE);
+        let id = payee
+            .st_req(
+                RequestKind::Invoice(()),
+                Some(PAYMENT_PAYER),
+                usd,
+                110.into(),
+                "lunch".into(),
+                None,
+            )
+            .get()?;
+        let payer = Wrapper::push_from(&chain, PAYMENT_PAYER);
+        payer
+            .pay_split(routes.clone(), 100.into(), 100.into(), Some(id))
+            .get()
+            .expect_err("a split cannot partially settle an invoice");
+        assert_eq!(PayRequest::get_assert(id).remaining.value, 110);
+        assert_payment_state(usd, false);
+
+        payee
+            .st_crd_lne(PAYMENT_PAYER, usd, 10.into(), false)
+            .get()?;
+        let direct = seal(
+            &chain,
+            PAYMENT_PAYER,
+            vec![hop(PAYMENT_PAYEE, usd)],
+            10.into(),
+        );
+        payer
+            .path_pay(direct, 10.into(), 10.into(), Some(id))
+            .get()?;
+        assert_eq!(PayRequest::get_assert(id).remaining.value, 100);
+        payer
+            .pay_split(routes, 100.into(), 100.into(), Some(id))
+            .get()?;
+        assert!(PayRequest::get(id).is_none());
+        assert_eq!(exp(&chain, PAYMENT_PAYEE, PAYMENT_PAYER, usd), 10);
+        assert_payment_state(usd, true);
+        Ok(())
+    }
+
     #[psibase::test_case(packages("Tally"))]
     fn test_quoted_route_pays_an_invoice_and_binds_the_price(
         chain: psibase::Chain,
@@ -15560,6 +15882,91 @@ mod tests {
         assert_cycle(&chain, usd, [0, 0, 30_000]);
         assert!(settlement_quote(&chain, JOHN, usd).is_none());
         Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_settlement_wider_five_person_circle(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [120_000, 50_000, 80_000]);
+        allow_cycle(&chain, usd);
+        let alice = account!("alice");
+        let bob = account!("bob");
+        chain.new_account(alice)?;
+        chain.new_account(bob)?;
+        let john = Wrapper::push_from(&chain, JOHN);
+        let a = Wrapper::push_from(&chain, alice);
+        let b = Wrapper::push_from(&chain, bob);
+        // A wider detour improves the path to Mike. Bob also owes Brandon,
+        // forming a larger circle that doesn't include John.
+        Wrapper::push_from(&chain, BRANDON)
+            .deposit(alice, usd, 100_000.into(), None)
+            .get()?;
+        a.deposit(bob, usd, 90_000.into(), None).get()?;
+        b.deposit(MIKE, usd, 70_000.into(), None).get()?;
+        b.deposit(BRANDON, usd, 90_000.into(), None).get()?;
+        for (who, peer) in [(alice, BRANDON), (alice, bob), (bob, BRANDON), (bob, MIKE)] {
+            Wrapper::push_from(&chain, who)
+                .st_netting(Some(peer), usd, Some(true))
+                .get()?;
+        }
+        let (small, triangle, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_eq!(small.value, 50_000);
+        b.st_netting(Some(alice), usd, Some(true)).get()?;
+        let (amount, revoked, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_eq!(amount.value, 70_000);
+        assert_eq!(revoked.len(), triangle.len());
+        assert_eq!(
+            settlement_quote(&chain, alice, usd).unwrap().0.value,
+            90_000
+        );
+
+        b.st_netting(Some(alice), usd, Some(false)).get()?;
+        assert_eq!(settlement_quote(&chain, JOHN, usd).unwrap().0, small);
+        assert!(john.settle(usd, amount, revoked).get().is_err());
+        b.st_netting(Some(alice), usd, Some(true)).get()?;
+        let (_, stale, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        a.deposit(bob, usd, 1.into(), None).get()?;
+        assert!(john.settle(usd, amount, stale).get().is_err());
+        assert_cycle(&chain, usd, [120_000, 50_000, 80_000]);
+
+        let (fresh, proposal, _) = settlement_quote(&chain, JOHN, usd).unwrap();
+        assert_eq!(fresh, amount);
+        john.settle(usd, fresh, proposal).get()?;
+        assert_cycle(&chain, usd, [50_000, 50_000, 10_000]);
+        assert_eq!(exp(&chain, alice, BRANDON, usd), 30_000);
+        assert_eq!(exp(&chain, bob, alice, usd), 20_001);
+        assert_eq!(exp(&chain, MIKE, bob, usd), 0);
+        assert_eq!(exp(&chain, BRANDON, bob, usd), 90_000);
+        Ok(())
+    }
+
+    #[test]
+    fn test_settlement_long_seal_and_repeated_account() {
+        use crate::route::Settlement;
+        let key = crate::tables::RouteKey {
+            secret: TEST_ROUTE_KEY.to_vec(),
+            ..Default::default()
+        };
+        let mut circle = Settlement {
+            debts: (1..=Settlement::MAX_DEBTS as u64)
+                .map(|i| (AccountNumber::new(i), i))
+                .collect(),
+            asset_id: 1,
+            expires_at: 60,
+        };
+        let encoded = circle.seal(&key, &[1; 24]).unwrap();
+        assert!(encoded.len() > 4096);
+        assert_eq!(
+            Settlement::open(&key, &encoded, 0).unwrap().debts,
+            circle.debts
+        );
+        circle.debts.push((AccountNumber::new(999), 1));
+        assert!(circle.seal(&key, &[3; 24]).is_err());
+        circle.debts.pop();
+        circle.debts[200].0 = AccountNumber::new(2);
+        let repeated = circle.seal(&key, &[2; 24]).unwrap();
+        assert!(Settlement::open(&key, &repeated, 0).is_err());
     }
 
     #[psibase::test_case(packages("Tally"))]

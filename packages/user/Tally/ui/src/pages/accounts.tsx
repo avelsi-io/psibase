@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 
 import { AccountActions } from "@/components/account-actions";
 import { CircularSettlement } from "@/components/circular-settlement";
 import { CurrencyPicker } from "@/components/currency-picker";
 import { EntryDialog, type EntryMode } from "@/components/entry-dialog";
 import { InviteShareDialog } from "@/components/invite-share-dialog";
+import { LoginGate } from "@/components/login-gate";
 import { PeopleList, type PeopleView } from "@/components/people-list";
 import { PositionSummary } from "@/components/position-summary";
 import { QueryError } from "@/components/query-error";
@@ -21,11 +22,28 @@ import {
     otherCurrenciesWithBalance,
     positionTotals,
 } from "@/lib/account-groups";
+import { invoicePayPath, parseInvoiceId } from "@/lib/invoice-url";
 import { transferPrefillFromSearch } from "@/lib/transfer-url";
 
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
 
 export function AccountsPage() {
+    const [params] = useSearchParams();
+    // Never turn a malformed legacy invoice into an ordinary transfer.
+    const requests = params.getAll("request");
+    if (requests.length) {
+        const id = requests.length === 1 ? parseInvoiceId(requests[0]) : null;
+        return <Navigate replace to={id ? invoicePayPath(id) : "/pay"} />;
+    }
+    // LoginGate preserves only the pathname through sign-in.
+    return (
+        <LoginGate>
+            <Accounts />
+        </LoginGate>
+    );
+}
+
+function Accounts() {
     const [params, setParams] = useSearchParams();
     const { user, savings, loans, isLoading, isError, retry } =
         useAccountGroups();
@@ -153,7 +171,7 @@ export function AccountsPage() {
 
             <TransferDialog
                 open={!!link || sendTo !== null}
-                defaultAsset={link?.requestId ? undefined : asset?.id}
+                defaultAsset={asset?.id}
                 prefill={link ?? (sendTo ? { payee: sendTo } : null)}
                 onOpenChange={(open) => {
                     if (open) return;

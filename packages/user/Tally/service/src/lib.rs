@@ -835,7 +835,7 @@ pub mod service {
             .expect("routing key is not set")
     }
 
-    /// Clear the common amount from three outstanding debts in one currency.
+    /// Clear the common amount from a circle of debts in one currency.
     /// Any participant can request their own proposal and submit it. No draw,
     /// fee, conversion, token transfer or credit-line budget change is involved.
     #[action]
@@ -844,9 +844,8 @@ pub mod service {
 
         let proposal = Settlement::open(&route_key(), &settlement, crate::tables::now().seconds)
             .unwrap_or_else(|e| panic!("{e}"));
-        let [a, b, c] = proposal.accounts;
         assert!(
-            a == get_sender()
+            proposal.debts[0].0 == get_sender()
                 && proposal.asset_id == asset_id
                 && amount.value > 0
                 && amount.value == proposal.amount(),
@@ -855,8 +854,11 @@ pub mod service {
         );
         // The seal is not authority to change the ledger. Check every edge
         // before reducing any, even if a changed debt would leave the same min.
-        let debts = [(a, b), (b, c), (c, a)];
-        for ((debtor, creditor), balance) in debts.into_iter().zip(proposal.balances) {
+        let debts = proposal
+            .debts
+            .iter()
+            .zip(proposal.debts.iter().cycle().skip(1));
+        for (&(debtor, balance), &(creditor, _)) in debts.clone() {
             assert!(
                 debtor != GLOBAL
                     && debtor != creditor
@@ -866,7 +868,7 @@ pub mod service {
                 Settlement::INVALID
             );
         }
-        for (debtor, creditor) in debts {
+        for (&(debtor, _), &(creditor, _)) in debts {
             Pair::reduce(creditor, debtor, asset_id, amount);
             // The initiator may not be a party to this debt.
             emit_pair_activity(
@@ -953,6 +955,80 @@ pub mod service {
             amount,
             min_return,
             request_id,
+            "",
+        );
+    }
+
+    /// Submit two to four routes as one payment. Each leg is repriced against
+    /// the book left by the preceding legs; a failure rolls back the whole action.
+    #[action]
+    fn pay_split(
+        routes: Vec<String>,
+        amount_in: Quantity,
+        amount_out: Quantity,
+        request_id: Option<u32>,
+    ) {
+        assert!(
+            (2..=crate::split::MAX_LEGS).contains(&routes.len()),
+            "expected two to four payment routes"
+        );
+        let payer = get_sender();
+        let mut legs: Vec<crate::route::OpenedRoute> = Vec::with_capacity(routes.len());
+        let (mut send, mut receive) = (0u64, 0u64);
+        for route in &routes {
+            let leg = open_route(route);
+            assert_route_payer(&leg);
+            // Nonces and draw amounts can differ for the same path.
+            let node = |hop: &crate::route::QuotedHop| (hop.account, hop.asset_id);
+            assert!(
+                !legs
+                    .iter()
+                    .any(|other| other.hops.iter().map(node).eq(leg.hops.iter().map(node))),
+                "duplicate payment route"
+            );
+            let terms = &leg.terms;
+            assert!(
+                terms.payee != payer && terms.amount_out == leg.hops.last().unwrap().amount,
+                "invalid payment leg"
+            );
+            send = send
+                .checked_add(terms.amount_in)
+                .expect("split input overflow");
+            receive = receive
+                .checked_add(terms.amount_out)
+                .expect("split output overflow");
+            legs.push(leg);
+        }
+        assert!(
+            send == amount_in.value && receive == amount_out.value,
+            "split payment totals changed"
+        );
+        let first = &legs[0].terms;
+        let (payee, from, to) = (first.payee, first.from_asset, first.to_asset);
+        assert!(legs.iter().all(|l| (l.terms.payee, l.terms.from_asset, l.terms.to_asset) == (payee, from, to)),
+            "split routes must share a payee and currencies");
+        if let Some(id) = request_id {
+            assert!(
+                PayRequest::live_invoice_remaining(id, payee, to) == amount_out,
+                "split must pay the exact invoice balance"
+            );
+        }
+        for leg in legs {
+            draw_path(payer, &leg.hops, leg.terms.amount_in.into());
+        }
+        if let Some(id) = request_id {
+            PayRequest::fulfill_invoice(id, payer, payee, to, amount_out);
+        }
+        emit_pair_activity(
+            payer,
+            payer,
+            payee,
+            from,
+            ActivityKind::PathPay,
+            amount_in,
+            amount_out,
+            to,
+            request_id.unwrap_or_default(),
             "",
         );
     }

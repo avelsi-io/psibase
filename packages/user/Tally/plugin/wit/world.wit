@@ -101,7 +101,7 @@ interface api {
     /// Independent of forwarding. Any participant may clear a permitted circle.
     set-netting: func(counterparty: option<string>, asset-id: u16, allowed: option<bool>) -> result<_, error>;
 
-    /// Clear the exact human decimal `amount` from all three debts in a sealed
+    /// Clear the exact human decimal `amount` from every debt in a sealed
     /// settlementOpportunities proposal. Never opens new credit or moves tokens.
     settle: func(asset-id: u16, amount: string, settlement: string) -> result<_, error>;
 
@@ -269,6 +269,15 @@ interface api {
         route: string,
         amount: string,
         min-return: string,
+        request-id: option<u32>,
+    ) -> result<_, error>;
+
+    /// Submit two to four payment routes atomically. Both totals are raw integer
+    /// strings from quotePayment. A linked invoice must be paid in full.
+    pay-split: func(
+        routes: list<string>,
+        amount-in: string,
+        amount-out: string,
         request-id: option<u32>,
     ) -> result<_, error>;
 
