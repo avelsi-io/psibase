@@ -26,7 +26,7 @@ The rest of Tally is machinery around that:
 | **Connection** | One directed pair in one asset: the line (if any) plus both claims, read from the `Pair`. A path hop *is* a connection. Capacity = reverse claim + unused line headroom. |
 | **Path-forward offer** | “I will sit in the middle of a path.” Specific next hop, or **global**. |
 | **Claim offer** | Standing bid or ask to **transfer** a claim on a debtor (not a path payment). |
-| **FX offer** | Posted from→to FX quote. Path pay uses it only to **size** the next hop. `convert` actually rebooks. |
+| **FX offer** | Posted from→to FX quote. Path pay uses it only to **size** the next hop. `take_fx` can rebook an existing claim. |
 | **Request** | Invoice or please-book. Consent around who may write or pull. |
 
 Alice uses **Send** to pay Carol $1. Suppose everyone starts even and Tally finds a fee-free path through Bob:
@@ -320,17 +320,21 @@ When the take creates new exposure, the **debtor must know the buyer** (a line t
 
 ## Currency (FX)
 
-Anyone posts `st_fx_ofr`: from-asset → to-asset, `side` (`Buy` for the creditor, `Sell` for the debtor) (which debt direction the offer applies to), fixed fee in from-asset, `fx_rate` (`RATE_SCALE` fixed-point, `1_000_000` = 1:1), `remaining` (from-asset still accepted), expiry.
+Anyone posts `st_fx_ofr`: from-asset → to-asset, `side` (`Buy` for the creditor, `Sell` for the debtor), fixed fee in from-asset, `fx_rate` (`RATE_SCALE` fixed-point, `1_000_000` = 1:1), `remaining` (from-asset still accepted), expiry.
 
-`to = (from − fee_fixed) × fx_rate / RATE_SCALE`. On `convert` the fee is added to the from-asset instead when the poster is the creditor (they are owed that asset); path pay always subtracts it. The poster keeps the rounding: a rebooked debt the taker owes rounds up, and an amount the poster owes rounds down, so splitting a convert into small pieces saves nothing.
+`to = (from − fee_fixed) × fx_rate / RATE_SCALE`. On a rebook the fee is added to the from-asset instead when the poster is the creditor (they are owed that asset); path pay always subtracts it. The poster keeps the rounding: a rebooked debt the taker owes rounds up, and an amount the poster owes rounds down, so splitting a rebook into small pieces saves nothing.
 
-**`convert`** reduces the leftover from-asset claim and rebooks it in the to-asset at the counterparty’s live quote, then nets against any to-asset claim the other way. You cannot re-denominate a claim at a rate you set yourself.
+`take_fx(poster, from_asset, to_asset, execution, amount_from, bound)` uses the poster’s live quote. The taker cannot use their own rate.
 
-**`take_fx`** is the order take. A buy rebooks any from-asset the taker still owes the poster (same as `convert`), then opens both legs for the rest: the taker owes the poster the from-asset, and the poster owes the taker the priced to-asset. Each leg needs that party’s line as capacity (or a reverse claim to unwind). A sell only rebooks from-asset the poster owes the taker. No path and no hop fee.
+- `RebookOnly` (plugin `rebookFx`, Medium trust) follows the existing claim and caps the fill at what is owed. It changes the denomination, nets against the reverse claim in the destination asset and never opens a trade.
+- `TakeOrder(Buy)` (plugin `takeFx`, High trust) rebooks what the taker owes, then opens both legs for the rest. Each new leg needs line capacity or a reverse claim to unwind. A poster’s `rebook_only` buy rejects an order larger than the existing debt.
+- `TakeOrder(Sell)` only rebooks what the poster owes the taker.
 
-**`rebook_only`** (creditor side) narrows an order to settling debt the taker already owes the poster. A `take_fx` larger than that debt is refused, a taker who owes nothing is refused, and path pay does not see the row, so it prices no payments and does not conflict with a pool for the pair. Use it for a quick deal such as turning a friend’s 12 weetbix debt into AUD. A debtor-side row only ever rebooks, so the flag changes nothing there. There is still one row per pair and side, so posting one replaces any creditor-side order for that pair, including half of a two-way rate.
+The bound is an unsigned destination-asset quantity, applied to this fill before netting against existing balances. `MinReceive(40)` requires a net receipt of at least 40; `MaxDebt(40)` allows at most 40 of net debt and requires a debt slice. Zero never permits net debt. A mixed buy charges the fixed fee on each slice and checks the bound once against their net. For example, a receipt of 60 and debt of 100 meet `MaxDebt(40)` but not `MaxDebt(39)`.
 
-**Path pay** does not call `convert` or `take_fx`. It only uses the middle man’s quote to size the next hop.
+**`rebook_only`** (creditor side) narrows an order to settling debt the taker already owes the poster. A `TakeOrder(Buy)` larger than that debt is refused, a taker who owes nothing is refused, and path pay does not see the row, so it prices no payments and does not conflict with a pool for the pair. Use it for a quick deal such as turning a friend’s 12 weetbix debt into AUD. A debtor-side row only ever rebooks, so the flag changes nothing there. There is still one row per pair and side, so posting one replaces any creditor-side order for that pair, including half of a two-way rate.
+
+**Path pay** does not call `take_fx`. It only uses the middle man’s quote to size the next hop.
 
 ### Relays
 

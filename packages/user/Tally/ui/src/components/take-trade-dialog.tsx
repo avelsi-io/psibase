@@ -318,8 +318,8 @@ export function TakeTradeDialog({
         if (policy) {
             // Existing from-debt adds the fee onto what the debtor will owe.
             // A new book and a sell subtract it from what the taker receives.
-            // A buy that does both signs the net of the two.
-            const received = buying
+            // A buy that does both is bounded by the net of the two.
+            const net = buying
                 ? buyNetRaw(
                       amount,
                       owedByTaker,
@@ -336,7 +336,7 @@ export function TakeTradeDialog({
                       toPrec,
                       false,
                   );
-            if (received === null) {
+            if (net === null) {
                 toast.error("That amount is too small at their rate.");
                 return;
             }
@@ -348,7 +348,10 @@ export function TakeTradeDialog({
                         toAsset: policy.toAsset,
                         side: policy.posterIsCreditor ? "buy" : "sell",
                         amountFrom: amount,
-                        toBound: rawToFixed(received, toPrec),
+                        bound: {
+                            tag: net < 0n ? "max-debt" : "min-receive",
+                            val: rawToFixed(net < 0n ? -net : net, toPrec),
+                        },
                     },
                     {
                         onSuccess: () => {

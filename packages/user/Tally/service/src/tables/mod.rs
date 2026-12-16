@@ -67,6 +67,41 @@ pub enum FxSide {
     Sell(()),
 }
 
+/// A rebook follows the existing claim; an order selects a specific posted side.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    psibase::Pack,
+    psibase::Unpack,
+    psibase::ToSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum FxExecution {
+    RebookOnly(()),
+    TakeOrder(FxSide),
+}
+
+/// Unsigned limit on the taker's net change in the destination asset.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    psibase::Pack,
+    psibase::Unpack,
+    psibase::ToSchema,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum FxBound {
+    MinReceive(psibase::services::tokens::Quantity),
+    MaxDebt(psibase::services::tokens::Quantity),
+}
+
 #[derive(
     Clone,
     Copy,
@@ -264,7 +299,7 @@ pub mod tables {
     /// Standing from→to quote posted by `poster`, for one debt direction.
     ///
     /// `poster_is_creditor` selects the book it applies to. The other
-    /// direction is a second row. `convert` loads only the row that matches
+    /// direction is a second row. RebookOnly loads only the row that matches
     /// the leftover from-asset debt. The poster's fee is added when they are
     /// owed that asset and subtracted when they owe it.
     ///
@@ -286,13 +321,13 @@ pub mod tables {
         /// True when this quote applies to debt the poster is owed.
         pub poster_is_creditor: bool,
 
-        /// Flat fee in **from_asset**. On convert it is added when
+        /// Flat fee in **from_asset**. On a rebook it is added when
         /// `poster_is_creditor` and subtracted otherwise. Path subtracts it.
         pub fee_fixed: Quantity,
         /// Convert: `to = (amount ± fee_fixed) * fx_rate / RATE_SCALE`.
         /// Path: `to = (amount - fee_fixed) * fx_rate / RATE_SCALE`.
         pub fx_rate: u64,
-        /// From-asset still accepted. Convert and path FX spend it.
+        /// From-asset still accepted. Rebooks, trades and path FX spend it.
         /// The last unit deletes the row. An empty offer is not a trade.
         pub remaining: Quantity,
         /// Absolute expiry (`seconds == 0` → never). Prefer short TTL for FX.

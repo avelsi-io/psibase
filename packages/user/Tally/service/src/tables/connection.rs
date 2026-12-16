@@ -1,6 +1,6 @@
 use psibase::{services::tokens::Quantity, AccountNumber};
 
-use super::{apply_rate, emit_path_draw};
+use super::emit_path_draw;
 use crate::tables::tables::{Line, Pair};
 
 /// Directed pair in one asset: the creditor's line to the debtor (if any)
@@ -105,17 +105,6 @@ impl Connection {
         Pair::has_line_in_any_asset(who, them)
     }
 
-    /// The direction that is owed between `a` and `b`, if either is.
-    pub fn leftover(a: AccountNumber, b: AccountNumber, asset_id: u16) -> Option<Self> {
-        if Pair::exposure(a, b, asset_id).value > 0 {
-            Some(Self::get_live(a, b, asset_id))
-        } else if Pair::exposure(b, a, asset_id).value > 0 {
-            Some(Self::get_live(b, a, asset_id))
-        } else {
-            None
-        }
-    }
-
     /// Book a deposit: this creditor is owed `amount` by this debtor. No
     /// line required. Returns what the reverse claim absorbed.
     pub fn deposit(self, amount: Quantity) -> Quantity {
@@ -135,65 +124,6 @@ impl Connection {
         );
         let new_draw = self.new_draw(amount);
         Pair::apply(self.creditor, self.debtor, self.asset_id, amount, new_draw);
-    }
-
-    /// To-asset a rebook of `take` would book, without moving claims.
-    ///
-    /// Same fee rule as [`Self::rebook`]. `add_fee` puts the fee on top of
-    /// `take`, and the taker owes the result, so it rounds up. Otherwise the
-    /// fee comes out of `take` and the poster owes the result, so it rounds
-    /// down. Either way the poster keeps the fraction, and splitting a take
-    /// into small pieces gains the taker nothing.
-    pub fn priced(
-        &self,
-        take: Quantity,
-        fee_fixed: Quantity,
-        fx_rate: u64,
-        add_fee: bool,
-    ) -> Quantity {
-        if !add_fee {
-            return apply_rate(take, fee_fixed, fx_rate);
-        }
-        take.value
-            .checked_add(fee_fixed.value)
-            .and_then(|gross| crate::math::try_apply_rate_up(gross, fx_rate))
-            .map(Quantity::new)
-            .expect("rate conversion failed")
-    }
-
-    /// Reduce this claim by `take` and book the same pair in `to_asset`.
-    ///
-    /// `add_fee` prices the poster's fee on top of `take` (they are owed the
-    /// from-asset), and the new debt rounds up. Otherwise the fee is taken
-    /// out of `take`. The claim still shrinks by `take`. See [`Self::priced`].
-    ///
-    /// `min_to` is an unsigned quantity. `add_fee` means the taker owes the
-    /// new amount, so a positive `min_to` caps it and zero leaves that debt
-    /// uncapped. The other direction receives the claim, and `min_to` is a
-    /// floor.
-    pub fn rebook(
-        self,
-        take: Quantity,
-        min_to: Quantity,
-        to_asset: u16,
-        fee_fixed: Quantity,
-        fx_rate: u64,
-        add_fee: bool,
-    ) -> Quantity {
-        assert!(take.value > 0, "convert amount must be positive");
-        Pair::reduce(self.creditor, self.debtor, self.asset_id, take);
-        let to_qty = self.priced(take, fee_fixed, fx_rate, add_fee);
-        if add_fee {
-            // A floor would accept a replaced higher rate: the taker owes more
-            // than they signed. Zero stays open so existing takes can pass it.
-            if min_to.value > 0 {
-                assert!(to_qty.value <= min_to.value, "convert output above min_to");
-            }
-        } else {
-            assert!(to_qty.value >= min_to.value, "convert output below min_to");
-        }
-        Pair::credit(self.creditor, self.debtor, to_asset, to_qty);
-        to_qty
     }
 
     /// Buyer (this creditor) taking `amount` of `seller`'s claim on this

@@ -17,9 +17,9 @@ pub mod service {
         assert_account_exists, draw_path, emit_activity_row, emit_pair_activity,
         path_required_send, pay_from_vault, run_path, run_sell_path, vault_balance, ActivityKind,
         Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, Connection, ForwardOffer,
-        FxOffer, FxSide, InitRow, InitTable, Pair, PayAuth, PayRequest, RequestKind, RouteKey,
-        RouteKeyTable, RoutingPolicy, Row, TallyInvite, TallyRelay, TokenRelay, TokenSellLeg,
-        GLOBAL,
+        FxBound, FxExecution, FxOffer, FxSide, InitRow, InitTable, Pair, PayAuth, PayRequest,
+        RequestKind, RouteKey, RouteKeyTable, RoutingPolicy, Row, TallyInvite, TallyRelay,
+        TokenRelay, TokenSellLeg, GLOBAL,
     };
     use psibase::{
         services::events,
@@ -675,63 +675,26 @@ pub mod service {
         );
     }
 
-    /// Take the **counterparty's** [`FxOffer`] for the leftover
-    /// `from_asset` debt. Only the side that matches that debt is used.
-    /// Sender does not use their own offer. The new claim nets against any
-    /// `to_asset` claim the other way.
-    ///
-    /// `min_to` bounds the new to-asset amount. When the sender owes the
-    /// from-asset, that amount is new debt: `min_to` caps it, and zero
-    /// rejects the convert, the same as `take_fx` rejects finishing in debt
-    /// at zero. The poster can replace their rate before the transaction
-    /// lands, so an uncapped debt is never the default. When the sender is
-    /// owed the from-asset, `min_to` is a floor on what they receive.
-    #[action]
-    fn convert(
-        counterparty: AccountNumber,
-        from_asset: u16,
-        to_asset: u16,
-        amount_from: Quantity,
-        min_to: Quantity,
-    ) {
-        FxOffer::take(
-            get_sender(),
-            counterparty,
-            from_asset,
-            to_asset,
-            amount_from,
-            min_to,
-        );
-    }
-
-    /// Take the clicked from→to order. The side selects the row.
-    ///
-    /// A buy rebooks from-asset the sender still owes the poster, then opens
-    /// both legs for the rest of the click. If the poster already owes the
-    /// sender that asset, the two legs still open and that claim nets as
-    /// unwind. A sell only rebooks from-asset the poster owes the sender.
-    /// `to_bound` is the sender's to-asset net for this call: receipt minus
-    /// debt. It is checked and dropped. Positive floors a receipt, negative
-    /// caps a debt, and zero rejects finishing in debt, including a buy that
-    /// has become a pure rebook. A fresh buy only receives, so a debt cap
-    /// fails. A sell receives, so zero and a debt cap both pass.
+    /// Rebook an existing claim or take a posted FX order. Only a buy order
+    /// can open new legs. The bound applies to the net of both slices in the
+    /// destination asset, before netting against previous claims in that asset.
     #[action]
     fn take_fx(
         poster: AccountNumber,
         from_asset: u16,
         to_asset: u16,
-        side: FxSide,
+        execution: FxExecution,
         amount_from: Quantity,
-        to_bound: i64,
+        bound: FxBound,
     ) {
-        FxOffer::take_order(
+        FxOffer::take(
             get_sender(),
             poster,
             from_asset,
             to_asset,
-            side == FxSide::Buy(()),
+            execution,
             amount_from,
-            to_bound,
+            bound,
         );
     }
 

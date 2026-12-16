@@ -4,7 +4,7 @@ import { ArrowLeftRight } from "lucide-react";
 
 import { AssetField } from "@/components/form-fields";
 import {
-    useConvert,
+    useRebookFx,
     useRemoveFxOffer,
     useSetFxOffer,
 } from "@/hooks/use-tally-mutations";
@@ -558,7 +558,6 @@ export function OfferRepayDialog({
  * at the smaller of the claim and their remaining budget.
  * `posterIsCreditor` false: they owe you, and you are taking their sell.
  * `posterIsCreditor` true: you owe them, and you are taking their buy.
- * The action is convert either way. A buy's Take stays a path payment.
  */
 export function TakeConvertDialog({
     open,
@@ -576,7 +575,7 @@ export function TakeConvertDialog({
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    /** Chain account the convert action names. */
+    /** Chain account that posted the quote. */
     counterparty: string;
     /** Shown name. Falls back to `counterparty`. */
     counterpartyLabel?: string;
@@ -591,7 +590,7 @@ export function TakeConvertDialog({
     /** True when the quote is the side where they are owed the from-asset. */
     posterIsCreditor?: boolean;
 }) {
-    const convert = useConvert();
+    const rebookFx = useRebookFx();
     const toChoices = assets.filter((a) =>
         policies.some((p) => p.toAsset === a.id),
     );
@@ -638,13 +637,18 @@ export function TakeConvertDialog({
             );
             if (!expected) return;
             await new Promise<void>((resolve, reject) => {
-                convert.mutate(
+                rebookFx.mutate(
                     {
-                        counterparty: current.counterparty,
+                        poster: current.counterparty,
                         fromAsset: current.fromAsset,
                         toAsset: value.toAsset!,
                         amountFrom: value.amount.trim(),
-                        minTo: expected,
+                        bound: {
+                            tag: policy.posterIsCreditor
+                                ? "max-debt"
+                                : "min-receive",
+                            val: expected,
+                        },
                     },
                     {
                         onSuccess: () => {
@@ -890,7 +894,7 @@ export function TakeConvertDialog({
                                 <form.AppForm>
                                     <form.SubmitButton
                                         labels={["Convert", "Converting…"]}
-                                        loading={convert.isPending}
+                                        loading={rebookFx.isPending}
                                         disabled={toAsset === undefined}
                                     />
                                 </form.AppForm>

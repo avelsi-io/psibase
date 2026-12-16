@@ -1206,22 +1206,27 @@ export function useDeleteInvite(successMessage = "Invite revoked") {
     });
 }
 
-export function useConvert() {
+type FxBound = {
+    tag: "min-receive" | "max-debt";
+    val: string;
+};
+
+export function useRebookFx() {
     const invalidate = useInvalidateTally();
     return useMutation({
         mutationFn: async (p: {
-            counterparty: string;
+            poster: string;
             fromAsset: number;
             toAsset: number;
             amountFrom: string;
-            minTo: string;
+            bound: FxBound;
         }) =>
-            tallyCall("convert", [
-                p.counterparty,
+            tallyCall("rebookFx", [
+                p.poster,
                 p.fromAsset,
                 p.toAsset,
                 p.amountFrom,
-                p.minTo,
+                p.bound,
             ]),
         onSuccess: () => {
             invalidate();
@@ -1240,8 +1245,7 @@ export function useTakeFx() {
             toAsset: number;
             side: OfferSide;
             amountFrom: string;
-            /** Signed human to-asset. Positive floors a receipt. Negative caps a debt. */
-            toBound: string;
+            bound: FxBound;
         }) =>
             tallyCall("takeFx", [
                 p.poster,
@@ -1249,7 +1253,7 @@ export function useTakeFx() {
                 p.toAsset,
                 p.side,
                 p.amountFrom,
-                p.toBound,
+                p.bound,
             ]),
         onSuccess: () => {
             invalidate();

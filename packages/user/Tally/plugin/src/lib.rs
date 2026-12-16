@@ -2,7 +2,8 @@
 mod bindings;
 
 use bindings::exports::tally::plugin::api::{
-    CashDirection, ClaimSide, CreatedInvite, FxSide, Guest as Api, RequestKind, TokenSellLeg,
+    CashDirection, ClaimSide, CreatedInvite, FxBound, FxSide, Guest as Api, RequestKind,
+    TokenSellLeg,
 };
 use bindings::exports::tally::plugin::authorized::Guest as Authorized;
 use bindings::exports::tally::plugin::helpers::Guest as Helpers;
@@ -73,7 +74,7 @@ define_trust! {
             cancel_pay_auth,
             deposit,
             forgive,
-            convert,
+            rebook_fx,
             sell_claim,
             buy_claim,
             set_cash_quote,
@@ -195,18 +196,6 @@ fn parse_amount(asset_id: u16, amount: &str) -> Result<Quantity, Error> {
         .map_err(|e| ErrorType::ConversionError(e.to_string()).into())
 }
 
-/// Human to-amount with a sign. Positive floors a receipt. Negative caps a debt.
-fn parse_signed_amount(asset_id: u16, amount: &str) -> Result<i64, Error> {
-    let trimmed = amount.trim();
-    let neg = trimmed.starts_with('-');
-    let body = if neg { &trimmed[1..] } else { trimmed };
-    let q = parse_amount(asset_id, body)?;
-    let raw = i64::try_from(q.value).map_err(|_| -> Error {
-        ErrorType::ConversionError("signed amount does not fit".to_string()).into()
-    })?;
-    Ok(if neg { -raw } else { raw })
-}
-
 fn parse_amount_nonzero(asset_id: u16, amount: &str) -> Result<Quantity, Error> {
     let q = parse_amount(asset_id, amount)?;
     if q.value == 0 {
@@ -319,6 +308,34 @@ impl Helpers for TallyPlugin {
         );
         Ok(need.map(|n| n.to_string()))
     }
+}
+
+fn submit_fx(
+    poster: &str,
+    from_asset: u16,
+    to_asset: u16,
+    execution: tally::tables::FxExecution,
+    amount_from: &str,
+    bound: FxBound,
+) -> Result<(), Error> {
+    let bound = match bound {
+        FxBound::MinReceive(amount) => {
+            tally::tables::FxBound::MinReceive(parse_amount(to_asset, &amount)?)
+        }
+        FxBound::MaxDebt(amount) => {
+            tally::tables::FxBound::MaxDebt(parse_amount(to_asset, &amount)?)
+        }
+    };
+    let packed = tally::action_structs::take_fx {
+        poster: parse_account(poster)?,
+        from_asset,
+        to_asset,
+        execution,
+        amount_from: parse_amount_nonzero(from_asset, amount_from)?,
+        bound,
+    }
+    .packed();
+    add_action_to_transaction(tally::action_structs::take_fx::ACTION_NAME, &packed)
 }
 
 impl Api for TallyPlugin {
@@ -699,25 +716,22 @@ impl Api for TallyPlugin {
         add_action_to_transaction(tally::action_structs::forgive::ACTION_NAME, &packed)
     }
 
-    fn convert(
-        counterparty: String,
+    fn rebook_fx(
+        poster: String,
         from_asset: u16,
         to_asset: u16,
         amount_from: String,
-        min_to: String,
+        bound: FxBound,
     ) -> Result<(), Error> {
-        trust::assert_authorized(trust::FunctionName::convert)?;
-        let amount_from = parse_amount_nonzero(from_asset, &amount_from)?;
-        let min_to = parse_amount(to_asset, &min_to)?;
-        let packed = tally::action_structs::convert {
-            counterparty: parse_account(&counterparty)?,
+        trust::assert_authorized(trust::FunctionName::rebook_fx)?;
+        submit_fx(
+            &poster,
             from_asset,
             to_asset,
-            amount_from,
-            min_to,
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::convert::ACTION_NAME, &packed)
+            tally::tables::FxExecution::RebookOnly(()),
+            &amount_from,
+            bound,
+        )
     }
 
     fn take_fx(
@@ -726,21 +740,17 @@ impl Api for TallyPlugin {
         to_asset: u16,
         side: FxSide,
         amount_from: String,
-        to_bound: String,
+        bound: FxBound,
     ) -> Result<(), Error> {
         trust::assert_authorized(trust::FunctionName::take_fx)?;
-        let amount_from = parse_amount_nonzero(from_asset, &amount_from)?;
-        let to_bound = parse_signed_amount(to_asset, &to_bound)?;
-        let packed = tally::action_structs::take_fx {
-            poster: parse_account(&poster)?,
+        submit_fx(
+            &poster,
             from_asset,
             to_asset,
-            side: side.into(),
-            amount_from,
-            to_bound,
-        }
-        .packed();
-        add_action_to_transaction(tally::action_structs::take_fx::ACTION_NAME, &packed)
+            tally::tables::FxExecution::TakeOrder(side.into()),
+            &amount_from,
+            bound,
+        )
     }
 
     fn path_pay(

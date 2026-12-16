@@ -12,7 +12,7 @@ Credit is **interest-free**. Nothing accrues on a claim: what is owed today is w
 - **Pair** — one row per two accounts and one asset. It holds a single signed **balance** (who owes whom, and how much) plus each side’s optional credit line. Only one direction is ever owed.
 - **Path-forward offer** — B’s standing terms for *sitting in the middle* of a `path_pay`. Specific next hop, or **global** (any next hop).
 - **Claim offer** — standing **buy** (`sell_claim` hits it) or **sell** (`buy_claim` hits it) **spread** for transferring a claim on a debtor. Specific debtor, or **global**. Who and how much come from the buyer’s credit line to that debtor.
-- **FX offer** — a posted from→to FX offer. Others take it with `convert` (or `take_fx`). Path pay uses it to size a hop when the poster is in the middle.
+- **FX offer** — a posted from→to FX offer. Others rebook a claim or fill the order with `take_fx`. Path pay uses it to size a hop when the poster is in the middle.
 
 Alice uses **Send** to pay Carol $1. Suppose everyone starts even and Tally finds a fee-free path through Bob:
 
@@ -147,11 +147,17 @@ Claims are fungible: a claim on a debtor is just part of the debtor’s `Pair` b
 
 ## Currency (FX)
 
-Anyone posts `st_fx_ofr`: from-asset → to-asset, `side` (`Buy` for the creditor, `Sell` for the debtor) (which debt direction the offer applies to), fixed fee in from-asset, rate (human “to per 1 from” in the plugin), `remaining` (from-asset still accepted), expiry. That is an **offer**.
+Anyone posts `st_fx_ofr`: from-asset → to-asset, `side` (`Buy` for the creditor, `Sell` for the debtor), fixed fee in from-asset, rate (human “to per 1 from” in the plugin), `remaining` (from-asset still accepted), expiry. That is an **offer**.
 
-`convert` is a take: sender uses the **counterparty’s** live quote, not their own. It reduces the leftover `from_asset` claim between the two and rebooks that amount in `to_asset` at that offer, auto-netting against any `to_asset` claim the other way. Neither party can re-denominate a claim at a rate they set themselves.
+`take_fx(poster, from_asset, to_asset, execution, amount_from, bound)` uses the poster’s live quote. The taker cannot use their own rate.
 
-`take_fx` takes a posted order (`side` (`Buy` for the creditor, `Sell` for the debtor) picks the row). A **buy** rebooks any from-asset the taker still owes the poster (as in `convert`), then opens both legs for the rest: the taker owes the poster the from-asset and the poster owes the taker the priced to-asset (each leg needs that party’s line as capacity, or a reverse claim to unwind). A **sell** only rebooks from-asset the poster owes the taker. A creditor-side order posted with `rebook_only` behaves like a buy that can only rebook: it refuses a take larger than what the taker owes the poster, and path pay ignores it.
+- `RebookOnly` (plugin `rebookFx`, Medium trust) follows the existing claim and caps the fill at what is owed. It changes the denomination, nets against the reverse claim in the destination asset and never opens a trade.
+- `TakeOrder(Buy)` (plugin `takeFx`, High trust) rebooks what the taker owes, then opens both legs for the rest. Each new leg needs line capacity or a reverse claim to unwind. A poster’s `rebook_only` buy rejects an order larger than the existing debt.
+- `TakeOrder(Sell)` only rebooks what the poster owes the taker.
+
+The bound is an unsigned destination-asset quantity, applied to this fill before netting against existing balances. `MinReceive(40)` requires a net receipt of at least 40; `MaxDebt(40)` allows at most 40 of net debt and requires a debt slice. Zero never permits net debt. A mixed buy charges the fixed fee on each slice and checks the bound once against their net. For example, a receipt of 60 and debt of 100 meet `MaxDebt(40)` but not `MaxDebt(39)`.
+
+Plugin callers pass a tagged decimal, e.g. `{ tag: "min-receive", val: "1.25" }` or `{ tag: "max-debt", val: "1.25" }`. This replaces the old `convert` call and signed `takeFx` limit. History still labels rebooked amounts `convert` and newly opened trades `take`.
 
 Path pay does **not** rebook. It only uses the middle man’s quote to size the next hop.
 
@@ -212,8 +218,7 @@ The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `
 | `forgive` | Creditor write-off of what a debtor owes them (one-sided) |
 | `disown` | Debtor reduces what they owe one account, to zero and no further, with an optional memo (one-sided, irreversible) |
 | `st_fx_ofr` / `rm_fx_ofr` | Post / remove a from→to FX offer |
-| `convert` | Take the counterparty’s FX offer and rebook |
-| `take_fx` | Take a posted FX order (rebook, or open both legs) |
+| `take_fx` | Rebook a claim or take a posted order with an explicit receipt floor or debt cap |
 | `st_relay` / `rm_relay` | Post / remove a Tally↔Tally relay curve |
 | `st_tok_relay` / `rm_tok_relay` | Fund a Tally↔token pool / close it and recover its token reserve |
 | `tok_relay_out` / `tok_relay_in` | Draw Tally on the owner for tokens / sell tokens (from the sender's credit to Tally, not the vault) for Tally owed by the owner |

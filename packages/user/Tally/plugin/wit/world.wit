@@ -3,6 +3,8 @@ package tally:plugin;
 interface types {
     enum claim-side { buy, sell }
     enum fx-side { buy, sell }
+    /// Unsigned human decimal in the destination asset. A zero limit never allows net debt.
+    variant fx-bound { min-receive(string), max-debt(string) }
     enum cash-direction { in, out }
     enum request-kind { invoice, please-book }
 
@@ -41,7 +43,7 @@ interface helpers {
 
 interface api {
     use host:types/types.{error};
-    use types.{created-invite, token-sell-leg, claim-side, fx-side, cash-direction, request-kind};
+    use types.{created-invite, token-sell-leg, claim-side, fx-side, fx-bound, cash-direction, request-kind};
 
     /// Creditor posts/updates a credit line to `debtor` in `asset-id`.
     /// `limit` is a human decimal string (e.g. `"100.00"`).
@@ -147,7 +149,7 @@ interface api {
         max-cost: string,
     ) -> result<_, error>;
 
-    /// Post one side of a from→to quote. Others take it with `convert`.
+    /// Post one side of a from→to quote. Use rebook-fx or take-fx to fill it.
     /// `buy`: the quote applies when they owe you
     /// `from-asset`. The fee is added. `sell`: it applies when you owe them.
     /// The fee comes off. The other direction is a second post.
@@ -236,30 +238,26 @@ interface api {
         memo: string,
     ) -> result<_, error>;
 
-    /// Take the counterparty's currency-policy offer and rebook leftover
-    /// from-asset on this pair into to-asset. Amounts are human decimals.
-    convert: func(
-        counterparty: string,
+    /// Rebook only the existing claim at the poster's rate. Use max-debt when
+    /// you owe the poster and min-receive when the poster owes you.
+    rebook-fx: func(
+        poster: string,
         from-asset: u16,
         to-asset: u16,
         amount-from: string,
-        min-to: string,
+        bound: fx-bound,
     ) -> result<_, error>;
 
-    /// Take the clicked from→to order. `side` is that row.
-    /// A buy rebooks from-asset you already owe them, then opens the rest.
-    /// Their claim on you in that asset does not switch this to the sell.
-    /// `to-bound` is the taker's to-asset net for this call, as a signed
-    /// human decimal. It is not stored. Positive floors a receipt, negative
-    /// caps a debt, and zero rejects finishing in debt. A buy with nothing
-    /// already owed rejects a debt cap.
+    /// Take one posted side. A buy rebooks what you owe, then opens the rest
+    /// unless the poster allows only rebooking. A sell only rebooks what the
+    /// poster owes you. The bound applies to the net of both slices.
     take-fx: func(
         poster: string,
         from-asset: u16,
         to-asset: u16,
         side: fx-side,
         amount-from: string,
-        to-bound: string,
+        bound: fx-bound,
     ) -> result<_, error>;
 
     /// Multi-hop path payment along a sealed `route` from `quotePath`.

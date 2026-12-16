@@ -4,9 +4,9 @@
 mod tests {
     use crate::route::QuotedHop;
     use crate::tables::{
-        Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, FxOffer, FxSide,
-        InitTable, Pair, PairTable, PayAuth, PayAuthTab, PayRequest, RequestKind, TallyInvite,
-        TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
+        Asset, BookAuth, CashDirection, CashQuote, ClaimOffer, ClaimSide, FxBound, FxExecution,
+        FxOffer, FxSide, InitTable, Pair, PairTable, PayAuth, PayAuthTab, PayRequest, RequestKind,
+        TallyInvite, TallyInviteTable, TallyRelay, TokenRelay, TokenSellLeg, PPM_SCALE, RATE_SCALE,
     };
     use crate::Wrapper;
     use psibase::fracpack::Pack;
@@ -4082,10 +4082,8 @@ mod tests {
         Ok(())
     }
 
-    /// When the taker owes the from-asset, `convert` books the to-asset as new
-    /// debt with no line check, so zero is not accepted as "no cap".
     #[psibase::test_case(packages("Tally"))]
-    fn test_convert_refuses_an_uncapped_debt(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_rebook_bound_follows_live_debt(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let gary = account!("gary");
@@ -4093,7 +4091,69 @@ mod tests {
         chain.new_account(gary).unwrap();
         let aud = Asset::get_by_symbol_assert(account!("aud")).id;
         let usd = Asset::get_by_symbol_assert(account!("usd")).id;
-        // Alice owes Gary 100 AUD. Gary converts what he is owed at 1:1.
+        for side in [FxSide::Buy(()), FxSide::Sell(())] {
+            Wrapper::push_from(&chain, gary)
+                .st_fx_ofr(
+                    aud,
+                    usd,
+                    side,
+                    Quantity::new(0),
+                    RATE_SCALE,
+                    Quantity::new(100),
+                    None,
+                    false,
+                )
+                .get()?;
+        }
+        let rebook = |bound| {
+            Wrapper::push_from(&chain, alice)
+                .take_fx(
+                    gary,
+                    aud,
+                    usd,
+                    FxExecution::RebookOnly(()),
+                    Quantity::new(100),
+                    bound,
+                )
+                .get()
+        };
+        Wrapper::push_from(&chain, alice)
+            .deposit(gary, aud, Quantity::new(100), None)
+            .get()?;
+        let err = rebook(FxBound::MinReceive(Quantity::new(100)))
+            .expect_err("Alice owes Gary, so she must cap her debt");
+        assert!(err.to_string().contains("FX bound not met"), "{err}");
+
+        // Alice's 100 USD cap matches the quote, but Gary now owes her instead.
+        Wrapper::push_from(&chain, gary)
+            .deposit(alice, aud, Quantity::new(200), None)
+            .get()?;
+        let err = rebook(FxBound::MaxDebt(Quantity::new(100)))
+            .expect_err("a stale debt cap cannot authorize a receipt");
+        assert!(err.to_string().contains("FX bound not met"), "{err}");
+        let err = rebook(FxBound::MinReceive(Quantity::new(101)))
+            .expect_err("the receipt is only 100 USD");
+        assert!(err.to_string().contains("FX bound not met"), "{err}");
+        assert_eq!(exp(&chain, alice, gary, aud), 100);
+        assert_eq!(exp(&chain, alice, gary, usd), 0);
+        rebook(FxBound::MinReceive(Quantity::new(100)))?;
+        assert_eq!(exp(&chain, alice, gary, aud), 0);
+        assert_eq!(exp(&chain, alice, gary, usd), 100);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_rebook_enforces_zero_and_positive_debt_caps(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let gary = account!("gary");
+        chain.new_account(alice).unwrap();
+        chain.new_account(gary).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        // Alice owes Gary 100 AUD. At 1:1 even a zero cap must reject the new debt.
         Wrapper::push_from(&chain, alice)
             .deposit(gary, aud, Quantity::new(100), None)
             .get()?;
@@ -4111,21 +4171,43 @@ mod tests {
             .get()?;
 
         let err = Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(0))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(0)),
+            )
             .trace
             .error
             .clone()
             .unwrap_or_default();
-        assert!(err.contains("min_to must cap the new debt"), "{err}");
+        assert!(err.contains("FX bound not met"), "{err}");
         assert_eq!(exp(&chain, gary, alice, aud), 100);
 
         // A cap below the price is refused, and one that covers it fills.
-        assert!(Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(99))
+        let err = Wrapper::push_from(&chain, alice)
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(99)),
+            )
             .get()
-            .is_err());
+            .expect_err("100 USD exceeds the debt cap of 99");
+        assert!(err.to_string().contains("FX bound not met"), "{err}");
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(100))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(100)),
+            )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, usd), 100);
         Ok(())
@@ -4818,12 +4900,13 @@ mod tests {
         );
 
         let john_converts = Wrapper::push_from(&chain, john)
-            .convert(
+            .take_fx(
                 michelle,
                 weetbix,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(BISCUITS),
-                Quantity::new(DOLLARS),
+                FxBound::MaxDebt(Quantity::new(DOLLARS)),
             )
             .get()
             .expect_err("John does not owe Michelle the biscuits");
@@ -4835,12 +4918,13 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, isabelle)
-            .convert(
+            .take_fx(
                 michelle,
                 weetbix,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(BISCUITS),
-                Quantity::new(DOLLARS),
+                FxBound::MaxDebt(Quantity::new(DOLLARS)),
             )
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, weetbix), BISCUITS);
@@ -4969,9 +5053,9 @@ mod tests {
                 michelle,
                 kwh,
                 aud,
-                FxSide::Buy(()),
+                FxExecution::TakeOrder(FxSide::Buy(())),
                 Quantity::new(CHARGE),
-                quoted_aud as i64,
+                FxBound::MinReceive(Quantity::new(quoted_aud)),
             )
             .get()
             .expect_err("John does not owe Michelle the kWh");
@@ -4984,12 +5068,13 @@ mod tests {
             "{john_takes}"
         );
         let john_converts = Wrapper::push_from(&chain, john)
-            .convert(
+            .take_fx(
                 michelle,
                 kwh,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(CHARGE),
-                Quantity::new(quoted_aud),
+                FxBound::MaxDebt(Quantity::new(quoted_aud)),
             )
             .get()
             .expect_err("John does not owe Michelle the kWh");
@@ -5017,9 +5102,9 @@ mod tests {
                 michelle,
                 kwh,
                 aud,
-                FxSide::Buy(()),
+                FxExecution::TakeOrder(FxSide::Buy(())),
                 Quantity::new(CHARGE),
-                -(quoted_aud as i64),
+                FxBound::MaxDebt(Quantity::new(quoted_aud)),
             )
             .get()?;
         assert_eq!(exp(&chain, michelle, isabelle, kwh), 0);
@@ -5110,9 +5195,9 @@ mod tests {
                 michelle,
                 kwh,
                 aud,
-                FxSide::Buy(()),
+                FxExecution::TakeOrder(FxSide::Buy(())),
                 Quantity::new(TRADE),
-                quoted_aud as i64,
+                FxBound::MinReceive(Quantity::new(quoted_aud)),
             )
             .get()
             .expect_err("the buy is a rebook of debt John does not owe");
@@ -11739,7 +11824,7 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Tally"))]
-    fn test_fx_offer_convert(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_fx_offer_rebook(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
 
         let alice = account!("alice");
@@ -11776,7 +11861,14 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(50))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(50)),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, gary, alice, aud), 0);
@@ -11787,6 +11879,55 @@ mod tests {
 
     /// No from-asset debt. A buy books both legs at the order rate.
     /// Lines are capacity. No forward offer.
+    #[psibase::test_case(packages("Tally"))]
+    fn test_take_fx_sell_only_rebooks_the_posters_debt(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init().get()?;
+        let alice = account!("alice");
+        let gary = account!("gary");
+        chain.new_account(alice).unwrap();
+        chain.new_account(gary).unwrap();
+        let aud = Asset::get_by_symbol_assert(account!("aud")).id;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let poster = Wrapper::push_from(&chain, gary);
+        poster.deposit(alice, aud, 60.into(), None).get()?;
+        poster
+            .st_fx_ofr(
+                aud,
+                usd,
+                FxSide::Sell(()),
+                10.into(),
+                RATE_SCALE,
+                100.into(),
+                None,
+                false,
+            )
+            .get()?;
+        let sell = |bound| {
+            Wrapper::push_from(&chain, alice).take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Sell(())),
+                100.into(),
+                bound,
+            )
+        };
+        sell(FxBound::MaxDebt(50.into())).match_error("FX bound not met")?;
+        sell(FxBound::MinReceive(51.into())).match_error("FX bound not met")?;
+        sell(FxBound::MinReceive(50.into())).get()?;
+        assert_eq!(exp(&chain, alice, gary, aud), 0);
+        assert_eq!(exp(&chain, gary, alice, aud), 0);
+        assert_eq!(exp(&chain, alice, gary, usd), 50);
+        assert_eq!(
+            FxOffer::get_assert(gary, aud, usd, false).remaining.value,
+            40
+        );
+        sell(FxBound::MinReceive(0.into())).match_error("nothing to convert in from_asset")?;
+        Ok(())
+    }
+
     #[psibase::test_case(packages("Tally"))]
     fn test_take_fx_books_both_legs_at_order_rate(
         chain: psibase::Chain,
@@ -11816,7 +11957,14 @@ mod tests {
             .get()?;
 
         let missing = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 45)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(45)),
+            )
             .get()
             .expect_err("Gary has not lined Alice in USD");
         assert!(
@@ -11831,28 +11979,46 @@ mod tests {
             .st_crd_lne(alice, usd, Quantity::new(1_000), false)
             .get()?;
         let short = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 46)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(46)),
+            )
             .get()
-            .expect_err("fee leaves 45, below the signed floor");
-        assert!(
-            short.to_string().contains("trade output below min_to"),
-            "{short}"
-        );
+            .expect_err("fee leaves 45, below the receipt floor");
+        assert!(short.to_string().contains("FX bound not met"), "{short}");
         // Nothing is owed, so the fill is a receipt. A debt cap is the
         // other side and must not open the position.
         let debt_side = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -40)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(40)),
+            )
             .get()
-            .expect_err("a fresh buy signed as debt");
+            .expect_err("a fresh buy cannot use a debt cap");
         assert!(
-            debt_side.to_string().contains("trade output below min_to"),
+            debt_side.to_string().contains("FX bound not met"),
             "{debt_side}"
         );
         assert_eq!(exp(&chain, alice, gary, aud), 0);
         assert_eq!(exp(&chain, gary, alice, usd), 0);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 45)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(45)),
+            )
             .get()?;
         // 100 − 10 fee, then half.
         assert_eq!(exp(&chain, alice, gary, aud), 100);
@@ -11898,7 +12064,14 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -50)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(50)),
+            )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 0);
         assert_eq!(exp(&chain, alice, gary, usd), 50);
@@ -11920,7 +12093,7 @@ mod tests {
     }
 
     /// A buy larger than the old bill rebooks that bill and opens the rest.
-    /// The signed bound is the net of the two to-asset results.
+    /// The receipt floor applies to the net of both to-asset results.
     #[psibase::test_case(packages("Tally"))]
     fn test_take_fx_buy_fills_past_existing_debt(
         chain: psibase::Chain,
@@ -11962,17 +12135,28 @@ mod tests {
 
         // 10 rebooks to 5 of debt. 90 opens 45 of receipt. Net 40.
         let short = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 41)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(41)),
+            )
             .get()
-            .expect_err("net receipt is 40, below the signed floor");
-        assert!(
-            short.to_string().contains("trade output below min_to"),
-            "{short}"
-        );
+            .expect_err("net receipt is 40, below the receipt floor");
+        assert!(short.to_string().contains("FX bound not met"), "{short}");
         assert_eq!(exp(&chain, alice, gary, aud), 10);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 40)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(40)),
+            )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 90);
         assert_eq!(exp(&chain, gary, alice, usd), 40);
@@ -12023,7 +12207,14 @@ mod tests {
             .get()?;
 
         let past = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(150), -50)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(150),
+                FxBound::MaxDebt(Quantity::new(50)),
+            )
             .get()
             .expect_err("150 is more than the 100 Gary owes");
         assert!(
@@ -12034,7 +12225,14 @@ mod tests {
         assert_eq!(exp(&chain, gary, alice, usd), 0);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -50)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(50)),
+            )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 0);
         assert_eq!(exp(&chain, alice, gary, usd), 50);
@@ -12046,7 +12244,14 @@ mod tests {
 
         // The debt is settled. Budget is left, but it cannot open a trade.
         let none = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(10), 0)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(10),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()
             .expect_err("Gary owes nothing");
         assert!(
@@ -12094,7 +12299,14 @@ mod tests {
                 )
                 .get()?;
             let taken = Wrapper::push_from(&chain, gary)
-                .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 50)
+                .take_fx(
+                    alice,
+                    aud,
+                    usd,
+                    FxExecution::TakeOrder(FxSide::Buy(())),
+                    Quantity::new(100),
+                    FxBound::MinReceive(Quantity::new(50)),
+                )
                 .get();
             if rebook_only {
                 let err = taken.expect_err("no debt to settle");
@@ -12178,10 +12390,9 @@ mod tests {
         Ok(())
     }
 
-    /// A signed receipt must not fill as a debt of the same size when the
-    /// from-asset exposure crosses the preview. A signed wash is not unbounded.
+    /// A receipt floor rules out debt even when the minimum is zero.
     #[psibase::test_case(packages("Tally"))]
-    fn test_take_fx_bound_keeps_signed_side(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_take_fx_min_receive_rejects_debt(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let gary = account!("gary");
@@ -12217,27 +12428,38 @@ mod tests {
             )
             .get()?;
 
-        // Preview at owed 49 signs a receipt of 1. Execution at owed 51 is a
+        // A preview at 49 owed shows a receipt of 1. Execution at owed 51 is a
         // debt of 1. The same absolute bound must not pass.
         let crossed = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 1)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(1)),
+            )
             .get()
-            .expect_err("a signed receipt cannot fill as a debt");
+            .expect_err("a receipt floor cannot fill as a debt");
         assert!(
-            crossed.to_string().contains("trade output below min_to"),
+            crossed.to_string().contains("FX bound not met"),
             "{crossed}"
         );
         assert_eq!(exp(&chain, alice, gary, aud), 51);
 
-        // A previewed wash signs 0. A later debt is still rejected.
+        // A zero receipt floor allows a wash but not a debt.
         let wash = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 0)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()
-            .expect_err("a signed wash cannot fill as a debt");
-        assert!(
-            wash.to_string().contains("trade output below min_to"),
-            "{wash}"
-        );
+            .expect_err("a zero receipt floor cannot fill as a debt");
+        assert!(wash.to_string().contains("FX bound not met"), "{wash}");
         assert_eq!(exp(&chain, alice, gary, aud), 51);
 
         // The wash has to hold after the debt covers the whole click. A pure
@@ -12252,22 +12474,33 @@ mod tests {
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 100);
         let covered = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 0)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()
-            .expect_err("a signed wash cannot fill as a pure rebook");
+            .expect_err("a zero receipt floor cannot fill as a pure rebook");
         assert!(
-            covered.to_string().contains("trade output below min_to"),
+            covered.to_string().contains("FX bound not met"),
             "{covered}"
         );
         // 100 at half becomes 50 of debt. A cap of 49 is the same miss.
         let cap = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -49)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(49)),
+            )
             .get()
-            .expect_err("pure rebook debt is 50, below a cap of -49");
-        assert!(
-            cap.to_string().contains("trade output below min_to"),
-            "{cap}"
-        );
+            .expect_err("pure rebook debt of 50 exceeds the cap of 49");
+        assert!(cap.to_string().contains("FX bound not met"), "{cap}");
         assert_eq!(exp(&chain, alice, gary, aud), 100);
         assert_eq!(exp(&chain, alice, gary, usd), 0);
         Ok(())
@@ -12311,19 +12544,30 @@ mod tests {
             )
             .get()?;
 
-        // 80 + 10 rebooks to 45 of debt. 20 − 10 opens 5 of receipt. Net is -40.
+        // 80 + 10 rebooks to 45 of debt. 20 − 10 opens 5 of receipt. Net debt is 40.
         let over = Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -39)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(39)),
+            )
             .get()
-            .expect_err("net is -40, below a cap of -39");
-        assert!(
-            over.to_string().contains("trade output below min_to"),
-            "{over}"
-        );
+            .expect_err("net debt of 40 exceeds the cap of 39");
+        assert!(over.to_string().contains("FX bound not met"), "{over}");
         assert_eq!(exp(&chain, alice, gary, aud), 80);
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), -40)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(40)),
+            )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 20);
         assert_eq!(exp(&chain, alice, gary, usd), 40);
@@ -12367,7 +12611,14 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, gary)
-            .take_fx(alice, aud, usd, FxSide::Buy(()), Quantity::new(100), 50)
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::TakeOrder(FxSide::Buy(())),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(50)),
+            )
             .get()?;
         assert_eq!(exp(&chain, alice, gary, aud), 99);
         assert_eq!(exp(&chain, gary, alice, aud), 0);
@@ -12377,12 +12628,10 @@ mod tests {
         Ok(())
     }
 
-    /// Debtor takes the creditor's rebook quote. `min_to` is a floor on the
-    /// new to-asset debt, so a worse rate still clears it. Alice signed for
-    /// 50 USD (`test_fx_offer_convert`). Gary then posts 5.0. That
-    /// take must not land: she would owe 500 USD for the same 100 AUD.
+    /// Alice caps her new debt at 50 USD. Gary replaces the quote with one
+    /// that would charge 500 USD for the same 100 AUD.
     #[psibase::test_case(packages("Tally"))]
-    fn test_convert_debtor_min_to_rejects_worse_rate(
+    fn test_rebook_max_debt_rejects_worse_rate(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -12431,13 +12680,17 @@ mod tests {
             )
             .get()?;
         let taken = Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(50))
-            .get();
-        assert!(
-            taken.is_err(),
-            "convert let a debtor-side take clear min_to=50 at 5.0 (new debt 500); \
-             the bound has to cap what the taker will owe, got {taken:?}"
-        );
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(50)),
+            )
+            .get()
+            .expect_err("the new debt exceeds the cap");
+        assert!(taken.to_string().contains("FX bound not met"), "{taken}");
         assert_eq!(
             exp(&chain, gary, alice, aud),
             100,
@@ -12497,12 +12750,13 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, isabelle)
-            .convert(
+            .take_fx(
                 john,
                 kwh,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(ten_kwh),
-                Quantity::new(u64::MAX),
+                FxBound::MaxDebt(Quantity::new(u64::MAX)),
             )
             .get()?;
 
@@ -12560,18 +12814,19 @@ mod tests {
             )
             .get()?;
 
-        let wrong_side = Wrapper::push_from(&chain, isabelle).convert(
+        let wrong_side = Wrapper::push_from(&chain, isabelle).take_fx(
             john,
             kwh,
             aud,
+            FxExecution::RebookOnly(()),
             Quantity::new(ten_kwh),
-            Quantity::new(0),
+            FxBound::MinReceive(Quantity::new(0)),
         );
         let err = wrong_side
             .trace
             .error
             .as_deref()
-            .unwrap_or("(no error — convert succeeded)");
+            .unwrap_or("(no error — rebooking succeeded)");
         assert!(
             err.contains("FxOffer not found"),
             "creditor-side quote must not rebook debt John owes, got {err}"
@@ -12597,7 +12852,14 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, kwh, aud, Quantity::new(ten_kwh), Quantity::new(0))
+            .take_fx(
+                john,
+                kwh,
+                aud,
+                FxExecution::RebookOnly(()),
+                Quantity::new(ten_kwh),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, isabelle, john, kwh), 0);
@@ -12661,12 +12923,13 @@ mod tests {
             .get()?;
 
         Wrapper::push_from(&chain, isabelle)
-            .convert(
+            .take_fx(
                 john,
                 kwh,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(five_kwh),
-                Quantity::new(creditor_aud),
+                FxBound::MaxDebt(Quantity::new(creditor_aud)),
             )
             .get()?;
 
@@ -12704,7 +12967,14 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, kwh, aud, Quantity::new(five_kwh), Quantity::new(0))
+            .take_fx(
+                john,
+                kwh,
+                aud,
+                FxExecution::RebookOnly(()),
+                Quantity::new(five_kwh),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, isabelle, john, kwh), five_kwh);
@@ -12764,18 +13034,19 @@ mod tests {
             .get()?;
 
         for take in [one_kwh, one_kwh / 2] {
-            let rejected = Wrapper::push_from(&chain, isabelle).convert(
+            let rejected = Wrapper::push_from(&chain, isabelle).take_fx(
                 john,
                 kwh,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(take),
-                Quantity::new(0),
+                FxBound::MinReceive(Quantity::new(0)),
             );
             let err = rejected
                 .trace
                 .error
                 .as_deref()
-                .unwrap_or("(no error — convert succeeded)");
+                .unwrap_or("(no error — rebooking succeeded)");
             assert!(
                 err.contains("fixed fee consumes entire amount"),
                 "take {take} with a {fee_kwh} fee: {err}"
@@ -12807,12 +13078,13 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(
+            .take_fx(
                 john,
                 kwh,
                 aud,
+                FxExecution::RebookOnly(()),
                 Quantity::new(one_kwh),
-                Quantity::new(creditor_aud),
+                FxBound::MaxDebt(Quantity::new(creditor_aud)),
             )
             .get()?;
 
@@ -12893,18 +13165,19 @@ mod tests {
         Wrapper::push_from(&chain, isabelle)
             .deposit(john, aud, Quantity::new(1), None)
             .get()?;
-        let missing = Wrapper::push_from(&chain, isabelle).convert(
+        let missing = Wrapper::push_from(&chain, isabelle).take_fx(
             john,
             aud,
             usd,
+            FxExecution::RebookOnly(()),
             Quantity::new(1),
-            Quantity::new(0),
+            FxBound::MaxDebt(Quantity::new(1)),
         );
         let err = missing
             .trace
             .error
             .as_deref()
-            .unwrap_or("(no error — convert succeeded)");
+            .unwrap_or("(no error — rebooking succeeded)");
         assert!(
             err.contains("FxOffer not found"),
             "USD→AUD must not quote AUD→USD, got {err}"
@@ -12922,7 +13195,14 @@ mod tests {
             .deposit(john, usd, Quantity::new(ten), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, usd, aud, Quantity::new(ten), Quantity::new(114_000))
+            .take_fx(
+                john,
+                usd,
+                aud,
+                FxExecution::RebookOnly(()),
+                Quantity::new(ten),
+                FxBound::MaxDebt(Quantity::new(114_000)),
+            )
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, usd), 0);
         assert_eq!(exp(&chain, john, isabelle, aud), 114_000);
@@ -12942,7 +13222,14 @@ mod tests {
             .deposit(isabelle, usd, Quantity::new(ten), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, usd, aud, Quantity::new(ten), Quantity::new(0))
+            .take_fx(
+                john,
+                usd,
+                aud,
+                FxExecution::RebookOnly(()),
+                Quantity::new(ten),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, usd), 0);
         assert_eq!(exp(&chain, isabelle, john, aud), 114_000);
@@ -12980,7 +13267,14 @@ mod tests {
             .deposit(john, aud, Quantity::new(ten), None)
             .get()?;
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, aud, usd, Quantity::new(ten), Quantity::new(79_167))
+            .take_fx(
+                john,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(ten),
+                FxBound::MaxDebt(Quantity::new(79_167)),
+            )
             .get()?;
         assert_eq!(exp(&chain, john, isabelle, aud), 0);
         assert_eq!(exp(&chain, john, isabelle, usd), 79_167);
@@ -12998,7 +13292,14 @@ mod tests {
             .get()?;
         // John owes it this time, so it rounds down.
         Wrapper::push_from(&chain, isabelle)
-            .convert(john, aud, usd, Quantity::new(ten), Quantity::new(0))
+            .take_fx(
+                john,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(ten),
+                FxBound::MinReceive(Quantity::new(0)),
+            )
             .get()?;
         assert_eq!(exp(&chain, isabelle, john, aud), 0);
         assert_eq!(exp(&chain, isabelle, john, usd), 79_166);
@@ -13011,8 +13312,8 @@ mod tests {
         Ok(())
     }
 
-    /// A debt the taker owes rounds up when it is rebooked, so taking a
-    /// convert in slices costs what taking it at once does. At 0.65, 6 AUD is
+    /// A debt the taker owes rounds up when it is rebooked, so rebooking
+    /// in slices costs what taking it at once does. At 0.65, 6 AUD is
     /// 3.9 USD: one take owes 4, and so do two takes of 3.
     #[psibase::test_case(packages("Tally"))]
     fn test_a_rebooked_debt_rounds_up_so_slices_save_nothing(
@@ -13036,7 +13337,14 @@ mod tests {
             .get()?;
         for _ in 0..2 {
             Wrapper::push_from(&chain, n.isabelle)
-                .convert(n.john, n.aud, n.usd, Quantity::new(3), Quantity::new(2))
+                .take_fx(
+                    n.john,
+                    n.aud,
+                    n.usd,
+                    FxExecution::RebookOnly(()),
+                    Quantity::new(3),
+                    FxBound::MaxDebt(Quantity::new(2)),
+                )
                 .get()?;
         }
         assert_eq!(exp(&chain, n.john, n.isabelle, n.aud), 0);
@@ -13044,10 +13352,10 @@ mod tests {
         Ok(())
     }
 
-    /// From-asset `remaining` caps convert and path FX. A take larger than
+    /// From-asset `remaining` caps rebooking and path FX. A take larger than
     /// what is left is rejected whole. Posting again replaces what is left.
     #[psibase::test_case(packages("Tally"))]
-    fn test_fx_offer_remaining_caps_convert_and_path(
+    fn test_fx_offer_remaining_caps_rebook_and_path(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -13102,17 +13410,18 @@ mod tests {
             )
             .get()?;
 
-        let over = Wrapper::push_from(&chain, alice).convert(
+        let over = Wrapper::push_from(&chain, alice).take_fx(
             gary,
             aud,
             usd,
+            FxExecution::RebookOnly(()),
             Quantity::new(100),
-            Quantity::new(u64::MAX),
+            FxBound::MaxDebt(Quantity::new(u64::MAX)),
         );
         let err = over.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
             err.contains("fx offer amount exceeds remaining"),
-            "convert over remaining: {err}"
+            "rebook over remaining: {err}"
         );
         assert_eq!(exp(&chain, gary, alice, aud), 100);
         assert_eq!(exp(&chain, gary, alice, usd), 0);
@@ -13122,13 +13431,27 @@ mod tests {
         );
 
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(40), Quantity::new(20))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(40),
+                FxBound::MaxDebt(Quantity::new(20)),
+            )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 60);
         assert_eq!(exp(&chain, gary, alice, usd), 20);
         assert!(FxOffer::get(gary, aud, usd, true).is_none());
         assert!(Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(1), Quantity::new(0))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(1),
+                FxBound::MaxDebt(Quantity::new(1)),
+            )
             .get()
             .is_err());
         assert_eq!(exp(&chain, gary, alice, aud), 60);
@@ -13146,12 +13469,13 @@ mod tests {
                 false,
             )
             .get()?;
-        let partial = Wrapper::push_from(&chain, alice).convert(
+        let partial = Wrapper::push_from(&chain, alice).take_fx(
             gary,
             aud,
             usd,
+            FxExecution::RebookOnly(()),
             Quantity::new(100),
-            Quantity::new(u64::MAX),
+            FxBound::MaxDebt(Quantity::new(u64::MAX)),
         );
         let err = partial.trace.error.as_deref().unwrap_or("(no error)");
         assert!(
@@ -13178,7 +13502,14 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(60), Quantity::new(30))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(60),
+                FxBound::MaxDebt(Quantity::new(30)),
+            )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 0);
         assert_eq!(exp(&chain, gary, alice, usd), 50);
@@ -13286,10 +13617,10 @@ mod tests {
         Ok(())
     }
 
-    /// Convert nets `from_asset` before the rebook. A reverse claim of 40 against
+    /// Rebooking nets `from_asset` before the rebook. A reverse claim of 40 against
     /// a 100 claim leaves 60 to convert — no separate `net` first.
     #[psibase::test_case(packages("Tally"))]
-    fn test_convert_nets_from_asset_first(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_rebook_nets_from_asset_first(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let gary = account!("gary");
@@ -13310,7 +13641,7 @@ mod tests {
             )
             .get()?;
         // Reverse 40 AUD (Gary books value from Alice). Deposit auto-nets
-        // to 60; convert also nets, so a live two-way book is the same.
+        // to 60; rebooking also nets, so a live two-way book is the same.
         Wrapper::push_from(&chain, gary)
             .deposit(alice, aud, Quantity::new(40), None)
             .get()?;
@@ -13330,7 +13661,14 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(60))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(60)),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, gary, alice, aud), 0);
@@ -13339,9 +13677,9 @@ mod tests {
         Ok(())
     }
 
-    /// Reverse claim in the destination asset is cancelled by convert.
+    /// Reverse claim in the destination asset is cancelled by rebooking.
     #[psibase::test_case(packages("Tally"))]
-    fn test_convert_autonets_reverse_to_asset(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_rebook_autonets_reverse_to_asset(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let gary = account!("gary");
@@ -13380,7 +13718,14 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(100))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(100)),
+            )
             .get()?;
 
         assert_eq!(exp(&chain, gary, alice, aud), 0);
@@ -13390,7 +13735,7 @@ mod tests {
     }
 
     #[psibase::test_case(packages("Tally"))]
-    fn test_convert_uses_claim_debtor_when_both_quote(
+    fn test_rebook_uses_claim_debtor_when_both_quote(
         chain: psibase::Chain,
     ) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
@@ -13441,17 +13786,24 @@ mod tests {
 
         // Taker uses the maker's quote: Gary takes Alice's 0.50, not his 0.80.
         Wrapper::push_from(&chain, gary)
-            .convert(alice, aud, usd, Quantity::new(100), Quantity::new(50))
+            .take_fx(
+                alice,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MinReceive(Quantity::new(50)),
+            )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 0);
         assert_eq!(exp(&chain, gary, alice, usd), 50);
         Ok(())
     }
 
-    /// Convert uses the counterparty's quote, not the sender's. Alice cannot
+    /// Rebooking uses the counterparty's quote, not the sender's. Alice cannot
     /// rebook at her own 1:1; she can take Gary's 0.50.
     #[psibase::test_case(packages("Tally"))]
-    fn test_convert_uses_counterparty_offer(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn test_rebook_uses_counterparty_offer(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
         let alice = account!("alice");
         let gary = account!("gary");
@@ -13484,16 +13836,22 @@ mod tests {
             )
             .get()?;
 
-        let no_offer =
-            Wrapper::push_from(&chain, alice).convert(gary, aud, usd, 100.into(), 100.into());
+        let no_offer = Wrapper::push_from(&chain, alice).take_fx(
+            gary,
+            aud,
+            usd,
+            FxExecution::RebookOnly(()),
+            100.into(),
+            FxBound::MaxDebt(100.into()),
+        );
         let err = no_offer
             .trace
             .error
             .as_deref()
-            .unwrap_or("(no error — convert succeeded)");
+            .unwrap_or("(no error — rebooking succeeded)");
         assert!(
             err.contains("FxOffer not found"),
-            "test_convert_uses_counterparty_offer: want offer missing, got {err}"
+            "test_rebook_uses_counterparty_offer: want offer missing, got {err}"
         );
         assert_eq!(exp(&chain, gary, alice, aud), 100);
         assert_eq!(exp(&chain, gary, alice, usd), 0);
@@ -13511,7 +13869,14 @@ mod tests {
             )
             .get()?;
         Wrapper::push_from(&chain, alice)
-            .convert(gary, aud, usd, Quantity::new(100), Quantity::new(50))
+            .take_fx(
+                gary,
+                aud,
+                usd,
+                FxExecution::RebookOnly(()),
+                Quantity::new(100),
+                FxBound::MaxDebt(Quantity::new(50)),
+            )
             .get()?;
         assert_eq!(exp(&chain, gary, alice, aud), 0);
         assert_eq!(exp(&chain, gary, alice, usd), 50);
