@@ -30,6 +30,13 @@ impl Session for AuthAny {
         }
         Ok(())
     }
+
+    fn login_claim(_account_name: String) -> Result<Option<Claim>, CommonTypes::Error> {
+        if Client::get_sender() != "host" {
+            return Err(Unauthorized("session::login_claim").into());
+        }
+        Ok(None)
+    }
 }
 
 bindings::export!(AuthAny with_types_in bindings);
