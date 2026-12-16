@@ -1,5 +1,6 @@
-use crate::bindings::host::http::api as Server;
 use crate::bindings::host::client::api as Client;
+use crate::bindings::host::crypto::keyvault as HostCrypto;
+use crate::bindings::host::http::api as Server;
 use crate::bindings::host::types::types as CommonTypes;
 use crate::bindings::host::types::types::Pem;
 use crate::errors::ErrorType::*;
@@ -52,6 +53,13 @@ pub fn get_accounts_with_key(public_key: &str) -> Result<Vec<String>, CommonType
         }
     }
     Ok(accounts)
+}
+
+pub fn can_authorize(private_key: &Pem, account_name: &str) -> Result<bool, CommonTypes::Error> {
+    let specified_der = HostCrypto::to_der(&HostCrypto::pub_from_priv(private_key)?)?;
+    let actual_pem = find_pubkey(account_name)?.ok_or(KeyNotFound(account_name))?;
+    let actual_der = HostCrypto::to_der(&actual_pem)?;
+    Ok(specified_der == actual_der)
 }
 
 pub fn from_transact() -> bool {
