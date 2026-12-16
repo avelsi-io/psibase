@@ -1,16 +1,9 @@
 package supervisor:bridge;
 
 interface types {
-    record error {
-        code: u32,
-        producer: plugin-id,
-        message: string,
-    }
-
-    record plugin-id {
-        service: string,
-        plugin: string,
-    }
+    // Every host plugin's copy of this package must agree on these types,
+    // so composites can merge their supervisor:bridge imports.
+    use host:types/types.{error, plugin-id};
 
     variant body-types {
         bytes(list<u8>),

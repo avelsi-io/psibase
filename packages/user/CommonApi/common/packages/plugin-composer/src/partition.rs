@@ -5,7 +5,8 @@ use wac_graph::types::Package;
 use wac_graph::CompositionGraph;
 
 use crate::ids::{
-    is_hook_provider_export, is_unplugged_namespace, plugin_id_from_extern, PluginId, WasmPlugin,
+    is_hook_provider_export, is_unplugged, parse_extern_name, plugin_id_from_extern, PluginId,
+    WasmPlugin,
 };
 
 #[derive(Clone, Debug)]
@@ -79,7 +80,34 @@ fn inspect_all(plugins: &[WasmPlugin]) -> Result<HashMap<PluginId, PluginMeta>> 
         .collect()
 }
 
-/// WIT import closure of `entry`, minus unplugged namespaces and hook
+fn is(id: &PluginId, service: &str, plugin: &str) -> bool {
+    id.service == service && id.plugin == plugin
+}
+
+/// Compose-time privilege. A composite binds each Supervisor import once
+/// for all its members, so which member may import it is decided here.
+fn check_wiring_policy(compose: &[PluginId], metas: &HashMap<PluginId, PluginMeta>) -> Result<()> {
+    for id in compose {
+        for import in &metas[id].imports {
+            let Some((ns, pkg, iface)) = parse_extern_name(import) else {
+                continue;
+            };
+            let allowed = match (ns.as_str(), pkg.as_str(), iface.as_str()) {
+                ("supervisor", "bridge", _) => id.service == "host",
+                ("supervisor", "callstack", "read") => is(id, "host", "client"),
+                ("supervisor", "callstack", _) => false,
+                ("host", "auth", _) => is(id, "host", "http") || is(id, "host", "login"),
+                _ => true,
+            };
+            if !allowed {
+                anyhow::bail!("{id} may not import {import}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// WIT import closure of `entry`, minus unplugged plugins and hook
 /// providers other than `entry` itself. Plugins in the closure whose wasm
 /// is not in `plugins` stay out (their imports remain open).
 pub fn partition(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<Vec<PluginId>> {
@@ -93,7 +121,7 @@ pub fn partition(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<Vec<PluginI
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([entry.clone()]);
     while let Some(id) = queue.pop_front() {
-        if !seen.insert(id.clone()) || is_unplugged_namespace(&id.service) {
+        if !seen.insert(id.clone()) || is_unplugged(&id) {
             continue;
         }
         let Some(meta) = metas.get(&id) else {
@@ -109,6 +137,7 @@ pub fn partition(entry: &PluginId, plugins: &[WasmPlugin]) -> Result<Vec<PluginI
             }
         }
     }
+    check_wiring_policy(&compose, &metas)?;
     Ok(compose)
 }
 

@@ -31,10 +31,12 @@ pub struct WasmPlugin {
     pub wasm: Vec<u8>,
 }
 
-/// Namespaces that are never composed: the Supervisor provides them, or
-/// (for `host`) they stay individually instantiated.
-pub fn is_unplugged_namespace(namespace: &str) -> bool {
-    matches!(namespace, "host" | "wasi" | "supervisor")
+/// Plugins that are never composed: the Supervisor provides `wasi` and
+/// `supervisor`, and `host:types` stays individually instantiated because
+/// its `plugin-ref` resource does not plug.
+pub fn is_unplugged(id: &PluginId) -> bool {
+    matches!(id.service.as_str(), "wasi" | "supervisor")
+        || (id.service == "host" && id.plugin == "types")
 }
 
 /// Hook providers export a `transact-hook-*` interface. transact calls them

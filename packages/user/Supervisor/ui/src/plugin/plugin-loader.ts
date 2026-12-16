@@ -108,6 +108,10 @@ export class PluginLoader {
         }
     }
 
+    public loaded(): QualifiedPluginId[] {
+        return this.allLoadedPlugins.values();
+    }
+
     public async awaitReady() {
         await Promise.all(
             this.allLoadedPlugins
