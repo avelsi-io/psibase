@@ -7,6 +7,7 @@ mod forward_offer;
 mod fx_offer;
 mod group;
 mod group_debt;
+mod group_invite;
 mod helpers;
 mod init;
 mod invite;
@@ -704,6 +705,32 @@ pub mod tables {
         }
     }
 
+    /// Seat indices stay stable through revocation, replacement and acceptance.
+    #[table(name = "GroupSeatTable", index = 20)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupSeat {
+        pub group_id: u32,
+        pub index: u32,
+        pub label: Memo,
+        pub invite_id: Option<u32>,
+    }
+
+    impl GroupSeat {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.group_id, self.index)
+        }
+    }
+
+    #[table(name = "GroupLinkTable", index = 21)]
+    #[derive(Clone, Debug, Pack, Unpack, ToSchema, Serialize, Deserialize)]
+    pub struct GroupLink {
+        #[primary_key]
+        pub invite_id: u32,
+        pub group_id: u32,
+        pub index: u32,
+    }
+
     /// Service key for sealed routes and settlement proposals. The key is
     /// objective state and arrives as an action argument. The seal keeps
     /// details out of the UI and plugin, not from services, validators or
@@ -763,6 +790,8 @@ rows! {
     GroupInvoice in GroupInvoiceTable,
     GroupPayments in GroupPaymentsTable,
     GroupDebt in GroupDebtTable,
+    GroupSeat in GroupSeatTable,
+    GroupLink in GroupLinkTable,
     FxOffer in FxOfferTab,
     InitRow in InitTable,
     Pair in PairTable,

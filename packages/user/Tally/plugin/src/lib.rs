@@ -33,6 +33,7 @@ define_trust! {
             - Deposit, book an authorized expense, forgive, and convert obligations
             - Create or cancel invoices and please-book requests
             - Create, settle, or cancel expense groups and add, edit, or remove expenses
+            - Add group members and create, renew, or revoke group invites
             - Create or cancel a repeating payment
             - Buy or sell claims under a posted claim offer
             - Post cash quotes (an out quote may put tokens in your cash vault), withdraw from the cash vault, cash_in (sell tokens from your wallet)
@@ -72,6 +73,11 @@ define_trust! {
             create_request,
             cancel_request,
             create_group,
+            create_invited_group,
+            add_group_invite,
+            renew_group_invite,
+            revoke_group_invite,
+            add_group_member,
             add_expense,
             edit_expense,
             remove_expense,
@@ -123,6 +129,28 @@ struct TallyPlugin;
 fn parse_account(name: &str) -> Result<AccountNumber, Error> {
     name.parse::<AccountNumber>()
         .map_err(|_| ErrorType::InvalidAccount(name.to_string()).into())
+}
+
+fn parse_group_label(label: &str) -> Result<Memo, Error> {
+    let label = label.trim();
+    if label.is_empty() || label.len() > 40 {
+        return Err(ErrorType::ConversionError("group label must be 1–40 bytes".into()).into());
+    }
+    label
+        .parse()
+        .map_err(|_| ErrorType::ConversionError("invalid group label".into()).into())
+}
+
+fn prepare_group_invite() -> Result<(CreatedInvite, Vec<u8>), Error> {
+    let details =
+        bindings::invite::plugin::inviter::prepare_new_invite(1, &tally::SERVICE.to_string())?;
+    Ok((
+        CreatedInvite {
+            invite_token: details.invite_token,
+            invite_id: details.invite_id,
+        },
+        details.payload,
+    ))
 }
 
 fn parse_optional_account(name: Option<String>) -> Result<Option<AccountNumber>, Error> {
@@ -692,6 +720,101 @@ impl Api for TallyPlugin {
         }
         .packed();
         add_action_to_transaction(tally::action_structs::cr_group::ACTION_NAME, &packed)
+    }
+
+    fn create_invited_group(
+        name: String,
+        members: Vec<String>,
+        labels: Vec<String>,
+    ) -> Result<Vec<CreatedInvite>, Error> {
+        trust::assert_authorized(trust::FunctionName::create_invited_group)?;
+        if members.len() + labels.len() > 16 {
+            return Err(ErrorType::ConversionError(
+                "at most 16 group members and invites combined".into(),
+            )
+            .into());
+        }
+        let name = name
+            .parse()
+            .map_err(|_| ErrorType::ConversionError("name too long (max 80 bytes)".into()))?;
+        let members = members
+            .iter()
+            .map(|member| parse_account(member))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let labels = labels
+            .iter()
+            .map(|label| parse_group_label(label))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let mut invites = Vec::with_capacity(labels.len());
+        let mut payloads = Vec::with_capacity(labels.len());
+        for _ in &labels {
+            let (invite, payload) = prepare_group_invite()?;
+            invites.push(invite);
+            payloads.push(payload);
+        }
+        let packed = tally::action_structs::cr_grp_inv {
+            name,
+            members,
+            labels,
+            invite_ids: invites.iter().map(|invite| invite.invite_id).collect(),
+            payloads,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::cr_grp_inv::ACTION_NAME, &packed)?;
+        Ok(invites)
+    }
+
+    fn add_group_invite(id: u32, revision: u32, label: String) -> Result<CreatedInvite, Error> {
+        trust::assert_authorized(trust::FunctionName::add_group_invite)?;
+        let label = parse_group_label(&label)?;
+        let (invite, invite_payload) = prepare_group_invite()?;
+        let packed = tally::action_structs::add_grp_inv {
+            id,
+            revision,
+            label,
+            invite_id: invite.invite_id,
+            invite_payload,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::add_grp_inv::ACTION_NAME, &packed)?;
+        Ok(invite)
+    }
+
+    fn renew_group_invite(id: u32, revision: u32, index: u32) -> Result<CreatedInvite, Error> {
+        trust::assert_authorized(trust::FunctionName::renew_group_invite)?;
+        let (invite, invite_payload) = prepare_group_invite()?;
+        let packed = tally::action_structs::new_grp_inv {
+            id,
+            revision,
+            index,
+            invite_id: invite.invite_id,
+            invite_payload,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::new_grp_inv::ACTION_NAME, &packed)?;
+        Ok(invite)
+    }
+
+    fn revoke_group_invite(id: u32, revision: u32, index: u32) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::revoke_group_invite)?;
+        let packed = tally::action_structs::rm_grp_inv {
+            id,
+            revision,
+            index,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::rm_grp_inv::ACTION_NAME, &packed)
+    }
+
+    fn add_group_member(id: u32, revision: u32, member: String) -> Result<(), Error> {
+        trust::assert_authorized(trust::FunctionName::add_group_member)?;
+        let packed = tally::action_structs::add_member {
+            id,
+            revision,
+            member: parse_account(&member)?,
+        }
+        .packed();
+        add_action_to_transaction(tally::action_structs::add_member::ACTION_NAME, &packed)
     }
 
     fn add_expense(

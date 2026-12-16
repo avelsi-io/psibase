@@ -4,6 +4,14 @@ import { Link, useParams } from "react-router-dom";
 
 import { AccountSuggestions } from "@/components/account-suggestions";
 import { GroupExpenseForm } from "@/components/group-expense-form";
+import {
+    GroupInvites,
+    InviteCost,
+    MemberField,
+    type MemberInput,
+    PrivateLink,
+    memberError,
+} from "@/components/group-invites";
 import { PageHeader } from "@/components/page-header";
 import { QueryError } from "@/components/query-error";
 
@@ -11,9 +19,11 @@ import { useAssetMap } from "@/hooks/use-assets";
 import { useConfirm } from "@/hooks/use-confirm";
 import {
     type ExpenseGroup,
+    pendingMembers,
     useExpenseGroup,
     useExpenseGroups,
     useGroupAction,
+    useGroupInviteCost,
 } from "@/hooks/use-expense-groups";
 import { formatRawAmount } from "@/lib/amount";
 import { groupBalances, groupInvoiceNotice } from "@/lib/group-balances";
@@ -58,22 +68,65 @@ export function GroupsPage() {
 
 function CreateGroup({ user, close }: { user: string; close: () => void }) {
     const [name, setName] = useState("");
-    const [others, setOthers] = useState([""]);
-    const { run, busy } = useGroupAction(user);
-    const members = [user, ...others.map((m) => m.trim())];
-    const duplicate =
-        new Set(members.filter(Boolean)).size !==
-        members.filter(Boolean).length;
+    const [others, setOthers] = useState<MemberInput[]>([
+        { invite: false, value: "" },
+    ]);
+    const { run, busy, created } = useGroupAction(user);
+    const [done, setDone] = useState(false);
+    const members = [
+        user,
+        ...others.filter((m) => !m.invite).map((m) => m.value.trim()),
+    ];
+    const labels = others.filter((m) => m.invite).map((m) => m.value.trim());
+    const cost = useGroupInviteCost(labels.length > 0 && !done);
     const tooLong = new TextEncoder().encode(name.trim()).length > 80;
+    const error = memberError(members, labels);
     const valid =
-        name.trim() && !tooLong && members.every(Boolean) && !duplicate;
+        name.trim() &&
+        !tooLong &&
+        !error &&
+        others.every((m) => m.value.trim()) &&
+        (!labels.length || cost.isSuccess);
+    if (done)
+        return (
+            <section className={panel}>
+                <h2 className="font-semibold">{name.trim()} · Group created</h2>
+                <p className={muted}>
+                    Send each single-use link privately to the person named.
+                    Open the group to check expiry or replace a link.
+                </p>
+                {created.map((link, i) => (
+                    <div
+                        key={link.inviteId}
+                        className="flex items-center justify-between gap-2 border-t pt-3"
+                    >
+                        <span className="min-w-0 font-medium">{labels[i]}</span>
+                        <PrivateLink
+                            label={labels[i]}
+                            token={link.inviteToken}
+                        />
+                    </div>
+                ))}
+                <Button onClick={close}>Done</Button>
+            </section>
+        );
     return (
         <form
             className={panel}
             onSubmit={async (e) => {
                 e.preventDefault();
                 if (!valid || busy) return;
-                if (await run("createGroup", name.trim(), members)) {
+                if (labels.length) {
+                    if (
+                        await run(
+                            "createInvitedGroup",
+                            name.trim(),
+                            members,
+                            labels,
+                        )
+                    )
+                        setDone(true);
+                } else if (await run("createGroup", name.trim(), members)) {
                     toast.success("Group created");
                     close();
                 }
@@ -97,20 +150,16 @@ function CreateGroup({ user, close }: { user: string; close: () => void }) {
                     <p className="text-sm font-medium">
                         Members · {user} (you)
                     </p>
+                    <AccountSuggestions id="group-contacts" />
                     {others.map((other, i) => (
                         <div key={i} className="flex gap-2">
-                            <Input
-                                list="group-contacts"
-                                aria-label={`Member ${i + 2}`}
-                                spellCheck={false}
-                                autoCapitalize="none"
-                                required
-                                placeholder="Account name"
-                                value={other}
-                                onChange={(e) =>
+                            <MemberField
+                                member={other}
+                                index={i + 2}
+                                onChange={(next) =>
                                     setOthers(
                                         others.map((m, j) =>
-                                            j === i ? e.target.value : m,
+                                            j === i ? next : m,
                                         ),
                                     )
                                 }
@@ -132,25 +181,35 @@ function CreateGroup({ user, close }: { user: string; close: () => void }) {
                             )}
                         </div>
                     ))}
-                    <AccountSuggestions id="group-contacts" />
-                    {duplicate && (
-                        <p role="alert">Each member can only appear once.</p>
+                    {error && (
+                        <p role="alert" className="text-destructive text-sm">
+                            {error}
+                        </p>
                     )}
-                    {members.length < 16 && (
+                    {others.length < 15 && (
                         <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => setOthers([...others, ""])}
+                            onClick={() =>
+                                setOthers([
+                                    ...others,
+                                    { invite: false, value: "" },
+                                ])
+                            }
                         >
                             <Plus /> Add member
                         </Button>
                     )}
                 </div>
                 <p className={muted}>
-                    Members can see and add expenses. Check the account names:
-                    membership is fixed once created. No money moves.
+                    Members can see and add expenses. Check account names before
+                    adding them. Choose a personal invite to split expenses with
+                    someone before they join.
                 </p>
+                {labels.length > 0 && (
+                    <InviteCost cost={cost} count={labels.length} />
+                )}
                 <div className="flex justify-end gap-2">
                     <Button type="button" variant="ghost" onClick={close}>
                         Cancel
@@ -320,7 +379,8 @@ function revealEditor(node: HTMLElement | null) {
 function GroupDetail({ user, id }: { user: string; id: number }) {
     const query = useExpenseGroup(user, id);
     const assets = useAssetMap();
-    const { run, busy } = useGroupAction(user);
+    const actions = useGroupAction(user);
+    const { run, busy } = actions;
     const [draft, setDraft] = useState<{
         revision: number;
         index?: number;
@@ -362,6 +422,7 @@ function GroupDetail({ user, id }: { user: string; id: number }) {
         `${formatRawAmount(String(amount), assets.precisionOf(asset))} ${assets.symbolOf(asset)}`;
     const active = !g.cancelled && !g.finalized;
     const revision = g.revision;
+    const pending = pendingMembers(g);
     return (
         <>
             <PageHeader
@@ -462,6 +523,19 @@ function GroupDetail({ user, id }: { user: string; id: number }) {
                         </li>
                     ))}
                 </ul>
+                {pending.size > 0 && (
+                    <p className={muted}>
+                        Pending seats can share expenses. They can’t pay or
+                        receive invoices until claimed.
+                    </p>
+                )}
+                {g.owner === user && (
+                    <GroupInvites
+                        group={g}
+                        actions={actions}
+                        locked={!!draft || query.isFetching}
+                    />
+                )}
                 {!g.expenses.length && active && (
                     <p className={muted}>
                         Any member can add an expense. Record who paid and how
@@ -587,7 +661,14 @@ function GroupDetail({ user, id }: { user: string; id: number }) {
                                         {format(p.amount, p.assetId)}
                                     </p>
                                 </div>
-                                {(p.debtor === user || p.creditor === user) &&
+                                {pending.has(p.debtor) ||
+                                pending.has(p.creditor) ? (
+                                    <span className={muted}>
+                                        Waiting for invite claim
+                                    </span>
+                                ) : (
+                                    (p.debtor === user ||
+                                        p.creditor === user) &&
                                     (p.invoiceId && p.remaining !== null ? (
                                         <Button variant="outline" asChild>
                                             <Link
@@ -620,7 +701,8 @@ function GroupDetail({ user, id }: { user: string; id: number }) {
                                         </Button>
                                     ) : p.invoiceId ? (
                                         <span className={muted}>Closed</span>
-                                    ) : null)}
+                                    ) : null)
+                                )}
                             </div>
                         ))}
                     </section>

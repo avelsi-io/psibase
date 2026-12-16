@@ -85,7 +85,11 @@ Choose **Request** on Accounts or **Requests → New request**. On a person’s 
 
 ## Group expenses
 
-Choose **Groups → New group** and enter 2–16 accounts including yourself. Membership is fixed. Groups stay open after settlement. Any member can add expenses in up to four currencies, including currencies with recorded payments. Only the owner can cancel an empty group with no payment history.
+Choose **Groups → New group** and add 2–16 people including yourself. For each person choose **Account** for an existing username or **Personal invite** for a named pending seat. The owner can also add people later. New seats start with zero shares for earlier expenses. Groups stay open after settlement. Any member can add expenses in up to four currencies, including currencies with recorded payments. Only the owner can cancel an empty group with no payment history.
+
+**Personal invitations.** Use **Link & QR** to share each single-use link privately. The first eligible account to claim it gets the seat and can see all group history. The label is not an identity check. The invitation preview includes the group name and owner, but not expenses, labels or other members. Links support existing accounts and new account creation. The creation form shows the network resource estimate; joining does not extend credit, book a deposit or authorize payment.
+
+You can assign shares to pending people, but they cannot be payers or invoice parties until they join. Revoking a link leaves the seat and shares intact. Renew it to invalidate the previous link and create another if it expires or you lose the local copy. After a claim the owner can reclaim unused invite resources without removing the member.
 
 1. **Add expense** records who paid, a description, and the shares. Split equally among selected people, enter exact amounts, assign percentages with a running total, or use relative shares. **Adjustment** splits the total minus all adjustments equally, then adds each person’s signed adjustment back. A blank means zero. For example, on a $20 bill, entering `-2` for yourself and leaving Isabelle blank gives you $9 and Isabelle $11. Fractional units go to the largest remainders, breaking ties by member order. The author or group owner can edit or remove an expense.
 2. **Outstanding balances** shows each person's paid amount, share and difference. Within each currency, Tally matches net debtors to net creditors in member order. It does not convert currencies or change pre-existing debts. For example, if John paid $600, Mike $180 and Brandon $120 and all expenses were shared equally, Mike owes John $120 and Brandon owes John $180.
@@ -229,7 +233,9 @@ The plugin uses `setForwardOffer` / `removeForwardOffer` and `setClaimOffer` / `
 | `set_claim` / `rm_claim` | Post / remove a buy or sell claim offer; omit debtor for global |
 | `path_pay` | Multi-hop draw (`min_return`; optional `request_id` ticks an invoice) |
 | `pay_inv` | Pay invoice: exact remaining, `max_spend` budget |
-| `cr_group` / `cncl_group` | Start a shared expense group / cancel an empty group as owner |
+| `cr_group` / `cr_grp_inv` / `cncl_group` | Start with accounts or a mix of accounts and personal invitations / cancel an empty group as owner |
+| `add_member` / `add_grp_inv` | Append a username or pending seat as owner at the current revision |
+| `new_grp_inv` / `rm_grp_inv` | Replace or revoke a seat’s native link by index; neither reassigns a claimed seat |
 | `add_expense` / `edit_expense` / `rm_expense` | Record shares in member order or edit/remove by zero-based index at the current revision |
 | `stl_group` | Issue one invoice by current revision and zero-based outstanding balance index |
 | `pay_split` | Execute 2–4 sealed paths atomically with exact totals and an optional invoice ID |
@@ -293,7 +299,7 @@ Install with `cargo-psibase install` against a local psinode. Open `https://tall
 
 ## Pinkduck ledger layout
 
-**Do not use the default package or `deploy.sh` for `pinkduck.lol`.** Its original `PairTable` had an optional `budget_started`. Psibase retains table schemas across upgrades. Pinkduck therefore uses the permanent mapping in `pinkduck.py` and the inactive definitions in `pinkduck-archive.rs`. New ledger tables use slots 17–27, groups use 15–16 and 28–30. Never reuse the archived slots or move these allocations. The asset registry, ID counters, token-backed pools and vault index remain in slots 4, 0, 12 and 14 respectively. Historical events remain on chain; they do not represent current balances.
+**Do not use the default package or `deploy.sh` for `pinkduck.lol`.** Its original `PairTable` had an optional `budget_started`. Psibase retains table schemas across upgrades. Pinkduck therefore uses the permanent mapping in `pinkduck.py` and the inactive definitions in `pinkduck-archive.rs`. New ledger tables use slots 17–27, groups use 15–16 and 28–32. Never reuse the archived slots or move these allocations. The asset registry, ID counters, token-backed pools and vault index remain in slots 4, 0, 12 and 14 respectively. Historical events remain on chain; they do not represent current balances.
 
 After building `ui/dist`, run `python3 pinkduck.py` from the Tally directory with the Psibase build tools and SDK available. It builds in isolation, runs the group tests and packages the release; it does **not** deploy. Use the `Tally.psi` in `packages/user/target/pinkduck/packages/user/target/wasm32-wasip1/release/packages/` and its adjacent release schemas for **both** services. Submit through the chain's producer approval process, verify the schemas and `routingReady`, then upload the matching `data/tally` plugin and UI. Rebuilding this layout does not reset the ledger a second time.
 

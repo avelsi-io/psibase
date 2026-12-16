@@ -128,8 +128,7 @@ pub mod service {
         TallyInvite::get_assert(invite_id).delete();
     }
 
-    /// Invite hook: apply the stored credit line to `accepter` if none exists
-    /// and record `claimed_by`. Missing or already-claimed Tally rows are ignored.
+    /// Only the native invitation service can claim a financial invite or a group seat.
     #[action]
     #[allow(non_snake_case)]
     fn onInvAccept(invite_id: u32, accepter: AccountNumber) {
@@ -140,6 +139,8 @@ pub mod service {
         );
         if let Some(invite) = TallyInvite::get(invite_id) {
             invite.accept(accepter);
+        } else if let Some(link) = crate::tables::GroupLink::by_pk(&invite_id) {
+            link.accept(accepter);
         }
     }
 
@@ -1295,6 +1296,49 @@ pub mod service {
     #[action]
     fn cr_group(name: Memo, members: Vec<AccountNumber>) -> u32 {
         crate::tables::ExpenseGroup::create(get_sender(), name, members)
+    }
+
+    #[action]
+    fn cr_grp_inv(
+        name: Memo,
+        members: Vec<AccountNumber>,
+        labels: Vec<Memo>,
+        invite_ids: Vec<u32>,
+        payloads: Vec<Vec<u8>>,
+    ) -> u32 {
+        crate::tables::ExpenseGroup::create_with_invites(
+            get_sender(),
+            name,
+            members,
+            labels,
+            invite_ids,
+            payloads,
+        )
+    }
+
+    #[action]
+    fn add_member(id: u32, revision: u32, member: AccountNumber) {
+        crate::tables::ExpenseGroup::owned(id, revision).add_member(member);
+    }
+
+    #[action]
+    fn add_grp_inv(id: u32, revision: u32, label: Memo, invite_id: u32, invite_payload: Vec<u8>) {
+        crate::tables::ExpenseGroup::owned(id, revision).add_invite(
+            label,
+            invite_id,
+            invite_payload,
+        );
+    }
+
+    #[action]
+    fn new_grp_inv(id: u32, revision: u32, index: u32, invite_id: u32, invite_payload: Vec<u8>) {
+        crate::tables::ExpenseGroup::owned(id, revision)
+            .change_link(index, Some((invite_id, invite_payload)));
+    }
+
+    #[action]
+    fn rm_grp_inv(id: u32, revision: u32, index: u32) {
+        crate::tables::ExpenseGroup::owned(id, revision).change_link(index, None);
     }
 
     #[action]

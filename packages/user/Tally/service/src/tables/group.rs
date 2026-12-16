@@ -7,8 +7,26 @@ use std::collections::BTreeMap;
 
 impl ExpenseGroup {
     pub(crate) fn create(owner: AccountNumber, name: Memo, members: Vec<AccountNumber>) -> u32 {
+        Self::create_with_invites(owner, name, members, vec![], vec![], vec![])
+    }
+
+    pub(crate) fn create_with_invites(
+        owner: AccountNumber,
+        name: Memo,
+        members: Vec<AccountNumber>,
+        labels: Vec<Memo>,
+        invite_ids: Vec<u32>,
+        payloads: Vec<Vec<u8>>,
+    ) -> u32 {
         assert!(!name.to_string().trim().is_empty(), "group name required");
-        assert!((2..=16).contains(&members.len()), "expected 2–16 members");
+        assert!(
+            (2..=16).contains(&(members.len() + labels.len())),
+            "expected 2–16 members"
+        );
+        assert!(
+            labels.len() == invite_ids.len() && labels.len() == payloads.len(),
+            "one link per invite required"
+        );
         assert!(members.contains(&owner), "include the group owner");
         for (i, &member) in members.iter().enumerate() {
             assert!(
@@ -26,7 +44,7 @@ impl ExpenseGroup {
             }
             .save();
         }
-        Self {
+        let mut group = Self {
             id,
             owner,
             name,
@@ -36,8 +54,14 @@ impl ExpenseGroup {
             approvals: vec![],
             cancelled: false,
             invoice_ids: vec![],
+        };
+        if !labels.is_empty() {
+            let cost = super::TallyInvite::fund_links(owner, labels.len());
+            for ((label, invite_id), payload) in labels.into_iter().zip(invite_ids).zip(payloads) {
+                group.reserve_seat(label, invite_id, payload, cost);
+            }
         }
-        .save();
+        group.save();
         id
     }
 
@@ -47,14 +71,14 @@ impl ExpenseGroup {
 
     pub(crate) fn editable(id: u32, revision: u32, sender: AccountNumber) -> Self {
         let group = Self::by_pk(&id)
-            .filter(|g| g.members.contains(&sender))
+            .filter(|g| sender != GLOBAL && g.members.contains(&sender))
             .expect("group unavailable");
         assert!(!group.cancelled && !group.finalized(), "group closed");
         assert_eq!(group.revision, revision, "group changed; review again");
         group
     }
 
-    fn changed(mut self) {
+    pub(super) fn changed(mut self) {
         self.revision = self
             .revision
             .checked_add(1)
@@ -120,7 +144,10 @@ impl ExpenseGroup {
             ..
         } = &self.expenses[index];
         Asset::get_assert(*asset_id);
-        assert!(self.members.contains(payer), "payer must be a member");
+        assert!(
+            *payer != GLOBAL && self.members.contains(payer),
+            "payer must be a joined member"
+        );
         assert!(
             !memo.to_string().trim().is_empty(),
             "expense description required"
@@ -175,6 +202,7 @@ impl ExpenseGroup {
             self.expenses.is_empty() && self.settlements().is_empty(),
             "only empty groups can be cancelled"
         );
+        self.close_invites();
         self.cancelled = true;
         self.changed();
     }
@@ -187,12 +215,14 @@ impl ExpenseGroup {
 
     pub fn plan(&self) -> Vec<(u16, AccountNumber, AccountNumber, u64)> {
         self.plan_with(&self.settlements())
+            .into_iter()
+            .map(|(asset, debtor, creditor, amount)| {
+                (asset, self.members[debtor], self.members[creditor], amount)
+            })
+            .collect()
     }
 
-    pub fn plan_with(
-        &self,
-        transfers: &[GroupTransfer],
-    ) -> Vec<(u16, AccountNumber, AccountNumber, u64)> {
+    pub fn plan_with(&self, transfers: &[GroupTransfer]) -> Vec<(u16, usize, usize, u64)> {
         let mut balances = BTreeMap::new();
         for t in transfers {
             let net = balances
@@ -229,8 +259,8 @@ impl ExpenseGroup {
                     net[creditor] -= amount;
                     plan.push((
                         asset,
-                        self.members[debtor],
-                        self.members[creditor],
+                        debtor,
+                        creditor,
                         u64::try_from(amount).expect("group balance overflow"),
                     ));
                 }
@@ -243,6 +273,10 @@ impl ExpenseGroup {
         let plan = self.plan();
         let index = index as usize;
         let &(asset, debtor, creditor, amount) = plan.get(index).expect("unknown settlement");
+        assert!(
+            debtor != GLOBAL && creditor != GLOBAL,
+            "member has not joined yet"
+        );
         assert!(
             sender == debtor || sender == creditor,
             "only settlement parties can invoice"

@@ -26,8 +26,20 @@ impl TallyInvite {
             .collect()
     }
 
-    fn invite_cost(num_accounts: u16) -> Quantity {
-        psibase::services::invite::Wrapper::call().getInvCost(num_accounts)
+    /// The plugin prepays all links in one transaction. Debit the batch before
+    /// returning any unused buffer, otherwise the first link refunds the rest.
+    pub(super) fn fund_links(inviter: AccountNumber, count: usize) -> Quantity {
+        let cost = psibase::services::invite::Wrapper::call().getInvCost(1);
+        let total = cost
+            .value
+            .checked_mul(count as u64)
+            .expect("invite cost overflow");
+        Self::debit_then_credit(
+            (inviter, "Invite fee".into()),
+            (psibase::services::invite::SERVICE, Memo::empty()),
+            total.into(),
+        );
+        cost
     }
 
     pub fn add(
@@ -60,12 +72,7 @@ impl TallyInvite {
         Asset::get_assert(asset_id);
 
         let inviter = get_sender();
-        let cost = Self::invite_cost(num_accounts);
-        Self::debit_then_credit(
-            (inviter, "Invite fee".into()),
-            (psibase::services::invite::SERVICE, Memo::empty()),
-            cost,
-        );
+        let cost = Self::fund_links(inviter, 1);
 
         psibase::services::invite::Wrapper::call().createInvite(
             invite_id,
@@ -168,13 +175,17 @@ impl TallyInvite {
     }
 
     fn consume(&self) {
-        let refund = psibase::services::invite::Wrapper::call().delInvite(self.id);
+        Self::refund_link(self.inviter, self.id);
+        self.erase();
+    }
+
+    pub(super) fn refund_link(inviter: AccountNumber, id: u32) {
+        let refund = psibase::services::invite::Wrapper::call().delInvite(id);
         Self::debit_then_credit(
             (psibase::services::invite::SERVICE, Memo::empty()),
-            (self.inviter, "Invite refund".into()),
+            (inviter, "Invite refund".into()),
             refund,
         );
-        self.erase();
     }
 
     fn debit_then_credit(from: (AccountNumber, Memo), to: (AccountNumber, Memo), amount: Quantity) {

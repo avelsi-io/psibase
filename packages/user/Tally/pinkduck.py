@@ -20,6 +20,7 @@ WORKSPACE = STAGE / 'packages' / 'user'
 LEDGER = {
     'GroupInvoiceTable': (17, 28), 'GroupPaymentsTable': (18, 29),
     'GroupDebtTable': (19, 30),
+    'GroupSeatTable': (20, 31), 'GroupLinkTable': (21, 32),
     'RoutingPolicyTab': (1, 17), 'PairTable': (2, 18), 'FxOfferTab': (3, 19),
     'ClaimOfferTab': (5, 20), 'RequestTab': (6, 21), 'CashQuoteTab': (7, 22),
     'TallyInviteTable': (8, 23), 'BookAuthTab': (9, 24), 'PayAuthTab': (10, 25),

@@ -1,10 +1,9 @@
-import type { ExpenseGroup } from "@/hooks/use-expense-groups";
-
 import { useState } from "react";
 
 import { CurrencyPicker } from "@/components/currency-picker";
 
 import { useAssetMap } from "@/hooks/use-assets";
+import { type ExpenseGroup, pendingMembers } from "@/hooks/use-expense-groups";
 import { usePreferredAsset } from "@/hooks/use-preferred-asset";
 import { formatMoney, rawToFixed } from "@/lib/amount";
 import { mostUsedExpenseAsset } from "@/lib/group-balances";
@@ -24,7 +23,7 @@ const selectClass =
     "bg-background h-11 w-full rounded-md border px-3 text-base sm:text-sm";
 
 export function GroupExpenseForm({
-    group: { members, expenses },
+    group,
     expense,
     user,
     busy,
@@ -43,6 +42,9 @@ export function GroupExpenseForm({
     ) => Promise<boolean>;
     onCancel: () => void;
 }) {
+    const { members, expenses } = group;
+    const pending = pendingMembers(group);
+    const payers = members.filter((name) => !pending.has(name));
     const { assets, byId, isLoading, isError } = useAssetMap();
     const { assetId: preferred } = usePreferredAsset(assets);
     const [selected, setSelected] = useState(
@@ -51,7 +53,7 @@ export function GroupExpenseForm({
     const assetId = selected ?? preferred;
     const asset = assetId === undefined ? undefined : byId.get(assetId);
     const [payer, setPayer] = useState(
-        expense?.payer ?? (members.includes(user) ? user : (members[0] ?? "")),
+        expense?.payer ?? (payers.includes(user) ? user : (payers[0] ?? "")),
     );
     const [description, setDescription] = useState(expense?.memo ?? "");
     const [total, setTotal] = useState(() =>
@@ -83,7 +85,7 @@ export function GroupExpenseForm({
     const memo = description.trim();
     const bytes = new TextEncoder().encode(memo).length;
     const validMembers =
-        members.includes(payer) &&
+        payers.includes(payer) &&
         new Set(members).size === members.length &&
         members.every((name) => name.trim());
     const inputs = members.map(
@@ -136,13 +138,19 @@ export function GroupExpenseForm({
                         value={payer}
                         onChange={(e) => setPayer(e.target.value)}
                     >
-                        {members.map((name) => (
+                        {payers.map((name) => (
                             <option key={name} value={name}>
                                 {name === user ? `${name} (you)` : name}
                             </option>
                         ))}
                     </select>
                 </label>
+                {pending.size > 0 && (
+                    <p className="text-muted-foreground">
+                        Pending members can share expenses but can’t be listed
+                        as the payer until they join.
+                    </p>
+                )}
                 {!validMembers && (
                     <p role="alert">
                         Check the group members and select a payer.

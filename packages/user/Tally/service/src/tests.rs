@@ -15734,6 +15734,287 @@ mod tests {
         reply["data"].clone()
     }
 
+    fn group_seat(
+        chain: &psibase::Chain,
+        who: AccountNumber,
+        id: u32,
+        index: u32,
+    ) -> serde_json::Value {
+        let query = format!(
+            "{{ expenseGroup(id: {id}) {{ seats {{ index label inviteId expiry claimed }} }} }}"
+        );
+        let reply = tally_gql_as(chain, who, &query).unwrap();
+        assert!(reply["errors"].is_null(), "{reply}");
+        reply["data"]["expenseGroup"]["seats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|seat| seat["index"] == index)
+            .unwrap()
+            .clone()
+    }
+
+    fn public_group_invite(chain: &psibase::Chain, id: u32) -> serde_json::Value {
+        let query =
+            format!("{{ groupInvite(id: {id}) {{ groupId index name inviter expiry claimed }} }}");
+        let reply = tally_gql(chain, &query).unwrap();
+        assert!(reply["errors"].is_null(), "{reply}");
+        reply["data"]["groupInvite"].clone()
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_invite_claim_once_preserves_shares_and_invoices(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let invite = Wrapper::push_from(&chain, psibase::services::invite::Wrapper::SERVICE);
+        let id = john
+            .cr_grp_inv(
+                "Trip".into(),
+                vec![JOHN],
+                vec!["Guest".into()],
+                vec![42],
+                vec![invite_payload(1)],
+            )
+            .get()?;
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        assert_eq!(group().revision, 1);
+        john.add_expense(id, 1, JOHN, "meal".into(), usd, shares(&[3, 7]))
+            .get()?;
+        assert!(john.stl_group(id, 2, 0).get().is_err());
+        assert!(john.onInvAccept(42, MIKE).get().is_err());
+        invite.onInvAccept(99, MIKE).get()?;
+        assert_eq!(group().revision, 2);
+
+        invite.onInvAccept(42, BRANDON).get()?;
+        assert_eq!(group().revision, 3);
+        assert!(invite.onInvAccept(42, BRANDON).get().is_err());
+        assert!(invite.onInvAccept(42, MIKE).get().is_err());
+        assert_eq!(group().revision, 3);
+        assert_eq!(group().members, vec![JOHN, BRANDON]);
+        assert_eq!(group().expenses[0].shares, shares(&[3, 7]));
+        assert_eq!(group().plan(), vec![(usd, BRANDON, JOHN, 7)]);
+        assert_eq!(group_seat(&chain, BRANDON, id, 1)["claimed"], true);
+        assert_eq!(public_group_invite(&chain, 42)["claimed"], true);
+        assert!(group_query(&chain, MIKE, id)["expenseGroup"].is_null());
+        assert!(john
+            .new_grp_inv(id, 3, 1, 43, invite_payload(2))
+            .get()
+            .is_err());
+        for who in [BRANDON, MIKE] {
+            assert!(Pair::line(JOHN, who, usd).is_none());
+            assert!(Pair::line(who, JOHN, usd).is_none());
+            assert_eq!(both(&chain, JOHN, who, usd), (0, 0));
+        }
+        assert!(john.stl_group(id, 2, 0).get().is_err());
+        let invoice = john.stl_group(id, 3, 0).get()?;
+        assert_eq!(group().revision, 4);
+        assert!(PayRequest::get(invoice).is_some());
+        let detail = group_query(&chain, BRANDON, id);
+        let payment = &detail["expenseGroup"]["payments"][0];
+        assert_eq!(payment["invoiceId"], invoice);
+        assert_eq!(payment["amount"], "7");
+        john.rm_grp_inv(id, 4, 1).get()?;
+        assert!(public_group_invite(&chain, 42).is_null());
+        assert_eq!(group().members, vec![JOHN, BRANDON]);
+        assert_eq!(group().invoice_ids, vec![invoice]);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_invite_owner_controls_and_public_preview(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let brandon = Wrapper::push_from(&chain, BRANDON);
+        let id = john
+            .cr_grp_inv(
+                "Trip".into(),
+                vec![JOHN, BRANDON],
+                vec!["Guest".into()],
+                vec![42],
+                vec![invite_payload(1)],
+            )
+            .get()?;
+        let seat = group_seat(&chain, JOHN, id, 2);
+        assert_eq!(seat["label"], "Guest");
+        assert_eq!(seat["inviteId"], 42);
+        assert_eq!(seat["claimed"], false);
+        assert!(!seat["expiry"].is_null());
+        let member = group_seat(&chain, BRANDON, id, 2);
+        assert_eq!(member["label"], "Guest");
+        assert!(member["inviteId"].is_null());
+        assert!(group_query(&chain, MIKE, id)["expenseGroup"].is_null());
+        assert_eq!(
+            public_group_invite(&chain, 42),
+            serde_json::json!({
+                "groupId": id, "index": 2, "name": "Trip", "inviter": JOHN.to_string(),
+                "expiry": seat["expiry"], "claimed": false
+            })
+        );
+        assert!(brandon.rm_grp_inv(id, 1, 2).get().is_err());
+        assert!(brandon
+            .new_grp_inv(id, 1, 2, 43, invite_payload(2))
+            .get()
+            .is_err());
+        assert!(brandon
+            .add_grp_inv(id, 1, "Extra".into(), 43, invite_payload(2))
+            .get()
+            .is_err());
+        assert!(brandon.add_member(id, 1, MIKE).get().is_err());
+        assert!(john.rm_grp_inv(id, 1, 0).get().is_err());
+        assert!(john
+            .new_grp_inv(id, 1, 1, 43, invite_payload(2))
+            .get()
+            .is_err());
+        assert!(john.rm_grp_inv(id, 1, 3).get().is_err());
+        assert!(john.add_member(id, 1, BRANDON).get().is_err());
+        assert!(
+            Wrapper::push_from(&chain, psibase::services::invite::Wrapper::SERVICE)
+                .onInvAccept(42, BRANDON)
+                .get()
+                .is_err()
+        );
+        assert_eq!(ExpenseGroup::by_pk(&id).unwrap().revision, 1);
+        assert_eq!(group_seat(&chain, JOHN, id, 2), seat);
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_invite_revoke_and_atomic_replacement(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let invite = Wrapper::push_from(&chain, psibase::services::invite::Wrapper::SERVICE);
+        let id = john
+            .cr_grp_inv(
+                "Trip".into(),
+                vec![JOHN],
+                vec!["First".into(), "Second".into()],
+                vec![41, 42],
+                vec![invite_payload(1), invite_payload(2)],
+            )
+            .get()?;
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        john.add_expense(id, 1, JOHN, "meal".into(), usd, shares(&[1, 4, 9]))
+            .get()?;
+        let detail = group_query(&chain, JOHN, id);
+        let debts = &detail["expenseGroup"]["payments"];
+        assert_eq!(debts[0]["debtor"], "First (pending #2)");
+        assert_eq!(debts[1]["debtor"], "Second (pending #3)");
+        assert!(john.stl_group(id, 2, 1).get().is_err());
+        assert!(john.rm_grp_inv(id, 1, 1).get().is_err());
+        john.rm_grp_inv(id, 2, 1).get()?;
+        invite.onInvAccept(41, MIKE).get()?;
+        let revoked = group_seat(&chain, JOHN, id, 1);
+        assert_eq!(revoked["label"], "First");
+        assert!(revoked["inviteId"].is_null());
+        assert_eq!(revoked["claimed"], false);
+        assert_eq!(group().revision, 3);
+        assert_eq!(group().expenses[0].shares, shares(&[1, 4, 9]));
+        assert!(john.stl_group(id, 3, 0).get().is_err());
+        assert!(john
+            .new_grp_inv(id, 2, 1, 43, invite_payload(3))
+            .get()
+            .is_err());
+        john.new_grp_inv(id, 3, 1, 43, invite_payload(3)).get()?;
+        assert_eq!(group().revision, 4);
+        assert!(john
+            .new_grp_inv(id, 4, 1, 42, invite_payload(4))
+            .get()
+            .is_err());
+        assert_eq!(group_seat(&chain, JOHN, id, 1)["inviteId"], 43);
+        john.new_grp_inv(id, 4, 2, 44, invite_payload(4)).get()?;
+        invite.onInvAccept(42, BRANDON).get()?;
+        assert_eq!(group().revision, 5);
+        assert_eq!(group_seat(&chain, JOHN, id, 2)["inviteId"], 44);
+        invite.onInvAccept(44, MIKE).get()?;
+        invite.onInvAccept(43, BRANDON).get()?;
+        assert_eq!(group().revision, 7);
+        assert_eq!(group().members, vec![JOHN, BRANDON, MIKE]);
+        assert_eq!(group().expenses[0].shares, shares(&[1, 4, 9]));
+        assert_eq!(
+            group().plan(),
+            vec![(usd, BRANDON, JOHN, 4), (usd, MIKE, JOHN, 9)]
+        );
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_invite_append_to_username_group_zeroes_prior_shares(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let usd = settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let id = john.cr_group("Trip".into(), vec![JOHN, BRANDON]).get()?;
+        let group = || ExpenseGroup::by_pk(&id).unwrap();
+        john.add_expense(id, 1, JOHN, "meal".into(), usd, shares(&[1, 5]))
+            .get()?;
+        assert_eq!(group().plan(), vec![(usd, BRANDON, JOHN, 5)]);
+        assert!(john.add_member(id, 1, MIKE).get().is_err());
+        john.add_member(id, 2, MIKE).get()?;
+        assert_eq!(group().revision, 3);
+        assert_eq!(group().members, vec![JOHN, BRANDON, MIKE]);
+        assert_eq!(group().expenses[0].shares, shares(&[1, 5, 0]));
+        Wrapper::push_from(&chain, MIKE)
+            .add_expense(id, 3, JOHN, "ride".into(), usd, shares(&[0, 0, 8]))
+            .get()?;
+        let add = |revision| {
+            john.add_grp_inv(id, revision, "Guest".into(), 42, invite_payload(1))
+                .get()
+        };
+        assert!(add(3).is_err());
+        add(4)?;
+        assert_eq!(group().revision, 5);
+        assert_eq!(group_seat(&chain, JOHN, id, 3)["inviteId"], 42);
+        assert_eq!(group().expenses[0].shares, shares(&[1, 5, 0, 0]));
+        assert_eq!(group().expenses[1].shares, shares(&[0, 0, 8, 0]));
+        // A pending member with a zero share does not block other members.
+        john.stl_group(id, 5, 0).get()?;
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("Tally"))]
+    fn test_group_invite_creation_validation_and_capacity(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        settlement_net(&chain, [0; 3]);
+        let john = Wrapper::push_from(&chain, JOHN);
+        let create = |members, count: u8, ids, payload_count: u8| {
+            john.cr_grp_inv(
+                "Trip".into(),
+                members,
+                (1..=count)
+                    .map(|i| Memo::new(format!("Guest {i}")).unwrap())
+                    .collect(),
+                ids,
+                (1..=payload_count).map(invite_payload).collect(),
+            )
+            .get()
+        };
+        assert!(create(vec![MIKE], 1, vec![1], 1).is_err());
+        assert!(create(vec![JOHN, JOHN], 1, vec![1], 1).is_err());
+        assert!(create(vec![JOHN], 2, vec![1], 2).is_err());
+        assert!(create(vec![JOHN], 2, vec![1, 2], 1).is_err());
+        assert!(create(vec![JOHN], 2, vec![1, 1], 2).is_err());
+        assert!(create(vec![JOHN], 16, (1..=16).collect(), 16).is_err());
+        let id = create(vec![JOHN], 15, (1..=15).collect(), 15)?;
+        assert_eq!(group_seat(&chain, JOHN, id, 15)["inviteId"], 15);
+        john.rm_grp_inv(id, 1, 15).get()?;
+        // Revoking a link does not free a seat at the member limit.
+        assert!(john.add_member(id, 2, MIKE).get().is_err());
+        assert!(john
+            .add_grp_inv(id, 2, "Extra".into(), 16, invite_payload(16))
+            .get()
+            .is_err());
+        john.new_grp_inv(id, 2, 15, 16, invite_payload(16)).get()?;
+        assert_eq!(ExpenseGroup::by_pk(&id).unwrap().revision, 3);
+        Ok(())
+    }
+
     #[psibase::test_case(packages("Tally"))]
     fn test_group_membership_and_invalid_shares(
         chain: psibase::Chain,

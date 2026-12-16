@@ -928,7 +928,7 @@ mod service {
         id: u32,
         name: String,
         owner: AccountNumber,
-        members: Vec<AccountNumber>,
+        members: Vec<String>,
         expenseCount: u32,
         finalized: bool,
         cancelled: bool,
@@ -945,8 +945,8 @@ mod service {
 
     #[derive(SimpleObject)]
     struct GroupPayment {
-        debtor: AccountNumber,
-        creditor: AccountNumber,
+        debtor: String,
+        creditor: String,
         assetId: u16,
         amount: String,
         /// Only the two invoice parties see its id and live balance.
@@ -959,13 +959,51 @@ mod service {
         id: u32,
         name: String,
         owner: AccountNumber,
-        members: Vec<AccountNumber>,
+        members: Vec<String>,
+        seats: Vec<GroupSeatView>,
         revision: u32,
         settlements: Vec<GroupPayment>,
         finalized: bool,
         cancelled: bool,
         expenses: Vec<ExpenseView>,
         payments: Vec<GroupPayment>,
+    }
+
+    #[derive(SimpleObject)]
+    struct GroupSeatView {
+        index: u32,
+        label: String,
+        inviteId: Option<u32>,
+        expiry: i64,
+        claimed: bool,
+    }
+
+    #[derive(SimpleObject)]
+    struct GroupInviteView {
+        groupId: u32,
+        index: u32,
+        name: String,
+        inviter: AccountNumber,
+        expiry: i64,
+        claimed: bool,
+    }
+
+    fn member_names(
+        group: &tally::tables::ExpenseGroup,
+        seats: &[tally::tables::GroupSeat],
+    ) -> Vec<String> {
+        let mut names: Vec<_> = group.members.iter().map(ToString::to_string).collect();
+        for seat in seats {
+            let i = seat.index as usize;
+            if group.members[i].value == 0 {
+                names[i] = format!("{} (pending #{})", seat.label.to_string(), i + 1);
+            }
+        }
+        names
+    }
+
+    fn link_expiry(id: u32) -> i64 {
+        time_sec(psibase::services::invite::Wrapper::call().getExpDate(id))
     }
 
     struct Query {
@@ -1018,11 +1056,31 @@ mod service {
                     owner: g.owner,
                     finalized: g.finalized(),
                     cancelled: g.cancelled,
-                    members: g.members,
-
+                    members: member_names(&g, &tally::tables::GroupSeat::for_group(g.id)),
                     expenseCount: g.expenses.len() as u32,
                 })
                 .collect())
+        }
+
+        /// Public preview deliberately excludes seat labels, member names and expenses.
+        async fn groupInvite(&self, id: u32) -> Option<GroupInviteView> {
+            let link = tally::tables::GroupLinkTable::with_service(tally::SERVICE)
+                .get_index_pk()
+                .get(&id)?;
+            let group = tally::tables::ExpenseGroupTable::with_service(tally::SERVICE)
+                .get_index_pk()
+                .get(&link.group_id)?;
+            if group.cancelled || group.finalized() {
+                return None;
+            }
+            Some(GroupInviteView {
+                groupId: group.id,
+                index: link.index,
+                name: group.name.to_string(),
+                inviter: group.owner,
+                expiry: link_expiry(id),
+                claimed: group.members[link.index as usize].value != 0,
+            })
         }
 
         /// Expense shares and net payment amounts are raw integer strings.
@@ -1031,27 +1089,37 @@ mod service {
             let Some(group) = tally::tables::ExpenseGroupTable::with_service(tally::SERVICE)
                 .get_index_pk()
                 .get(&id)
-                .filter(|g| g.members.contains(&me))
+                .filter(|g| me.value != 0 && g.members.contains(&me))
             else {
                 return Ok(None);
             };
+            let seats = tally::tables::GroupSeat::for_group(id);
+            let members = member_names(&group, &seats);
+            let seats = seats
+                .into_iter()
+                .map(|s| GroupSeatView {
+                    index: s.index,
+                    label: s.label.to_string(),
+                    inviteId: s.invite_id.filter(|_| me == group.owner),
+                    expiry: s.invite_id.map(link_expiry).unwrap_or(0),
+                    claimed: group.members[s.index as usize].value != 0,
+                })
+                .collect();
             let transfers = group.settlements();
             let payments = group
                 .plan_with(&transfers)
                 .into_iter()
                 .enumerate()
                 .map(|(i, (asset, debtor, creditor, amount))| {
-                    let invoiceId = group
-                        .invoice_ids
-                        .get(i)
-                        .copied()
-                        .filter(|&id| id != 0 && (debtor == me || creditor == me));
+                    let invoiceId = group.invoice_ids.get(i).copied().filter(|&id| {
+                        id != 0 && (group.members[debtor] == me || group.members[creditor] == me)
+                    });
                     let remaining = invoiceId
                         .and_then(PayRequest::get)
                         .map(|r| r.remaining.value.to_string());
                     GroupPayment {
-                        debtor,
-                        creditor,
+                        debtor: members[debtor].clone(),
+                        creditor: members[creditor].clone(),
                         assetId: asset,
                         amount: amount.to_string(),
                         invoiceId,
@@ -1066,12 +1134,13 @@ mod service {
                 revision: group.revision,
                 finalized: group.finalized(),
                 cancelled: group.cancelled,
-                members: group.members,
+                members,
+                seats,
                 settlements: transfers
                     .into_iter()
                     .map(|t| GroupPayment {
-                        debtor: t.debtor,
-                        creditor: t.creditor,
+                        debtor: t.debtor.to_string(),
+                        creditor: t.creditor.to_string(),
                         assetId: t.asset_id,
                         amount: t.amount.to_string(),
                         invoiceId: None,
