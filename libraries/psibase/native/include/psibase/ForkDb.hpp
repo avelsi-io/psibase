@@ -978,6 +978,18 @@ namespace psibase
 
       void setTerm(TermNum term) { currentTerm = term; }
 
+      bool hasBlockInTerm(TermNum term) const
+      {
+         for (const auto& [id, state] : states)
+         {
+            if (!state.invalid && state.info.header.term == term)
+            {
+               return true;
+            }
+         }
+         return false;
+      }
+
       // \post fork switch needed
       // \post only blocks that are descendents of root will be considered
       // as the head block

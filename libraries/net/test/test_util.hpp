@@ -387,9 +387,9 @@ struct TestBlock
 {
    BlockMessage            block;
    psibase::JointConsensus state;
-   operator BlockMessage() const { return block; }
-   psibase::BlockInfo   info() const { return psibase::BlockInfo{block.block->block()}; }
-   psibase::Checksum256 id() const { return info().blockId; }
+                           operator BlockMessage() const { return block; }
+   psibase::BlockInfo      info() const { return psibase::BlockInfo{block.block->block()}; }
+   psibase::Checksum256    id() const { return info().blockId; }
 };
 
 struct BlockArg
@@ -419,6 +419,8 @@ TestBlock makeBlock(const BlockArg&                   info,
                     psibase::TermNum                  view,
                     const psibase::net::BlockConfirm& irreversible);
 
+psibase::net::BlockConfirm makeBlockConfirm(const BlockArg&                      committed,
+                                            const std::vector<std::string_view>& prods);
 psibase::net::BlockConfirm makeBlockConfirm(const BlockArg&                      committed,
                                             const std::vector<std::string_view>& prods,
                                             const std::vector<std::string_view>& next_prods);
@@ -457,12 +459,16 @@ struct SingleNode
    void send(auto&& message)
    {
       nodes[1].sendto(nodes[0].producer_name(), message);
-      ctx.poll();
+      poll();
    };
    void send(TestBlock& message) { send(message.block); };
    void send0(auto&& message) { nodes[1].sendto(nodes[0].producer_name(), message); }
    void send0(TestBlock& message) { send0(message.block); }
-   void poll() { ctx.poll(); }
+   void poll()
+   {
+      ctx.poll();
+      ctx.restart();
+   }
    auto head() { return nodes[0].chain().get_head_state()->info; }
    auto clientHead() { return nodes[2].chain().get_head_state()->info; }
    auto headState() { return nodes.nodes[0]->head(); }

@@ -261,6 +261,11 @@ std::vector<ProducerConfirm> makeProducerConfirms(const std::vector<std::string_
    return result;
 }
 
+BlockConfirm makeBlockConfirm(const BlockArg& committed, const std::vector<std::string_view>& prods)
+{
+   return {committed.info.header.blockNum, makeProducerConfirms(prods)};
+}
+
 BlockConfirm makeBlockConfirm(const BlockArg&                      committed,
                               const std::vector<std::string_view>& prods,
                               const std::vector<std::string_view>& next_prods)

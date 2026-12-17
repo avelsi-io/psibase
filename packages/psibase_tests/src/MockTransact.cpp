@@ -3,6 +3,7 @@
 #include <psibase/serviceEntry.hpp>
 #include <services/system/Producers.hpp>
 #include <services/system/Transact.hpp>
+#include <services/user/Nop.hpp>
 
 namespace TestService
 {
@@ -26,6 +27,7 @@ namespace TestService
 
 using namespace TestService;
 using namespace SystemService;
+using namespace UserService;
 using namespace psibase;
 
 void MockTransact::kvNotify(psibase::AccountNumber service,
@@ -58,6 +60,8 @@ extern "C" [[clang::export_name("processTransaction")]] void processTransaction(
    for (auto act : args.transaction()->actions())
    {
       if (isStartBlock(act))
+         continue;
+      if (act.service() == Nop::service)
          continue;
       check(act.service() == Producers::service, "wrong service");
       check(act.method() == MethodNumber{"setConsensus"}, "wrong method");

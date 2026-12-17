@@ -1,9 +1,11 @@
 #include <psibase/bft.hpp>
 
+#include <psibase/Actor.hpp>
 #include <psibase/log.hpp>
 #include <psibase/mock_routing.hpp>
 #include <psibase/mock_timer.hpp>
 #include <psibase/node.hpp>
+#include <services/user/Nop.hpp>
 
 #include <boost/asio/io_context.hpp>
 
@@ -18,6 +20,7 @@ using namespace psibase::net;
 using namespace psibase;
 using namespace psibase::test;
 using namespace std::literals::chrono_literals;
+using namespace UserService;
 
 using node_type = node<null_link, mock_routing, bft_consensus, ForkDb>;
 
@@ -383,18 +386,26 @@ TEST_CASE("better block after commit", "[bft]")
    TEST_START(logger);
    SingleNode<node_type> node({"a", "b", "c", "d"});
    // fork2 should be excluded after fork1 is prepared
-   auto root  = node.headState();
-   auto fork1 = makeBlock(root, "b", 5);
-   auto fork2 = makeBlock(root, "c", 6);
+   auto root   = node.headState();
+   auto nop    = transactor<Nop>{Nop::service, Nop::service};
+   auto fork1  = makeBlock(root, "b", 5, Transaction{.actions = {nop.withId(0)}});
+   auto fork2a = makeBlock(root, "b", 5, Transaction{.actions = {nop.withId(1)}});
+   auto fork2b = makeBlock(fork2a, "b", 5);
    node.send(makeViewChange("b", 5));
    node.send(makeViewChange("c", 5));
    node.send(fork1);
    node.send(makePrepare(fork1, "b"));
    node.send(makePrepare(fork1, "c"));
-   node.send(makeViewChange("b", 6));
-   node.send(makeViewChange("c", 6));
-   node.send(fork2);
-   CHECK(node.head().blockId == fork1.id());
+   node.send(fork2a);
+   node.send(fork2b);
+   node.send(makePrepare(fork2b, "b"));
+   node.send(makePrepare(fork2b, "c"));
+   // "a" must not prepare fork2b
+   node.send(makeCommit(fork2b, "b"));
+   node.send(makeCommit(fork2b, "c"));
+   CHECK(node.nodes[0].chain().commit_index() < fork2a.info().header.blockNum);
+   node.send(makeCommit(fork2b, "d"));
+   CHECK(node.nodes[0].chain().commit_index() == fork2b.info().header.blockNum);
 }
 
 TEST_CASE("return to previous fork", "[bft]")
@@ -706,4 +717,46 @@ TEST_CASE("No double counting producers in multisig", "[bft]")
 
    node.send(transition);
    CHECK_THROWS_AS(node.send(block2), std::runtime_error);
+}
+
+//     -- A -- B (change producers)
+// root
+//     ----------- C (new view) ---- D (commit C)
+TEST_CASE("Pending producers should follow the main chain if the change is cancelled by a fork",
+          "[bft][proof]")
+{
+   TEST_START(logger);
+
+   // This node has "a", which is not part of the initial consensus
+   SingleNode<node_type> node{std::vector<std::string_view>{"b", "c", "d", "e"}};
+
+   auto root = node.headState();
+   for (auto producer : {"b", "c", "d"})
+      node.send(makeViewChange(producer, 4));
+   auto block1 = makeBlock(root, "b", 4);
+   node.send(block1);
+   for (auto producer : {"b", "c", "d"})
+      node.send(makePrepare(block1, producer));
+   auto block2 = makeBlock(block1, "b", 4, setProducers(bft("a", "b", "c", "d", "e", "f", "g")));
+   node.send(block2);
+   // the test's premise: the node is on the block that changes the producers
+   REQUIRE(node.head().blockId == block2.id());
+
+   // The current producers are not locked to the original fork,
+   // because they have not seen each other's prepares, and therefore
+   // have not issued commits on it.
+   for (auto producer : {"b", "c", "e"})
+      node.send(makeViewChange(producer, 5));
+   auto other1 = makeBlock(root, "c", 5);
+   node.send(other1);
+   // We should switch to the new fork here. This is not quality of
+   // implementation check, not a mandatory check.
+   CHECK(node.head().blockId == other1.id());
+
+   // The commits are not sent to "a" because the other nodes do not
+   // consider it to be an active producer.
+   auto other2 = makeBlock(other1, "c", 5, makeBlockConfirm(other1, {"b", "c", "e"}));
+   node.send(other2);
+   CHECK(node.nodes[0].chain().commit_index() == other1.info().header.blockNum);
+   CHECK(node.head().blockId == other2.id());
 }

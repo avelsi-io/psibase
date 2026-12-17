@@ -315,6 +315,7 @@ namespace psibase::net
       // When such a block is received, it requires the subtree
       // to be re-evaluated
       std::vector<Checksum256> pendingBlocks;
+      bool                     hasPendingViewChange = false;
 
       using BlockOrder = decltype(std::declval<BlockHeaderState>().order());
 
@@ -806,47 +807,71 @@ namespace psibase::net
       void set_root()
       {
          // If the current producer's ViewChange for the current term is viable, use it
-         // Otherwise, use the best ViewChange for the current term
+         //
+         // Otherwise, we want to ensure that the leader will receive a block that it
+         // can build on top of. By setting the root to the best view change for which
+         // we have a block, we ensure that all honest nodes will eventually converge
+         // to a block that is a viable root.
+         //
+         // If we have received a block in the new term, it's okay to stop
+         // broadcasting the best prepared block and switch to the leader's
+         // block. This is important, because if the chain is in joint consensus,
+         // nodes might disagree about whether the term is ready.
+         //
+         // - An honest leader will never start producing before it has
+         //   a viable root block for the new term. If the producer's root
+         //   is viable, then switching to it will force re-evaluation of
+         //   the producers, which will remove any joint producers that were
+         //   forked out.
+         // - A dishonest leader that produces blocks on an invalid root
+         //   will only succeed in locking itself out from receiving a viable
+         //   root. The chain will continue after another view change moves
+         //   off the faulty leader.
          BlockHeaderState* state = get_subtree_from_leader();
+         pendingBlocks.clear();
+         hasPendingViewChange = false;
          if (!state)
          {
-            pendingBlocks.clear();
-            view_info* best_view_change = nullptr;
-            for (int i = 0; i < 2; ++i)
+            if (!chain().hasBlockInTerm(current_term))
             {
-               for (auto& view_change : producer_views[i])
+               hasPendingViewChange        = true;
+               view_info* best_view_change = nullptr;
+               for (int i = 0; i < 2; ++i)
                {
-                  if (view_change.term == current_term)
+                  for (auto& view_change : producer_views[i])
                   {
-                     BlockHeaderState* check_state = get_subtree_from_view_change(view_change);
-                     if (check_state)
+                     if (view_change.term == current_term)
                      {
-                        if (!best_view_change ||
-                            by_best_prepared(*best_view_change->best_message->data) <
-                                by_best_prepared(*view_change.best_message->data))
+                        BlockHeaderState* check_state = get_subtree_from_view_change(view_change);
+                        if (check_state)
                         {
-                           best_view_change = &view_change;
-                           state            = check_state;
+                           if (!best_view_change ||
+                               by_best_prepared(*best_view_change->best_message->data) <
+                                   by_best_prepared(*view_change.best_message->data))
+                           {
+                              best_view_change = &view_change;
+                              state            = check_state;
+                           }
                         }
-                     }
-                     else
-                     {
-                        PSIBASE_LOG(logger, debug)
-                            << "Cannot find subtree associated with view change";
+                        else
+                        {
+                           PSIBASE_LOG(logger, debug)
+                               << "Cannot find subtree associated with view change";
+                        }
                      }
                   }
                }
+               std::ranges::sort(pendingBlocks);
+               auto [b, e] = std::ranges::unique(pendingBlocks);
+               pendingBlocks.erase(b, e);
+               if (state && is_leader())
+               {
+                  // TODO: We should not assume that state corresponds to best_message
+                  load_prepares(state, *best_view_change->best_message);
+                  sync_current_term();
+               }
+               state = chain().get_state(orderToXid(best_prepared).id());
             }
-            std::ranges::sort(pendingBlocks);
-            auto [b, e] = std::ranges::unique(pendingBlocks);
-            pendingBlocks.erase(b, e);
-            if (state && is_leader())
-            {
-               // TODO: We should not assume that state corresponds to best_message
-               load_prepares(state, *best_view_change->best_message);
-               sync_current_term();
-            }
-            state             = chain().get_state(orderToXid(best_prepared).id());
             auto commit_index = chain().commit_index();
             if (!state || state->blockNum() < commit_index)
             {
@@ -1532,7 +1557,8 @@ namespace psibase::net
                check(state->singleProducer() || !state->needsIrreversibleSignature(),
                      "Missing irreversibility proof");
             }
-            if (std::ranges::binary_search(pendingBlocks, state->blockId()))
+            if (std::ranges::binary_search(pendingBlocks, state->blockId()) ||
+                hasPendingViewChange && state->info.header.term == current_term)
             {
                set_root();
             }
