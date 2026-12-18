@@ -102,11 +102,16 @@ export const FieldAccountExisting = withFieldGroup({
                     onChange: () => setIsValidating(true),
                     onChangeAsyncDebounceMs: 500,
                     onChangeAsync: async ({ value }) => {
-                        const account = await getAccount(value);
-                        onValidate?.(account);
-                        setIsValidating(false);
-                        const notFound = !account?.accountNum;
-                        setUserNotFound(notFound);
+                        try {
+                            const account = await getAccount(value);
+                            onValidate?.(account);
+                            setUserNotFound(!account?.accountNum);
+                        } catch (e) {
+                            setUserNotFound(false);
+                            return lookupFailedMessage(e);
+                        } finally {
+                            setIsValidating(false);
+                        }
                     },
                     // Validate the account name format when the user leaves the
                     // field, but allow it to be empty (e.g. while drafting).
@@ -120,13 +125,19 @@ export const FieldAccountExisting = withFieldGroup({
                         if (errors) return errors;
                     },
                     onSubmitAsync: async ({ value }) => {
-                        const account = await getAccount(value);
-                        onValidate?.(account);
-                        setIsValidating(false);
-                        const notFound = !account?.accountNum;
-                        setUserNotFound(notFound);
-                        if (notFound) {
-                            return "Account does not exist";
+                        try {
+                            const account = await getAccount(value);
+                            onValidate?.(account);
+                            const notFound = !account?.accountNum;
+                            setUserNotFound(notFound);
+                            if (notFound) {
+                                return "Account does not exist";
+                            }
+                        } catch (e) {
+                            setUserNotFound(false);
+                            return lookupFailedMessage(e);
+                        } finally {
+                            setIsValidating(false);
                         }
                     },
                 }}
@@ -134,6 +145,12 @@ export const FieldAccountExisting = withFieldGroup({
         );
     },
 });
+
+const lookupFailedMessage = (e: unknown) => {
+    console.error(e);
+    const reason = e instanceof Error ? e.message : String(e);
+    return `Couldn't check this account: ${reason}`;
+};
 
 const UserStartContent = ({
     userNotFound,

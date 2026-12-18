@@ -161,7 +161,19 @@ export const CreatePrompt = () => {
                 account: accountValidator,
             }),
             onSubmitAsync: async ({ value }) => {
-                const account = await getAccount(value.account);
+                let account;
+                try {
+                    account = await getAccount(value.account);
+                } catch (e) {
+                    console.error("Failed to validate account name");
+                    console.error(e);
+                    return {
+                        fields: {
+                            account:
+                                "Failed to validate account name. Please try again.",
+                        },
+                    };
+                }
                 const taken = Boolean(account?.accountNum);
                 setIsAccountTaken(taken);
                 isAccountTakenRef.current = taken;
