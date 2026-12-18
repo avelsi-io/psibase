@@ -84,6 +84,11 @@ export const FieldAccountExisting = withFieldGroup({
                             label={label}
                             placeholder={placeholder}
                             description={description}
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            normalize={(value) => value.toLowerCase()}
                             startContent={
                                 <UserStartContent
                                     userNotFound={
